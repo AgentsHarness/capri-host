@@ -38,6 +38,8 @@ func StarterFile() File {
 		StartHostOnLaunch: &on,
 		StartAtLogin:      &off,
 		KeepAwake:         &off,
+		// 空对象而不是 null：这个键是让用户发现可以给 grok 加环境变量的入口。
+		AgentEnv: map[string]string{},
 	}
 }
 

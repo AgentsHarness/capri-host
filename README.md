@@ -156,11 +156,14 @@ nohup ./Capri-host >> Capri-host.log 2>&1 & echo $! > capri-host.pid
   "hub_url": "https://agents.example.com",
   "fe_token": "",
   "grok_bin": "",
+  "agent_env": {},
   "hub_pair_code": "",
   "proxy": "",
   "no_proxy": ""
 }
 ```
+
+`agent_env` 用来给本机拉起的 grok agent 子进程追加环境变量，例如 `{"XAI_API_KEY": "...", "GROK_LOG": "debug"}`。它与 `proxy` / `agent_proxy` 生成的代理变量合并，同名时 `agent_env` 优先；未列出的变量继续从 host 进程环境继承。
 
 测试或便携安装可设 `CAPRI_HOME` 换掉配置目录。
 
@@ -173,7 +176,7 @@ nohup ./Capri-host >> Capri-host.log 2>&1 & echo $! > capri-host.pid
 | `GROK_BIN`      | `grok`      | grok 可执行文件；留空则按常见路径探测                                                                                                |
 | `HOST_ID`       | `local`     | 多机时用来区分                                                                                                                       |
 | `HOST_NAME`     | `Local Host`| 界面上的名字                                                                                                                         |
-| `XAI_API_KEY`   | —           | 可选；否则用 `grok login`                                                                                                            |
+| `XAI_API_KEY`   | —           | 可选；也可以写进 `agent_env`，否则用 `grok login`                                                                                    |
 | `HUB_URL`       | —           | 设置后连上 Hub                                                                                                                       |
 | `HUB_PAIR_CODE` | —           | 一次性配对码                                                                                                                         |
 | `FE_TOKEN`      | —           | 本机接口的访问密钥（`/api/*`、`/events`）。与 Hub 的 `FE_TOKEN` **是两把独立的钥匙**，见下                                            |

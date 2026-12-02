@@ -28,7 +28,11 @@ type File struct {
 	HubPairCode string `json:"hub_pair_code,omitempty"`
 	FEToken     string `json:"fe_token,omitempty"`
 	GrokBin     string `json:"grok_bin,omitempty"`
-	HubQUICPin  string `json:"hub_quic_pin,omitempty"`
+	// AgentEnv 是额外传给本机 grok agent 子进程的环境变量。代理变量由
+	// proxy / agent_proxy 生成；这里同名的键优先，其余变量继续从 host
+	// 进程继承。
+	AgentEnv   map[string]string `json:"agent_env,omitempty"`
+	HubQUICPin string            `json:"hub_quic_pin,omitempty"`
 	// HubQUICHost 覆盖 QUIC 拨号目标（hub_quic_host，host 或 host:port）。
 	// hub_url 解析到 CDN 时必须设置：Cloudflare 只转发 TCP，UDP 会被静默
 	// 丢弃，QUIC 表现为无响应超时并回退 WebSocket。

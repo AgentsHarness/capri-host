@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sync"
 	"testing"
@@ -27,7 +28,7 @@ func TestLoadFileMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing file: %v", err)
 	}
-	if f != (File{}) {
+	if !reflect.DeepEqual(f, File{}) {
 		t.Fatalf("missing file → %+v, want zero", f)
 	}
 }
@@ -43,6 +44,7 @@ func TestSaveLoadFileRoundTrip(t *testing.T) {
 		HubURL:            "https://hub.example",
 		FEToken:           "secret",
 		GrokBin:           "/opt/grok",
+		AgentEnv:          map[string]string{"XAI_API_KEY": "sk-test", "GROK_LOG": "debug"},
 		StartHostOnLaunch: &on,
 	}
 	if err := SaveFile(in); err != nil {
@@ -61,7 +63,8 @@ func TestSaveLoadFileRoundTrip(t *testing.T) {
 	}
 	if got.Bind != in.Bind || got.Port != in.Port || got.HostID != in.HostID ||
 		got.HostName != in.HostName || got.HubURL != in.HubURL ||
-		got.FEToken != in.FEToken || got.GrokBin != in.GrokBin {
+		got.FEToken != in.FEToken || got.GrokBin != in.GrokBin ||
+		!reflect.DeepEqual(got.AgentEnv, in.AgentEnv) {
 		t.Fatalf("round-trip = %+v", got)
 	}
 	if !got.ShouldStartHostOnLaunch() {
@@ -239,6 +242,15 @@ func TestMergeReadsHubQUICKeys(t *testing.T) {
 	t.Setenv("HUB_QUIC_HOST", "198.51.100.7")
 	if got := merge(File{HubQUICHost: "203.0.113.10"}); got.HubQUICHost != "198.51.100.7" {
 		t.Fatalf("env must win: HubQUICHost = %q", got.HubQUICHost)
+	}
+}
+
+// agent_env 从 config.json 进入 Config，最终由 AgentEnv 交给 grok 子进程。
+func TestMergeReadsAgentEnv(t *testing.T) {
+	clearHostEnv(t)
+	cfg := merge(File{AgentEnv: map[string]string{"XAI_API_KEY": "sk-file", "GROK_LOG": "debug"}})
+	if cfg.AgentEnvVars["XAI_API_KEY"] != "sk-file" || cfg.AgentEnvVars["GROK_LOG"] != "debug" {
+		t.Fatalf("AgentEnvVars = %v", cfg.AgentEnvVars)
 	}
 }
 

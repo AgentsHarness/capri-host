@@ -21,6 +21,8 @@ const spawnEnvRecorder = `#!/bin/sh
   echo "https_proxy=$https_proxy"
   echo "ALL_PROXY=$ALL_PROXY"
   echo "NO_PROXY=$NO_PROXY"
+  echo "XAI_API_KEY=$XAI_API_KEY"
+  echo "GROK_LOG=$GROK_LOG"
 } > '%s'
 `
 
@@ -119,6 +121,28 @@ func TestSpawnEnvCarriesConfiguredProxy(t *testing.T) {
 		"NO_PROXY=localhost",
 	} {
 		if !strings.Contains(got, want+"\n") && !strings.HasSuffix(got, want) {
+			t.Errorf("agent 环境缺少 %q: %s", want, got)
+		}
+	}
+}
+
+// config.json 的 agent_env 必须真的进到 grok 子进程，而不只是留在 Config 里。
+func TestSpawnEnvCarriesConfiguredAgentEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell 脚本假 agent 只在类 unix 上跑")
+	}
+	bin, out := writeRecorder(t)
+	cfg := config.Config{AgentEnvVars: map[string]string{
+		"XAI_API_KEY": "sk-from-config",
+		"GROK_LOG":    "debug",
+	}}
+	b := NewBridge(GrokConfig{Bin: bin, SpawnEnv: cfg.AgentEnv()})
+	_ = b.ensureProcess()
+	t.Cleanup(func() { b.Shutdown() })
+
+	got := waitForFile(t, out)
+	for _, want := range []string{"XAI_API_KEY=sk-from-config", "GROK_LOG=debug"} {
+		if !strings.Contains(got, want) {
 			t.Errorf("agent 环境缺少 %q: %s", want, got)
 		}
 	}

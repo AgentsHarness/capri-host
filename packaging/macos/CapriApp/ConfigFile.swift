@@ -10,6 +10,9 @@ struct ConfigFile: Codable, Equatable {
     var hubPairCode: String?
     var feToken: String?
     var grokBin: String?
+    /// 后端专用：传给 grok agent 子进程的额外环境变量。设置界面不暴露，
+    /// 在此声明只为保存设置时原样写回，否则这个键会在解码阶段丢掉。
+    var agentEnv: [String: String]?
     /// 后端专用，设置界面不暴露：解码出来只为原样写回，不在 UI 里出现，
     /// 保存设置时也不会丢。这两项决定 QUIC 走不走得通（CDN 丢弃 UDP 时
     /// hub_quic_host 指向源站；自签证书用 hub_quic_pin 固定指纹）。
@@ -36,6 +39,7 @@ struct ConfigFile: Codable, Equatable {
         case hubPairCode = "hub_pair_code"
         case feToken = "fe_token"
         case grokBin = "grok_bin"
+        case agentEnv = "agent_env"
         case hubQUICPin = "hub_quic_pin"
         case hubQUICHost = "hub_quic_host"
         case hubQUICDisable = "hub_quic_disable"

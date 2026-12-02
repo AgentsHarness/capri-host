@@ -49,6 +49,10 @@ func TestStarterFileKeepsEmptyValues(t *testing.T) {
 			t.Errorf("starter should spell %q out as an empty string, got:\n%s", key, s)
 		}
 	}
+	// agent_env 要显示成空对象而不是 null，用户才知道这里可以加键。
+	if !strings.Contains(s, `"agent_env": {}`) {
+		t.Errorf("starter should spell agent_env as an empty object, got:\n%s", s)
+	}
 	// The two switches must be concrete booleans, not null: a pointer field
 	// renders as null when unset, which tells the user nothing.
 	for _, key := range []string{"start_host_on_launch", "start_at_login"} {

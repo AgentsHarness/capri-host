@@ -66,6 +66,10 @@ type Config struct {
 	Proxy string
 	// NoProxy is NO_PROXY: the comma-separated hosts that bypass Proxy.
 	NoProxy string
+	// AgentEnvVars is the agent_env object from config.json: extra environment
+	// variables for the grok child. Same-name entries override the proxy
+	// variables derived from Proxy/NoProxy.
+	AgentEnvVars map[string]string
 	// AgentProxy / HubProxy 是 Proxy 的两个用途开关：agent 子进程环境与
 	// hub 中继各自独立。关闭的一方直连，互不影响。nil = 开启（与拆分前
 	// 的行为一致，也让 Config{} 字面量保持「配了就两边都用」）。
@@ -137,6 +141,7 @@ func merge(file File) Config {
 		IdemFile:       envOr("RELAY_IDEMPOTENCY_FILE", filepath.Join(Dir(), "relay-idempotency.jsonl")),
 		Proxy:          proxyURL(os.Getenv("PROXY"), file.Proxy),
 		NoProxy:        envOr("NO_PROXY", strings.TrimSpace(file.NoProxy)),
+		AgentEnvVars:   file.AgentEnv,
 		AgentProxy:     boolPtr(envFlag("AGENT_PROXY", file.ShouldAgentProxy())),
 		HubProxy:       boolPtr(envFlag("HUB_PROXY", file.ShouldHubProxy())),
 	}

@@ -21,20 +21,21 @@ type hostConfigResponse struct {
 }
 
 type hostConfigUpdate struct {
-	Bind              *string `json:"bind"`
-	Port              *int    `json:"port"`
-	HostID            *string `json:"host_id"`
-	HostName          *string `json:"host_name"`
-	HubURL            *string `json:"hub_url"`
-	FEToken           *string `json:"fe_token"`
-	GrokBin           *string `json:"grok_bin"`
-	Proxy             *string `json:"proxy"`
-	NoProxy           *string `json:"no_proxy"`
-	AgentProxy        *bool   `json:"agent_proxy"`
-	HubProxy          *bool   `json:"hub_proxy"`
-	StartHostOnLaunch *bool   `json:"start_host_on_launch"`
-	StartAtLogin      *bool   `json:"start_at_login"`
-	KeepAwake         *bool   `json:"keep_awake"`
+	Bind              *string            `json:"bind"`
+	Port              *int               `json:"port"`
+	HostID            *string            `json:"host_id"`
+	HostName          *string            `json:"host_name"`
+	HubURL            *string            `json:"hub_url"`
+	FEToken           *string            `json:"fe_token"`
+	GrokBin           *string            `json:"grok_bin"`
+	AgentEnv          *map[string]string `json:"agent_env"`
+	Proxy             *string            `json:"proxy"`
+	NoProxy           *string            `json:"no_proxy"`
+	AgentProxy        *bool              `json:"agent_proxy"`
+	HubProxy          *bool              `json:"hub_proxy"`
+	StartHostOnLaunch *bool              `json:"start_host_on_launch"`
+	StartAtLogin      *bool              `json:"start_at_login"`
+	KeepAwake         *bool              `json:"keep_awake"`
 }
 
 // handleDetectGrok 在 host 所在机器上按常见安装路径探测 grok，供设置页的
@@ -129,6 +130,9 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.GrokBin != nil {
 			f.GrokBin = strings.TrimSpace(*body.GrokBin)
+		}
+		if body.AgentEnv != nil {
+			f.AgentEnv = *body.AgentEnv
 		}
 		if body.Proxy != nil {
 			f.Proxy = strings.TrimSpace(*body.Proxy)

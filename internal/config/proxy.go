@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -29,19 +30,45 @@ func (c Config) ApplyProxyEnv() {
 // AgentEnv 返回 agent 子进程要叠加的环境变量，两个方向都由它决定：开着
 // 代理就给代理地址，关掉就给空值覆盖。不能指望 host 进程自己的环境：菜单
 // 栏起的 host 没有代理变量，而关掉开关时又必须压掉从 launchd 继承来的值。
+//
+// agent_env 里的显式条目最后合并，同名时覆盖代理变量：用户对这一条子进程
+// 变量的意图比 proxy 开关推导出来的值更具体。
 func (c Config) AgentEnv() []string {
-	env := make([]string, 0, len(proxyEnvKeys)+2)
+	env := make(map[string]string, len(proxyEnvKeys)+2+len(c.AgentEnvVars))
 	url := c.AgentProxyURL()
 	for _, k := range proxyEnvKeys {
-		env = append(env, k+"="+url)
+		env[k] = url
 	}
 	if url == "" {
-		return append(env, "NO_PROXY=", "no_proxy=")
+		env["NO_PROXY"] = ""
+		env["no_proxy"] = ""
+	} else if np := strings.TrimSpace(c.NoProxy); np != "" {
+		env["NO_PROXY"] = np
+		env["no_proxy"] = np
 	}
-	if np := strings.TrimSpace(c.NoProxy); np != "" {
-		env = append(env, "NO_PROXY="+np, "no_proxy="+np)
+	for k, v := range c.AgentEnvVars {
+		if !validEnvEntry(k, v) {
+			continue
+		}
+		env[k] = v
 	}
-	return env
+
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+env[k])
+	}
+	return out
+}
+
+// validEnvEntry 只接受 exec 能安全表达的条目：空名字、名字里带 '=' 或
+// NUL、值里带 NUL 的配置项都跳过，避免 agent 卡在启动失败的报错里。
+func validEnvEntry(key, value string) bool {
+	return key != "" && !strings.ContainsAny(key, "=\x00") && !strings.ContainsRune(value, 0)
 }
 
 func (c Config) setProxyEnv(p string) {

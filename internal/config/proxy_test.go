@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -167,6 +168,64 @@ func TestAgentEnvClearsInheritedProxyWithoutConfig(t *testing.T) {
 	if env := cfg.AgentEnv(); !contains(env, "HTTPS_PROXY=") {
 		t.Fatalf("AgentEnv = %v, want HTTPS_PROXY override", env)
 	}
+}
+
+// agent_env 的任意变量要交给子进程；和代理变量同名时显式配置优先。
+func TestAgentEnvCarriesExtraVars(t *testing.T) {
+	cfg := Config{
+		Proxy: "http://127.0.0.1:7890",
+		AgentEnvVars: map[string]string{
+			"XAI_API_KEY": "sk-test",
+			"HTTPS_PROXY": "http://explicit:1",
+			"GROK_LOG":    "debug",
+		},
+	}
+	env := cfg.AgentEnv()
+	if !contains(env, "XAI_API_KEY=sk-test") {
+		t.Errorf("AgentEnv missing XAI_API_KEY: %v", env)
+	}
+	if !contains(env, "GROK_LOG=debug") {
+		t.Errorf("AgentEnv missing GROK_LOG: %v", env)
+	}
+	if got := lastEnvValue(env, "HTTPS_PROXY"); got != "http://explicit:1" {
+		t.Errorf("agent_env must override proxy: HTTPS_PROXY = %q, env = %v", got, env)
+	}
+	// 其它代理变量仍由 proxy 配置补齐。
+	if got := lastEnvValue(env, "HTTP_PROXY"); got != "http://127.0.0.1:7890" {
+		t.Errorf("HTTP_PROXY = %q, want proxy URL", got)
+	}
+}
+
+// 无效的环境变量名/值跳过，而不是让 grok 启动时报一句难懂的 exec 错误。
+func TestAgentEnvSkipsInvalidEntries(t *testing.T) {
+	cfg := Config{AgentEnvVars: map[string]string{
+		"":          "empty-name",
+		"BAD=KEY":   "bad-name",
+		"BAD\x00":   "bad-name",
+		"NUL_VALUE": "a\x00b",
+		"GOOD":      "ok",
+	}}
+	env := cfg.AgentEnv()
+	if !contains(env, "GOOD=ok") {
+		t.Fatalf("valid entry lost: %v", env)
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "=empty-name") || strings.HasPrefix(kv, "BAD=KEY=") ||
+			strings.HasPrefix(kv, "BAD\x00=") || strings.HasPrefix(kv, "NUL_VALUE=") {
+			t.Errorf("invalid entry passed through: %q", kv)
+		}
+	}
+}
+
+func lastEnvValue(list []string, key string) string {
+	prefix := key + "="
+	value := ""
+	for _, kv := range list {
+		if strings.HasPrefix(kv, prefix) {
+			value = strings.TrimPrefix(kv, prefix)
+		}
+	}
+	return value
 }
 
 func contains(list []string, want string) bool {
