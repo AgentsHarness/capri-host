@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,6 +62,21 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 	if err := copySnapshot(source, snapshot); err != nil {
 		return out, err
 	}
+	path, err := readBranchPath(snapshot, source, "")
+	if err != nil {
+		return out, err
+	}
+	if path.legacy && action != "clone" {
+		return out, fmt.Errorf("%w，旧版 Pi 历史缺少稳定的节点 ID，请先完整复制后再选择分叉点", protocol.ErrConflict)
+	}
+	leaf := path.leaf
+	if action == "fork" {
+		node := path.entries[entryID]
+		if !node.user {
+			return out, protocol.ErrInvalid
+		}
+		leaf = node.parent
+	}
 	args := []string{"--mode", "rpc", "--session", snapshot, "--session-dir", dir,
 		"--offline", "--no-tools", "--no-extensions", "--no-context-files", "--no-mcp", "--no-approve"}
 	client, err := stdio.Spawn(driver.Bin, source.Cwd, driver.Env, args, func(*stdio.Client, object) {})
@@ -75,6 +91,13 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 	if state["sessionId"] != source.NativeID || state["sessionFile"] != snapshot {
 		return out, protocol.ErrConflict
 	}
+	if path.legacy {
+		path, err = readBranchPath(snapshot, source, "")
+		if err != nil || path.legacy {
+			return out, protocol.ErrConflict
+		}
+		leaf = path.leaf
+	}
 	result, err := client.Call(ctx, command)
 	if err != nil {
 		if action == "fork" && strings.Contains(err.Error(), "Invalid entry ID for forking") {
@@ -83,11 +106,15 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 		return out, err
 	}
 	if action == "list" || action == "tree" {
+		path.project(result, action)
 		out.Data = result
 		return out, nil
 	}
 	if result["cancelled"] != false {
 		return out, fmt.Errorf("%w，Pi 已取消分支操作", protocol.ErrConflict)
+	}
+	if action == "fork" && stdio.Text(result["text"]) == "" {
+		return out, protocol.ErrInvalid
 	}
 	state, err = client.Call(ctx, object{"type": "get_state"})
 	if err != nil {
@@ -103,8 +130,24 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 	}
 	child := protocol.DiscoveredSession{HistorySource: protocol.HistorySource{ID: sessionID(nativeCwd, id), NativeID: id,
 		Cwd: nativeCwd, File: filepath.Join(filepath.Dir(source.File), filepath.Base(file))}, Title: stdio.Text(state["sessionName"])}
-	child.Limit, err = saveBranch(ctx, client, file, source.File, child.HistorySource)
+	// Publish only a fully verified file. A concurrent native discovery must
+	// never index a partial JSONL or an incorrect parent chain.
+	staging, err := os.MkdirTemp(filepath.Dir(source.File), ".capri-branch-*")
 	if err != nil {
+		return out, err
+	}
+	defer os.RemoveAll(staging)
+	staged := child.HistorySource
+	staged.File = filepath.Join(staging, "child.tmp")
+	child.Limit, err = saveBranch(ctx, client, file, source.File, staged)
+	if err != nil {
+		return out, err
+	}
+	saved, err := readBranchPath(staged.File, staged, source.File)
+	if err != nil || saved.legacy || !slices.Equal(path.history(leaf), saved.history(saved.leaf)) {
+		return out, fmt.Errorf("%w，Pi 子会话的父链或历史与所选起点不符", protocol.ErrConflict)
+	}
+	if err := os.Link(staged.File, child.File); err != nil {
 		return out, err
 	}
 	// Discovery hashes the native header; the host keeps its original workspace alias.
@@ -117,6 +160,10 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 }
 
 func copySnapshot(source protocol.HistorySource, path string) error {
+	info, err := os.Lstat(source.File)
+	if err != nil || !info.Mode().IsRegular() || !filepath.IsAbs(source.File) {
+		return protocol.ErrConflict
+	}
 	in, err := os.Open(source.File)
 	if err != nil {
 		return err
@@ -144,6 +191,9 @@ func copySnapshot(source protocol.HistorySource, path string) error {
 func saveBranch(ctx context.Context, client *stdio.Client, path, parent string, child protocol.HistorySource) (size int64, err error) {
 	var entries io.Reader
 	var header object
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return 0, protocol.ErrConflict
+	}
 	in, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		data, err := client.Call(ctx, object{"type": "get_entries"})
@@ -170,6 +220,9 @@ func saveBranch(ctx context.Context, client *stdio.Client, path, parent string, 
 		reader := bufio.NewReaderSize(in, 512<<10)
 		line, err := reader.ReadSlice('\n')
 		if err != nil || json.Unmarshal(line, &header) != nil || header["type"] != "session" || header["id"] != child.NativeID || !sameWorkspace(header["cwd"], child.Cwd) {
+			return 0, protocol.ErrConflict
+		}
+		if client != nil && header["parentSession"] != filepath.Join(filepath.Dir(path), "source.jsonl") {
 			return 0, protocol.ErrConflict
 		}
 		entries = reader

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,7 +124,7 @@ func (Driver) Describe(source protocol.HistorySource) (protocol.DiscoveredSessio
 	return row, scanner.Err()
 }
 
-func readNative(ctx context.Context, record protocol.HistorySource, visit func(object)) error {
+func readNative(ctx context.Context, record protocol.HistorySource, visit func(object, bool)) error {
 	file, err := os.Open(record.File)
 	if err != nil {
 		return err
@@ -139,6 +140,7 @@ func readNative(ctx context.Context, record protocol.HistorySource, visit func(o
 	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &header) != nil || header["type"] != "session" || header["id"] != record.NativeID || !sameWorkspace(header["cwd"], record.Cwd) {
 		return errors.New("Pi 会话头与索引不匹配")
 	}
+	legacy := header["version"] == nil || header["version"] == float64(1)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -147,7 +149,7 @@ func readNative(ctx context.Context, record protocol.HistorySource, visit func(o
 		if json.Unmarshal(scanner.Bytes(), &entry) != nil {
 			continue
 		}
-		visit(entry)
+		visit(entry, legacy)
 	}
 	return scanner.Err()
 }
@@ -155,16 +157,25 @@ func readNative(ctx context.Context, record protocol.HistorySource, visit func(o
 func (driver Driver) History(ctx context.Context, record protocol.HistorySource) ([]object, error) {
 	entries := map[string]object{}
 	leaf := ""
-	err := readNative(ctx, record, func(entry object) {
+	var branch []object
+	err := readNative(ctx, record, func(entry object, legacy bool) {
 		if id := stdio.Text(entry["id"]); id != "" {
 			entries[id] = entry
 			leaf = id
+		} else if legacy {
+			// v1 is linear. Display the original messages without inventing
+			// node IDs or asking Pi to migrate the source on disk.
+			branch = append(branch, entry)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	var branch []object
+	if leaf == "" {
+		slices.Reverse(branch)
+	} else {
+		branch = nil
+	}
 	for leaf != "" {
 		entry := entries[leaf]
 		if entry == nil {
@@ -177,6 +188,7 @@ func (driver Driver) History(ctx context.Context, record protocol.HistorySource)
 	var rows []object
 	tools := toolCalls{cwd: record.Cwd}
 	promptID := ""
+	branchID := ""
 	var started float64
 	for index := len(branch) - 1; index >= 0; index-- {
 		entry := branch[index]
@@ -194,10 +206,18 @@ func (driver Driver) History(ctx context.Context, record protocol.HistorySource)
 		if role == "user" || role == "bashExecution" {
 			promptID = stdio.Text(entry["id"])
 			started = stamp
+			branchID = ""
+			if role == "user" {
+				branchID = promptID
+			}
 		}
 		add := func(update object) {
 			meta := object{"agentTimestampMs": stamp, "promptId": promptID, "turnStartMs": started, "streamStartMs": started}
-			rows = append(rows, object{"timestamp": stamp, "method": "session/update", "params": object{"sessionId": record.ID, "update": update, "_meta": meta}})
+			row := object{"timestamp": stamp, "method": "session/update", "params": object{"sessionId": record.ID, "update": update, "_meta": meta}}
+			if branchID != "" {
+				row["branchEntryId"] = branchID
+			}
+			rows = append(rows, row)
 		}
 		if entry["type"] == "compaction" {
 			add(object{"sessionUpdate": string(protocol.CompactCompleted), "tokens_before": entry["tokensBefore"]})

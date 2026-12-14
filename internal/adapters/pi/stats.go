@@ -140,7 +140,7 @@ func (driver Driver) Statistics(ctx context.Context, record protocol.HistorySour
 	counted := make(map[string]bool)
 	var leaf branchState
 	var messages, timedOutput int64
-	err := readNative(ctx, record, func(entry object) {
+	err := readNative(ctx, record, func(entry object, _ bool) {
 		id := stdio.Text(entry["id"])
 		if _, seen := states[id]; id != "" && seen {
 			return

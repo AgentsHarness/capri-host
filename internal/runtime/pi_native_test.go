@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -157,6 +158,23 @@ func TestPiUsesNativeTranscriptOnly(t *testing.T) {
 	}
 }
 
+// stdio.Spawn normally inherits host credentials. Give these offline tests
+// an explicit environment, including when the live peer reopens a child.
+func isolatedPi(t *testing.T, bin, dir, agent, native string) pi.Driver {
+	t.Helper()
+	if !filepath.IsAbs(bin) {
+		t.Fatal("expected an absolute Pi binary path")
+	}
+	wrapper := filepath.Join(dir, "pi-offline")
+	script := `#!/bin/sh
+exec /usr/bin/env -i PATH="$PI_TEST_BIN_DIR:/usr/bin:/bin" HOME="$PI_TEST_HOME" PI_OFFLINE=1 PI_CODING_AGENT_DIR="$PI_TEST_AGENT" PI_CODING_AGENT_SESSION_DIR="$PI_TEST_NATIVE" DO_NOT_TRACK=1 HTTPS_PROXY=http://127.0.0.1:1 HTTP_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1 "$CAPRI_TEST_PI_BIN" "$@"
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return pi.Driver{Bin: wrapper, SessionsDir: native, Env: []string{"PI_TEST_BIN_DIR=" + filepath.Dir(bin), "PI_TEST_HOME=" + dir, "PI_TEST_AGENT=" + agent, "PI_TEST_NATIVE=" + native}}
+}
+
 // Explicit opt-in: use the real RPC binary but no real user settings or LLM.
 func TestPiNativeSessionOperations(t *testing.T) {
 	bin := os.Getenv("CAPRI_TEST_PI_BIN")
@@ -205,7 +223,7 @@ func TestPiNativeSessionOperations(t *testing.T) {
 {"type":"message","id":"u2","parentId":"a1","message":{"role":"user","content":"next question","timestamp":300}}
 {"type":"message","id":"a2","parentId":"u2","message":{"role":"assistant","content":[{"type":"text","text":"next reply"}],"model":"fixture","provider":"offline-test","api":"openai-completions","stopReason":"stop","timestamp":400,"usage":{"input":100,"output":10,"totalTokens":110,"cacheRead":0,"cacheWrite":0,"cost":{"total":0}}}}
 `)
-	driver := pi.Driver{Bin: bin, SessionsDir: native, Env: []string{"PI_OFFLINE=1", "HOME=" + dir, "PI_CODING_AGENT_DIR=" + agent, "PI_CODING_AGENT_SESSION_DIR=" + native}}
+	driver := isolatedPi(t, bin, dir, agent, native)
 	cfg := Config{Dir: dir, Preferred: "pi"}
 	host := New(cfg, driver)
 	t.Cleanup(host.Shutdown)
@@ -407,5 +425,140 @@ func TestPiNativeSessionOperations(t *testing.T) {
 		case <-deadline:
 			t.Fatal("Pi command did not complete")
 		}
+	}
+}
+
+func TestPiNativeBranchBoundaries(t *testing.T) {
+	bin := os.Getenv("CAPRI_TEST_PI_BIN")
+	if bin == "" {
+		t.Skip("set CAPRI_TEST_PI_BIN to run the isolated native test")
+	}
+	dir := t.TempDir()
+	native, agent := filepath.Join(dir, "native"), filepath.Join(dir, "agent")
+	for _, path := range []string{native, agent} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	driver := isolatedPi(t, bin, dir, agent, native)
+	path := filepath.Join(native, "source.jsonl")
+	var raw bytes.Buffer
+	enc := json.NewEncoder(&raw)
+	type row = map[string]any
+	add := func(v row) {
+		t.Helper()
+		if err := enc.Encode(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(row{"type": "session", "version": 3, "id": "native", "cwd": dir, "timestamp": "2026-01-01T00:00:00Z"})
+	var parent any
+	texts := []string{"same", "first", "same", "second", "last", "third"}
+	for i, id := range []string{"u1", "a1", "u2", "a2", "u3", "a3"} {
+		if i == 4 {
+			add(row{"type": "compaction", "id": "compact", "parentId": parent, "firstKeptEntryId": "u2", "summary": "earlier", "tokensBefore": 80})
+			parent = "compact"
+		}
+		msg := row{"role": "user", "content": texts[i], "timestamp": i + 1}
+		if i%2 != 0 {
+			msg = row{"role": "assistant", "content": []row{{"type": "text", "text": texts[i]}}, "timestamp": i + 1, "model": "fixture", "provider": "offline", "api": "openai-completions", "stopReason": "stop", "usage": row{"totalTokens": 20, "input": 10, "output": 10, "cacheRead": 0, "cacheWrite": 0, "cost": row{"total": 0}}}
+		}
+		add(row{"type": "message", "id": id, "parentId": parent, "message": msg})
+		parent = id
+	}
+	if err := os.WriteFile(path, raw.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Dir: dir, Preferred: "pi"}
+	host := New(cfg, driver)
+	defer host.Shutdown()
+	ctx, id := t.Context(), driver.Discover()[0].ID
+	page, err := host.SessionUpdates(ctx, id, dir, capri.SessionUpdatesOpts{TurnIndex: new(1)})
+	if err != nil || len(page.PromptStarts) != 3 || page.Updates[0].(row)["branchEntryId"] != "u3" {
+		t.Fatal(page, err)
+	}
+	for _, entry := range []string{"", "a2", "missing", "compact"} {
+		if _, err := host.BranchSession(ctx, id, "fork", entry); err == nil {
+			t.Fatal(entry)
+		}
+	}
+	tree, err := host.BranchSession(ctx, id, "tree", "")
+	if err != nil || tree["leafId"] != "a3" {
+		t.Fatal(tree, err)
+	}
+	list, err := host.BranchSession(ctx, id, "list", "")
+	if err != nil || len(list["messages"].([]any)) != 3 {
+		t.Fatal(list, err)
+	}
+	expected := map[string]int{id: 6}
+	for i, entry := range []string{"u1", "u2", "u3", ""} {
+		action := "fork"
+		if entry == "" {
+			action = "clone"
+		}
+		child, err := host.BranchSession(ctx, id, action, entry)
+		if err != nil || child["warning"] != nil || i < 3 && child["text"] != texts[i*2] || i == 3 && child["text"] != nil {
+			t.Fatal(entry, child, err)
+		}
+		expected[child["sessionId"].(string)] = i * 2
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, raw.Bytes()) {
+			t.Fatal("source changed", err)
+		}
+	}
+	host.Shutdown()
+	restored := New(cfg, driver)
+	defer restored.Shutdown()
+	if len(restored.all()) != 5 {
+		t.Fatal(len(restored.all()))
+	}
+	for sid, count := range expected {
+		page, err := restored.SessionUpdates(ctx, sid, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, v := range page.Updates {
+			update := v.(row)["params"].(row)["update"].(row)
+			if c, ok := update["content"].(row); ok {
+				got = append(got, c["text"].(string))
+			}
+		}
+		if !slices.Equal(got, texts[:count]) {
+			t.Fatal(sid, count, got)
+		}
+		if _, err := restored.ResumeSession(ctx, sid, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A snapshot migration may create IDs. Those are good for checking a
+	// complete copy, never for choosing a node in the unchanged v1 file.
+	legacyPath := filepath.Join(native, "legacy.jsonl")
+	legacy := []byte(fmt.Sprintf(`{"type":"session","version":1,"id":"legacy","cwd":%q}
+{"type":"message","message":{"role":"user","content":"legacy message","timestamp":1}}
+`, dir))
+	if err := os.WriteFile(legacyPath, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := driver.Describe(protocol.HistorySource{File: legacyPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRows, err := driver.History(ctx, old.HistorySource)
+	if err != nil || len(legacyRows) != 1 || legacyRows[0]["branchEntryId"] != nil || legacyRows[0]["params"].(row)["update"].(row)["content"].(row)["text"] != "legacy message" {
+		t.Fatal("legacy replay must preserve text without inventing a locator", legacyRows, err)
+	}
+	if _, err := driver.Branch(ctx, old.HistorySource, "fork", "ephemeral"); !errors.Is(err, protocol.ErrConflict) {
+		t.Fatal(err)
+	}
+	copy, err := driver.Branch(ctx, old.HistorySource, "clone", "")
+	if err != nil || copy.Session == nil {
+		t.Fatal(copy, err)
+	}
+	rows, err := driver.History(ctx, copy.Session.HistorySource)
+	if err != nil || len(rows) == 0 || rows[0]["branchEntryId"] == nil {
+		t.Fatal(rows, err)
+	}
+	if after, err := os.ReadFile(legacyPath); err != nil || !bytes.Equal(after, legacy) {
+		t.Fatal("migrated original v1 history", err)
 	}
 }
