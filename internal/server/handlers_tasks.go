@@ -15,6 +15,21 @@ const (
 	taskKillSourceTeardown = "teardown"
 )
 
+// handleTerminalBackground promotes a running command to a background task.
+func (s *Server) handleTerminalBackground(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TerminalID string `json:"terminalId"`
+	}
+	if !readBody(w, r, &body) {
+		return
+	}
+	if body.TerminalID == "" {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 terminalId"})
+		return
+	}
+	s.xaiCall(w, r, "x.ai/terminal/background", map[string]any{"sessionId": "", "terminalId": body.TerminalID})
+}
+
 // handleTaskKill kills a background task via x.ai/task/kill
 // ({sessionId?} empty resolves to the active session).
 //

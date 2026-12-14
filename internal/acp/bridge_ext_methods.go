@@ -13,9 +13,7 @@ import (
 // the remainder to the extension handler.
 
 // XaiCall sends a client→agent x.ai extension request with the official
-// "_" wire prefix ("_x.ai/<method>") and returns the RAW result map
-// (ExtMethodResult envelopes are NOT unwrapped here — callers may unwrap
-// with UnwrapExtResult).
+// "_" wire prefix ("_x.ai/<method>") and preserves the result envelope.
 // Session defaulting rule: if params contains "sessionId" or "session_id"
 // whose value is "" (empty string), it is replaced with the active
 // session's id; when no session is active this returns HTTPError 404.

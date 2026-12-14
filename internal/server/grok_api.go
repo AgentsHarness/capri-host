@@ -27,7 +27,6 @@ type lifecycleAPI interface {
 type sessionAPI interface {
 	ForkSession(ctx context.Context, sessionID string, params map[string]any) (map[string]any, error)
 	SessionPlan(sessionID, cwd string) (string, bool)
-	SessionLoadHistory(ctx context.Context, beforeID string) (map[string]any, error)
 	SessionRunningTasks(sessionID, cwd string) ([]grokapi.TaskEvent, error)
 	DetachedRunningTasks(ctx context.Context, sessionID, cwd string) []grokapi.TaskEvent
 	SubagentMessage(ctx context.Context, sessionID, agentAddress string, queue bool, content []any) (map[string]any, error)
@@ -70,7 +69,6 @@ type taskAPI interface {
 	TaskKill(ctx context.Context, sessionID, taskID, source string) (map[string]any, error)
 	TaskLog(sessionID, cwd, taskID string) (*grokapi.TaskLog, error)
 	SubagentCancel(ctx context.Context, sessionID, subagentID string) (map[string]any, error)
-	TerminalPtyInput(ctx context.Context, terminalID, data string) (map[string]any, error)
 }
 
 type statsAPI interface {

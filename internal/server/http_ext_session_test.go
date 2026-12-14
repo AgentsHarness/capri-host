@@ -60,8 +60,6 @@ func TestExtSessionEndpoints(t *testing.T) {
 		{"/api/session-summaries/session-list", `{"workspaceDirectory":"/ws"}`},
 		{"/api/session-summaries/workspace-list", `{}`},
 		{"/api/session-summaries/workspace-list-recent", `{"limit":50}`},
-		{"/api/session-load-history", `{"beforeId":"c-1"}`},
-		{"/api/session-load-history", `{}`},
 	}
 	for _, c := range cases {
 		rec := postJSON(t, s, c.path, c.body)

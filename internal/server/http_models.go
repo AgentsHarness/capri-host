@@ -178,7 +178,6 @@ func (s *Server) handleModelsList(w http.ResponseWriter, r *http.Request) {
 // registerModelRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerModelRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/models/list", s.handleModelsList)
-	mux.HandleFunc("POST /api/models", s.handleModelsList)
 	mux.HandleFunc("POST /api/set-default-model", s.handleSetDefaultModel)
 	mux.HandleFunc("POST /api/custom-models", s.handleCustomModels)
 	mux.HandleFunc("POST /api/custom-model", s.handleCustomModelUpsert)

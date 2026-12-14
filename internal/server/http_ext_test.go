@@ -100,17 +100,8 @@ func TestExtValidation(t *testing.T) {
 		{"/api/git/worktree/create-from-worktree-sync", `{"sourceWorktreePath":"/wt"}`}, // 缺 newSessionId
 		{"/api/git/worktree/resume-session", `{}`},                                      // 缺 sourceCwd
 		{"/api/git/worktree/show", `{}`},                                                // 缺 idOrPath
-		{"/api/plugins/notify-updates", `{}`},                                           // 缺 updates
 		{"/api/subagent/get", `{}`},                                                     // 缺 subagentId
-		{"/api/terminal/create", `{}`},                                                  // 缺 command
-		{"/api/terminal/kill", `{}`},                                                    // 缺 terminalId
-		{"/api/terminal/output", `{}`},                                                  // 缺 terminalId
-		{"/api/terminal/wait-for-exit", `{}`},                                           // 缺 terminalId
-		{"/api/terminal/release", `{}`},                                                 // 缺 terminalId
 		{"/api/terminal/background", `{}`},                                              // 缺 terminalId
-		{"/api/terminal/pty/load", `{}`},                                                // 缺 terminalId
-		{"/api/terminal/pty/resize", `{"terminalId":"t-1"}`},                            // 缺 rows/cols
-		{"/api/terminal/pty/input", `{"terminalId":"t-1"}`},                             // 缺 data
 		{"/api/fs/write-file", `{}`},                                                    // 缺 path
 		{"/api/fs/delete-file", `{}`},                                                   // 缺 path
 		{"/api/search/fuzzy/change", `{}`},                                              // 缺 searchId/query
@@ -247,29 +238,6 @@ func TestExtWireKeys(t *testing.T) {
 		t.Errorf("session/rehydrate params = %v, want %v", params, want)
 	}
 
-	// load_history：camelCase beforeId；空则省略（第一页无游标），不传 sessionId。
-	params = recordedParams(t, s, recordPath, "/api/session-load-history", `{"beforeId":"c-9"}`, "_x.ai/session/load_history")
-	want = map[string]any{"beforeId": "c-9"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("session/load_history params = %v, want %v", params, want)
-	}
-	// 第二条（无游标）：findRequest 只取第一条，这里取最后一条录制。
-	params = recordedParams(t, s, recordPath, "/api/session-load-history", `{}`, "_x.ai/session/load_history")
-	var last map[string]any
-	for _, m := range readRecordedRequests(t, recordPath) {
-		if m["method"] == "_x.ai/session/load_history" {
-			last = m
-		}
-	}
-	if last == nil {
-		t.Fatal("no recorded _x.ai/session/load_history request")
-	}
-	params, _ = last["params"].(map[string]any)
-	want = map[string]any{}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("session/load_history no-cursor params = %v, want %v", params, want)
-	}
-
 	// 会话摘要：SNAKE_CASE。
 	params = recordedParams(t, s, recordPath, "/api/session-summaries/session-list", `{"workspaceDirectory":"/ws"}`, "_x.ai/session_summaries/session_list")
 	want = map[string]any{"workspace_directory": "/ws"}
@@ -357,7 +325,7 @@ func TestExtWireKeys(t *testing.T) {
 		t.Errorf("worktree/gc params = %v, want %v", params, want)
 	}
 
-	// 技能 / 插件 / 子代理。
+	// 技能 / 子代理。
 	params = recordedParams(t, s, recordPath, "/api/skills/reset", `{"cwd":"/ws"}`, "_x.ai/skills/reset")
 	want = map[string]any{"cwd": "/ws"}
 	if !reflect.DeepEqual(params, want) {
@@ -370,57 +338,16 @@ func TestExtWireKeys(t *testing.T) {
 		t.Errorf("skills/config params = %v, want %v", params, want)
 	}
 
-	params = recordedParams(t, s, recordPath, "/api/plugins/notify-updates", `{"updates":[["p","1","2"]]}`, "_x.ai/plugins/notify-updates")
-	want = map[string]any{"sessionId": "sess-new", "updates": []any{[]any{"p", "1", "2"}}}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("plugins/notify-updates params = %v, want %v", params, want)
-	}
-
 	params = recordedParams(t, s, recordPath, "/api/subagent/get", `{"subagentId":"sub-1","block":true,"timeoutMs":5000}`, "_x.ai/subagent/get")
 	want = map[string]any{"subagentId": "sub-1", "block": true, "timeoutMs": float64(5000)}
 	if !reflect.DeepEqual(params, want) {
 		t.Errorf("subagent/get params = %v, want %v", params, want)
 	}
 
-	// 终端。
-	params = recordedParams(t, s, recordPath, "/api/terminal/create", `{"command":"ls","args":["-la"],"env":{"K":"v"},"cwd":"/ws","outputByteLimit":1000}`, "_x.ai/terminal/create")
-	want = map[string]any{
-		"sessionId": "sess-new", "command": "ls", "args": []any{"-la"},
-		"env": []any{map[string]any{"name": "K", "value": "v"}},
-		"cwd": "/ws", "outputByteLimit": float64(1000),
-	}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("terminal/create params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/terminal/output", `{"terminalId":"t-1"}`, "_x.ai/terminal/output")
+	params = recordedParams(t, s, recordPath, "/api/terminal/background", `{"terminalId":"t-1"}`, "_x.ai/terminal/background")
 	want = map[string]any{"sessionId": "sess-new", "terminalId": "t-1"}
 	if !reflect.DeepEqual(params, want) {
-		t.Errorf("terminal/output params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/terminal/kill", `{"terminalId":"t-1"}`, "_x.ai/terminal/kill")
-	want = map[string]any{"terminalId": "t-1"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("terminal/kill params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/terminal/pty/create", `{"shell":"/bin/zsh","rows":24,"cols":80,"meta":{"x":1}}`, "_x.ai/terminal/pty/create")
-	want = map[string]any{"shell": "/bin/zsh", "rows": float64(24), "cols": float64(80), "_meta": map[string]any{"x": float64(1)}}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("terminal/pty/create params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/terminal/pty/load", `{"terminalId":"t-1","meta":{"r":1}}`, "_x.ai/terminal/pty/load")
-	want = map[string]any{"terminalId": "t-1", "_meta": map[string]any{"r": float64(1)}}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("terminal/pty/load params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/terminal/pty/resize", `{"terminalId":"t-1","rows":30,"cols":100}`, "_x.ai/terminal/pty/resize")
-	want = map[string]any{"terminalId": "t-1", "rows": float64(30), "cols": float64(100)}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("terminal/pty/resize params = %v, want %v", params, want)
+		t.Errorf("terminal/background params = %v, want %v", params, want)
 	}
 
 	// FS / 搜索。
