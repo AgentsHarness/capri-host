@@ -3,7 +3,6 @@ package acp
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -18,12 +17,15 @@ func (b *Bridge) RewindPoints(ctx context.Context, sessionID string) (map[string
 		return nil, err
 	}
 	defer release()
-	return b.rewindPoints(ctx, source.ID)
+	return b.rewindPoints(ctx, source)
 }
 
-func (b *Bridge) rewindPoints(ctx context.Context, id string) (map[string]any, error) {
+func (b *Bridge) rewindPoints(ctx context.Context, source protocol.HistorySource) (map[string]any, error) {
+	if err := b.checkHistorySource(source); err != nil {
+		return nil, err
+	}
 	b.mu.Lock()
-	resident := b.sessions[id] != nil && !b.sessions[id].unloaded
+	resident := b.sessions[source.ID] != nil && !b.sessions[source.ID].unloaded
 	b.mu.Unlock()
 	if !resident {
 		return nil, fmt.Errorf("%w，请先重新打开会话", protocol.ErrConflict)
@@ -31,7 +33,7 @@ func (b *Bridge) rewindPoints(ctx context.Context, id string) (map[string]any, e
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
-	raw, err := b.request(ctx, "_x.ai/rewind/points", map[string]any{kSessionID: id}, 60*time.Second)
+	raw, err := b.request(ctx, "_x.ai/rewind/points", map[string]any{kSessionID: source.ID}, 60*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -39,10 +41,7 @@ func (b *Bridge) rewindPoints(ctx context.Context, id string) (map[string]any, e
 }
 
 func (b *Bridge) checkpoints(ctx context.Context, source protocol.HistorySource, legacy bool) ([]capri.RewindPoint, error) {
-	if err := checkHistoryFiles(filepath.Dir(sessionUpdatesFile(b.grokHome(), source.Cwd, source.ID))); err != nil {
-		return nil, err
-	}
-	raw, err := b.rewindPoints(ctx, source.ID)
+	raw, err := b.rewindPoints(ctx, source)
 	if err != nil {
 		return nil, err
 	}

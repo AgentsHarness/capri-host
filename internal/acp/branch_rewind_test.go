@@ -130,6 +130,13 @@ func TestBranchAndRewindRejectAliasedSessionFiles(t *testing.T) {
 			if _, err := b.RewindExecute(ctx, source.ID, 0, capri.ConversationOnly); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
 				t.Fatal("legacy rewind accepted shared history", err)
 			}
+			if _, err := b.RewindPoints(ctx, source.ID); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+				t.Error("legacy rewind points accepted shared history", err)
+			}
+			req := capri.WorktreeResumeRequest{SessionID: source.ID, SourceCwd: source.Cwd}
+			if _, err := b.ResumeWorktree(ctx, req); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+				t.Error("worktree resume accepted shared history", err)
+			}
 		})
 	}
 }

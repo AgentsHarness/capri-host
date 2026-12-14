@@ -105,6 +105,10 @@ func (b *Bridge) nativeTimeline(source protocol.HistorySource) (*normalizedHisto
 	return fileOrderHistory(lines), nil
 }
 
+func (b *Bridge) checkHistorySource(source protocol.HistorySource) error {
+	return checkHistoryFiles(filepath.Dir(sessionUpdatesFile(b.grokHome(), source.Cwd, source.ID)))
+}
+
 // Native rewinds can update more than the visible timeline, including when
 // rebuilding a compacted fork. Some older sessions lack optional logs.
 func checkHistoryFiles(dir string) error {
@@ -237,7 +241,7 @@ func (b *Bridge) ForkSession(ctx context.Context, sessionID string, params map[s
 }
 
 func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, params map[string]any, view *normalizedHistory) (map[string]any, error) {
-	if err := checkHistoryFiles(filepath.Dir(sessionUpdatesFile(b.grokHome(), source.Cwd, source.ID))); err != nil {
+	if err := b.checkHistorySource(source); err != nil {
 		return nil, err
 	}
 	p := map[string]any{"sourceSessionId": source.ID, "sourceCwd": source.Cwd, "newCwd": source.Cwd, "sessionKind": "fork"}
@@ -326,6 +330,9 @@ func (b *Bridge) ResumeWorktree(ctx context.Context, req capri.WorktreeResumeReq
 		return nil, err
 	}
 	defer release()
+	if err := b.checkHistorySource(source); err != nil {
+		return nil, err
+	}
 	params := map[string]any{"sessionId": source.ID, "sourceCwd": source.Cwd}
 	if req.CopyMode != "" {
 		params["copyMode"] = req.CopyMode
