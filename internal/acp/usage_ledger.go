@@ -35,14 +35,14 @@ import (
 // 幂等键 = sessionId + prompt_id。prompt_id 是 agent 每轮生成的 UUID（实测
 // 全库 2691 个 turn_completed 无重复），同一轮被重复读到只覆盖同一行；rewind
 // 截断导致行号前移时幸存轮次仍命中原行，不会双算。缺 prompt_id 的老数据退化
-// 为「事件时刻 + 文件内序号」派生键，重扫时序号确定，同样幂等。
+// 为「文件内用量事件序号」派生键，重扫时序号确定，同样幂等。
 //
 // 落盘：内存 entries 为权威，整表重写（temp + rename 原子替换，0600）。
 // 台账是追加型小文件，全量重写远低于维护增量日志的复杂度代价。
 
 const (
 	usageLedgerFileName = "usage-ledger.jsonl"
-	usageLedgerVersion  = 1
+	usageLedgerVersion  = 2
 )
 
 // usageLedgerSyncInterval 是台账后台同步周期。台账只在源文件变更时解析，
@@ -62,15 +62,8 @@ type usageLedgerEntry struct {
 	Top ledgerCounters `json:"top"`
 	// Models 是逐模型明细；usage 无 modelUsage 时只有 unknown 一项。
 	Models map[string]ledgerCounters `json:"models,omitempty"`
-	// ResidualInput/ResidualTotal 承接「顶层与 modelUsage 之和的差额」（老
-	// 版本只记了部分模型）：与直扫路径一致，只补进 unknown 行的 token，
-	// 不计回合数。
-	ResidualInput int64 `json:"residualInput,omitempty"`
-	ResidualTotal int64 `json:"residualTotal,omitempty"`
-
-	// ordinal 是文件内用量事件序号，仅用于 prompt_id 缺失时的派生幂等键，
-	// 不落盘（重扫同一文件时序号确定，幂等性不依赖持久化）。
-	ordinal int
+	// Persist the fallback identity across Host restarts.
+	Ordinal int `json:"ordinal"`
 }
 
 // ledgerCounters 是单个模型在一轮内的计数。字段名沿用 agent usage 的
@@ -139,6 +132,7 @@ func (l *usageLedger) load() {
 	haveEntries := false
 	if raw, err := os.ReadFile(l.path); err == nil {
 		haveEntries = true
+		ordinals := make(map[string]int)
 		sc := bufio.NewScanner(bytes.NewReader(raw))
 		sc.Buffer(make([]byte, 64*1024), maxUsageLineBytes)
 		for sc.Scan() {
@@ -150,6 +144,12 @@ func (l *usageLedger) load() {
 			if json.Unmarshal(line, &e) != nil || e.SessionID == "" {
 				continue
 			}
+			// v1 did not save the fallback ordinal. Recover it in file order
+			// until the next full index pass can read the original events.
+			if !bytes.Contains(line, []byte(`"ordinal":`)) {
+				e.Ordinal = ordinals[e.SessionID]
+			}
+			ordinals[e.SessionID]++
 			entry := e
 			l.entries[ledgerEntryKey(&entry)] = &entry
 		}
@@ -198,6 +198,9 @@ func (l *usageLedger) saveSnapshot(entries []*usageLedgerEntry, meta ledgerMeta)
 		}
 		if entries[i].SessionID != entries[j].SessionID {
 			return entries[i].SessionID < entries[j].SessionID
+		}
+		if entries[i].PromptID == entries[j].PromptID {
+			return entries[i].Ordinal < entries[j].Ordinal
 		}
 		return entries[i].PromptID < entries[j].PromptID
 	})
@@ -272,18 +275,18 @@ func (l *usageLedger) filterUnindexedPaths(paths []string) []string {
 // 因此「盘上已有的回合」与「台账里的回合」能精确对齐（去重合并的依据）。
 //
 // prompt_id 是 agent 每轮生成的 UUID（实测全库 2691 个 turn_completed 无
-// 重复），是首选键；缺失的老数据退化为「事件时刻 + 文件内序号」——序号在
+// 重复），是首选键；缺失的老数据退化为「文件内用量事件序号」——序号在
 // 重扫同一文件时确定，因此仍然幂等。
 func usageEventKey(sessionID, promptID string, ordinal int) string {
 	if promptID != "" {
 		return sessionID + "\x00" + promptID
 	}
-	return fmt.Sprintf("%s\x00#%d", sessionID, ordinal)
+	return fmt.Sprintf("%s\x00\x00%d", sessionID, ordinal)
 }
 
 // ledgerEntryKey 是 usageEventKey 在台账记录上的取值。
 func ledgerEntryKey(e *usageLedgerEntry) string {
-	return usageEventKey(e.SessionID, e.PromptID, e.ordinal)
+	return usageEventKey(e.SessionID, e.PromptID, e.Ordinal)
 }
 
 // merge 按幂等键并入一条记录，返回是否产生了变化。
@@ -302,7 +305,6 @@ func (l *usageLedger) merge(e *usageLedgerEntry) bool {
 func sameLedgerEntry(a, b *usageLedgerEntry) bool {
 	if a.TS != b.TS || a.SessionID != b.SessionID || a.PromptID != b.PromptID ||
 		a.Cwd != b.Cwd || a.Top != b.Top ||
-		a.ResidualInput != b.ResidualInput || a.ResidualTotal != b.ResidualTotal ||
 		len(a.Models) != len(b.Models) {
 		return false
 	}
@@ -336,7 +338,7 @@ func (l *usageLedger) coverage() (from, to int64) {
 
 // aggregate 把窗口 [from, to] 内、且不在 skip 里的记录聚合进 rep。cwd/
 // sessionId 沿用直扫路径的范围语义（都为空 = 全部会话；sessionId 给定时
-// cwd 不再单独过滤，与 session/usage 的「越具体越优先」一致）。
+// 同时核对已知 cwd，与 session/usage 的「越具体越优先」一致）。
 //
 // skip 是盘上直扫已经计入的事件键集合：台账里同一条必须跳过，否则同一次
 // 消费会被两个数据源各记一遍。命中的会话 ID 并入 sessions（与直扫路径同一
@@ -350,7 +352,7 @@ func (l *usageLedger) aggregate(rep *UsageReport, cwd, sessionID string, from, t
 			continue
 		}
 		if sessionID != "" {
-			if e.SessionID != sessionID {
+			if e.SessionID != sessionID || (cwd != "" && e.Cwd != "" && cwd != e.Cwd) {
 				continue
 			}
 		} else if cwd != "" && e.Cwd != cwd {
@@ -359,26 +361,46 @@ func (l *usageLedger) aggregate(rep *UsageReport, cwd, sessionID string, from, t
 		if sessions != nil {
 			sessions[e.SessionID] = struct{}{}
 		}
-		rep.Total.Turns++
-		addCountersToStat(&rep.Total, e.Top)
+		e.addTo(rep)
 		if rep.CoverageFrom == 0 || e.TS < rep.CoverageFrom {
 			rep.CoverageFrom = e.TS
 		}
 		if e.TS > rep.CoverageTo {
 			rep.CoverageTo = e.TS
 		}
-		for model, c := range e.Models {
-			st := rep.ByModel[model]
-			addCountersToStat(&st, c)
-			st.Turns++
-			rep.ByModel[model] = st
+	}
+}
+
+// Compute residuals from the stored counters, including old ledgers whose
+// explicit residual fields covered only input and total. A residual is not a turn.
+func (e *usageLedgerEntry) addTo(rep *UsageReport) {
+	rep.Total.Turns++
+	addCountersToStat(&rep.Total, e.Top)
+	var sum TokenUsageStat
+	for model, c := range e.Models {
+		addCountersToStat(&sum, c)
+		st := rep.ByModel[model]
+		addCountersToStat(&st, c)
+		st.Turns++
+		rep.ByModel[model] = st
+	}
+	residual := func(top, known int64) int64 {
+		if known > top {
+			rep.UsageIsIncomplete = true
+			return 0
 		}
-		if e.ResidualInput != 0 || e.ResidualTotal != 0 {
-			st := rep.ByModel[unknownModel]
-			st.InputTokens += e.ResidualInput
-			st.TotalTokens += e.ResidualTotal
-			rep.ByModel[unknownModel] = st
-		}
+		return top - known
+	}
+	diff := ledgerCounters{
+		Input: residual(e.Top.Input, sum.InputTokens), Output: residual(e.Top.Output, sum.OutputTokens),
+		Total: residual(e.Top.Total, sum.TotalTokens), Cached: residual(e.Top.Cached, sum.CachedReadTokens),
+		CacheCreate: residual(e.Top.CacheCreate, sum.CacheCreationTokens), Reasoning: residual(e.Top.Reasoning, sum.ReasoningTokens),
+		ModelCalls: residual(e.Top.ModelCalls, sum.ModelCalls),
+	}
+	if diff != (ledgerCounters{}) {
+		st := rep.ByModel[unknownModel]
+		addCountersToStat(&st, diff)
+		rep.ByModel[unknownModel] = st
 	}
 }
 
@@ -401,6 +423,7 @@ type ledgerAccumulator struct {
 	cwd       string
 	sessionID string
 	out       []*usageLedgerEntry
+	seen      map[string]bool
 	// ordinal 是文件内用量事件序号，用于 prompt_id 缺失时的派生幂等键。
 	ordinal int
 }
@@ -414,18 +437,26 @@ func (a *ledgerAccumulator) line(l []byte) {
 	e := &usageLedgerEntry{
 		TS:        env.Timestamp,
 		SessionID: a.sessionID,
-		PromptID:  updateString(env, "prompt_id"),
+		PromptID:  storedPromptID(env.Params.Update, env.Params.Meta),
 		Cwd:       a.cwd,
 	}
-	e.ordinal = a.ordinal
+	e.Ordinal = a.ordinal
 	a.ordinal++
+	if e.PromptID != "" {
+		if a.seen[e.PromptID] {
+			return
+		}
+		if a.seen == nil {
+			a.seen = make(map[string]bool)
+		}
+		a.seen[e.PromptID] = true
+	}
 	ledgerFillEntry(e, usage)
 	a.out = append(a.out, e)
 }
 
 // ledgerFillEntry 把一次 usage 拆进台账记录：Top 取顶层计数（总计口径），
-// Models 逐模型入账，差额归 unknown 行。分组规则与 accumulateUsage 严格
-// 一致，保证台账与直扫两条路径对同一事件得出相同结果。
+// Models 逐模型入账，直扫和台账统一由 addTo 计算差额。
 func ledgerFillEntry(e *usageLedgerEntry, usage map[string]any) {
 	in, out, tot, cr, cc, rk, mc := usageInts(usage)
 	ticks, partial := usageCostTicks(usage)
@@ -436,18 +467,14 @@ func ledgerFillEntry(e *usageLedgerEntry, usage map[string]any) {
 	}
 
 	mu, ok := usage["modelUsage"].(map[string]any)
-	if !ok || len(mu) == 0 {
-		e.Models = map[string]ledgerCounters{
-			unknownModel: {
-				Input: in, Output: out, Total: tot, Cached: cr,
-				CacheCreate: cc, Reasoning: rk, ModelCalls: mc,
-				CostTicks: ticks, CostPartial: partial,
-			},
-		}
+	if !ok {
+		mu, _ = usage["model_usage"].(map[string]any)
+	}
+	if len(mu) == 0 {
+		e.Models = map[string]ledgerCounters{unknownModel: e.Top}
 		return
 	}
 	e.Models = make(map[string]ledgerCounters, len(mu))
-	var sumIn, sumTot int64
 	for model, raw := range mu {
 		mm, ok := raw.(map[string]any)
 		if !ok {
@@ -460,30 +487,10 @@ func ledgerFillEntry(e *usageLedgerEntry, usage map[string]any) {
 			CacheCreate: mcc, Reasoning: mrk, ModelCalls: mmc,
 			CostTicks: mticks, CostPartial: partial || mpartial,
 		}
-		sumIn += mi
-		sumTot += mt
 	}
-	// 顶层与 modelUsage 的差额（仅输入/总量可归因）补记 unknown。
-	if diff := in - sumIn; diff > 0 {
-		e.ResidualInput = diff
+	if len(e.Models) == 0 {
+		e.Models[unknownModel] = e.Top
 	}
-	if diff := tot - sumTot; diff > 0 {
-		e.ResidualTotal = diff
-	}
-}
-
-// updateString 从已解析的信封里取一个顶层 update 字段的字符串值（惰性：
-// 只解这一个 RawMessage，大 content 字段不碰）。
-func updateString(env *storedUsageEnvelope, key string) string {
-	raw, ok := env.Params.Update[key]
-	if !ok {
-		return ""
-	}
-	var s string
-	if json.Unmarshal(raw, &s) != nil {
-		return ""
-	}
-	return s
 }
 
 // scanLedgerFile 解析一个 updates.jsonl 的全部回合用量记录。cwd/sessionID 由
@@ -516,6 +523,7 @@ func scanLedgerFile(path string) ([]*usageLedgerEntry, error) {
 			return nil, rerr
 		}
 		acc.out = nil
+		acc.seen = nil
 		acc.ordinal = 0
 		for _, line := range bytes.Split(raw, []byte("\n")) {
 			acc.line(line)
@@ -673,7 +681,17 @@ func (b *Bridge) syncUsageLedger() error {
 			// 扫描失败的文件不推进游标，留待下次同步重试
 			continue
 		}
+		// v1 used only update.prompt_id. Reindexing may discover an ID in
+		// _meta or promptId for a previously anonymous entry. Replace those
+		// aliases only when the same source event is still present.
 		for _, e := range res.entries {
+			if e.PromptID != "" {
+				key := usageEventKey(e.SessionID, "", e.Ordinal)
+				if old := led.entries[key]; old != nil && old.TS == e.TS && old.Top == e.Top {
+					delete(led.entries, key)
+					led.dirty = true
+				}
+			}
 			if led.merge(e) {
 				changed = true
 			}

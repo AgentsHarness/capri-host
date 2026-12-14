@@ -374,3 +374,58 @@ func TestUsageLedgerParallelSyncAndGC(t *testing.T) {
 			rep.Sessions, rep.Total.Turns)
 	}
 }
+
+func TestUsageLedgerReplayAndMissingComponents(t *testing.T) {
+	home := t.TempDir()
+	line := `{"timestamp":100,"params":{"_meta":{"promptId":"p"},"update":{"sessionUpdate":"response_completed","usage":{"input_tokens":10,"output_tokens":5,"model_calls":2,"cached_read_tokens":3,"cache_creation_tokens":1,"reasoning_tokens":2,"model_usage":{"m":{"input_tokens":5,"output_tokens":2,"model_calls":1}}}}}}`
+	path := writeSessionFile(t, home, "/ws", "s", []string{line, ledgerLine(101, "p", 100, 2, 0), ledgerLine(102, "", 1, 1, 0), ledgerLine(102, "", 1, 1, 0)})
+	check := func(b *Bridge) {
+		t.Helper()
+		r, err := b.UsageReport(t.Context(), "/ws", "s", 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		diff := r.ByModel["unknown"]
+		if r.Total.Turns != 3 || r.Total.TotalTokens != 19 || diff.TotalTokens != 8 || diff.OutputTokens != 3 || diff.CacheCreationTokens != 1 || diff.CachedReadTokens != 3 || diff.ReasoningTokens != 2 || diff.ModelCalls != 1 || diff.Turns != 0 {
+			t.Fatal(r)
+		}
+		r, err = b.UsageReport(t.Context(), "/ws", "s", 101, 101)
+		if err != nil || r.Total.Turns != 0 {
+			t.Fatal(r, err)
+		}
+	}
+	direct := NewBridge(GrokConfig{GrokHome: home})
+	check(direct)
+	if stats, err := direct.SessionStats(t.Context(), "/ws", "s"); err != nil || stats.TotalTokens != 19 || stats.CacheCreationTokens != 1 || stats.ReasoningTokens != 2 {
+		t.Fatal(stats, err)
+	}
+	check(ledgerBridge(t, home))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check(ledgerBridge(t, home))
+}
+
+func TestLedgerMigratesAnonymousEntries(t *testing.T) {
+	home := t.TempDir()
+	b := ledgerBridge(t, home)
+	if err := os.MkdirAll(filepath.Dir(b.usageLedgerPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"ts":100,"sessionId":"s","cwd":"/ws","top":{"inputTokens":4,"outputTokens":1,"totalTokens":5}}
+{"ts":200,"sessionId":"s","cwd":"/ws","top":{"inputTokens":7,"outputTokens":2,"totalTokens":9}}
+`
+	if err := os.WriteFile(b.usageLedgerPath(), []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeSessionFile(t, home, "/ws", "s", []string{
+		`{"timestamp":100,"params":{"_meta":{"promptId":"one"},"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":4,"outputTokens":1,"totalTokens":5}}}}`,
+		`{"timestamp":200,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":7,"outputTokens":2,"totalTokens":9}}}}`,
+	})
+	for range 2 {
+		r, err := ledgerBridge(t, home).UsageReport(t.Context(), "/ws", "s", 0, 0)
+		if err != nil || r.Total.Turns != 2 || r.Total.TotalTokens != 14 {
+			t.Fatal(r, err)
+		}
+	}
+}

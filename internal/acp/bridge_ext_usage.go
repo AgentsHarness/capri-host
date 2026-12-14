@@ -99,6 +99,8 @@ func (b *Bridge) UsageReport(ctx context.Context, cwd, sessionID string, from, t
 	if b.ledgerOn() {
 		if err := b.ensureUsageLedger(); err == nil {
 			pathsToScan = b.ledger.filterUnindexedPaths(paths)
+		} else {
+			rep.UsageIsIncomplete = true
 		}
 	}
 
@@ -218,7 +220,11 @@ func scanUsageFiles(ctx context.Context, paths []string, rep *UsageReport, from,
 				default:
 				}
 				lr, err := scanUsageFile(p, from, to)
-				if err != nil || lr.Total.Turns == 0 {
+				if err != nil {
+					local.rep.UsageIsIncomplete = true
+					continue
+				}
+				if lr.Total.Turns == 0 {
 					continue
 				}
 				local.rep.Merge(lr.UsageReport)
@@ -311,6 +317,7 @@ type storedUsageEnvelope struct {
 	Timestamp int64 `json:"timestamp"`
 	Params    struct {
 		Update map[string]json.RawMessage `json:"update"`
+		Meta   map[string]json.RawMessage `json:"_meta"`
 	} `json:"params"`
 }
 
@@ -336,10 +343,21 @@ func parseStoredUsageEvent(l []byte) (*storedUsageEnvelope, map[string]any, bool
 	return &env, usage, true
 }
 
+func storedPromptID(update, meta map[string]json.RawMessage) string {
+	if id := jsonStr(update["prompt_id"]); id != "" {
+		return id
+	}
+	if id := jsonStr(update["promptId"]); id != "" {
+		return id
+	}
+	return jsonStr(meta["promptId"])
+}
+
 // usageAccumulator 是单个文件的逐行聚合器（worker 本地，无锁）。
 type usageAccumulator struct {
 	*UsageReport
 	eventKeys []string
+	seen      map[string]bool
 	sessionID string
 	from      int64
 	to        int64
@@ -356,6 +374,7 @@ func newUsageAccumulator(rep *UsageReport, path string, from, to int64) *usageAc
 	return &usageAccumulator{
 		UsageReport: rep,
 		sessionID:   filepath.Base(filepath.Dir(path)),
+		seen:        make(map[string]bool),
 		from:        from,
 		to:          to,
 	}
@@ -370,11 +389,15 @@ func (a *usageAccumulator) line(l []byte) bool {
 	}
 	ordinal := a.ordinal
 	a.ordinal++
+	key := usageEventKey(a.sessionID, storedPromptID(env.Params.Update, env.Params.Meta), ordinal)
+	if a.seen[key] {
+		return false
+	}
+	a.seen[key] = true
 	if env.Timestamp < a.from || env.Timestamp > a.to {
 		return false
 	}
-	a.eventKeys = append(a.eventKeys,
-		usageEventKey(a.sessionID, updateString(env, "prompt_id"), ordinal))
+	a.eventKeys = append(a.eventKeys, key)
 	if !a.haveCov {
 		a.haveCov, a.covFrom, a.covTo = true, env.Timestamp, env.Timestamp
 	} else {
@@ -385,7 +408,9 @@ func (a *usageAccumulator) line(l []byte) bool {
 			a.covTo = env.Timestamp
 		}
 	}
-	accumulateUsage(a.UsageReport, usage)
+	var entry usageLedgerEntry
+	ledgerFillEntry(&entry, usage)
+	entry.addTo(a.UsageReport)
 	return true
 }
 
@@ -402,70 +427,15 @@ func (a *usageAccumulator) finish() {
 	}
 }
 
-// accumulateUsage 把一次回合终态 usage 累加进报告：顶层字段进 Total，
-// modelUsage 逐模型进 ByModel（缺失/空 → 整体记 unknown；顶层与
-// modelUsage 之和的差额补记 unknown）。
-func accumulateUsage(rep *UsageReport, usage map[string]any) {
-	in, out, tot, cr, cc, rk, mc := usageInts(usage)
-	t := &rep.Total
-	t.InputTokens += in
-	t.OutputTokens += out
-	t.TotalTokens += tot
-	t.CachedReadTokens += cr
-	t.CacheCreationTokens += cc
-	t.ReasoningTokens += rk
-	t.ModelCalls += mc
-	t.Turns++
-
-	mu, ok := usage["modelUsage"].(map[string]any)
-	if !ok || len(mu) == 0 {
-		addModelUsage(rep, unknownModel, in, out, tot, cr, cc, rk, mc, 1)
-		return
-	}
-	var sumIn, sumTot int64
-	for model, raw := range mu {
-		mm, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		mi, mo, mt, mcr, mcc, mrk, mmc := usageInts(mm)
-		addModelUsage(rep, model, mi, mo, mt, mcr, mcc, mrk, mmc, 1)
-		sumIn += mi
-		sumTot += mt
-	}
-	// 顶层与 modelUsage 的差额（仅输入/总量可归因）补记 unknown。
-	if diff := in - sumIn; diff > 0 {
-		st := rep.ByModel[unknownModel]
-		st.InputTokens += diff
-		rep.ByModel[unknownModel] = st
-	}
-	if diff := tot - sumTot; diff > 0 {
-		st := rep.ByModel[unknownModel]
-		st.TotalTokens += diff
-		rep.ByModel[unknownModel] = st
-	}
-}
-
-// addModelUsage 把一次 usage 累加进 ByModel[model]（不存在则建条目）。
-func addModelUsage(rep *UsageReport, model string, in, out, tot, cr, cc, rk, mc, turns int64) {
-	st := rep.ByModel[model]
-	st.InputTokens += in
-	st.OutputTokens += out
-	st.TotalTokens += tot
-	st.CachedReadTokens += cr
-	st.CacheCreationTokens += cc
-	st.ReasoningTokens += rk
-	st.ModelCalls += mc
-	st.Turns += turns
-	rep.ByModel[model] = st
-}
-
 // usageInts 提取 usage 对象的七个核心计数（camelCase 优先，兼容
 // snake_case 老版本）。
 func usageInts(u map[string]any) (in, out, tot, cr, cc, rk, mc int64) {
 	in = usageInt(u, "inputTokens", "input_tokens")
 	out = usageInt(u, "outputTokens", "output_tokens")
 	tot = usageInt(u, "totalTokens", "total_tokens")
+	if u["totalTokens"] == nil && u["total_tokens"] == nil {
+		tot = in + out
+	}
 	cr = usageInt(u, "cachedReadTokens", "cached_read_tokens")
 	cc = usageInt(u, "cacheCreationTokens", "cache_creation_tokens")
 	rk = usageInt(u, "reasoningTokens", "reasoning_tokens")
@@ -473,10 +443,10 @@ func usageInts(u map[string]any) (in, out, tot, cr, cc, rk, mc int64) {
 	return
 }
 
-// usageInt 按候选键顺序取第一个非零值。
+// usageInt 按候选键顺序取第一个有效值，保留零值。
 func usageInt(u map[string]any, keys ...string) int64 {
 	for _, k := range keys {
-		if v, ok := asInt(u[k]); ok && v > 0 {
+		if v, ok := asInt(u[k]); ok && v >= 0 {
 			return v
 		}
 	}

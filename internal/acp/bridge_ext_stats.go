@@ -55,6 +55,7 @@ type ContextUsage = session.ContextUsage
 
 // stats 是扫描过程中的累计器。
 type sessionStatsAccumulator struct {
+	seen  map[string]bool
 	stats SessionStats
 
 	// 回合起点（epoch ms）：首个 counted user_message_chunk 的 agentTimestampMs。
@@ -348,6 +349,15 @@ func (a *sessionStatsAccumulator) line(l []byte) {
 		if json.Unmarshal(rawUsage, &usage) != nil || len(usage) == 0 {
 			return
 		}
+		if id := storedPromptID(upd, meta); id != "" {
+			if a.seen == nil {
+				a.seen = make(map[string]bool)
+			}
+			if a.seen[id] {
+				return
+			}
+			a.seen[id] = true
+		}
 		a.accumulateUsage(usage)
 	}
 }
@@ -409,12 +419,14 @@ func (a *sessionStatsAccumulator) noteChunk(agentTsMs int64) {
 // 只有该回合每一条内容流都有正窗口，才把这一回合的 outputTokens 与窗口
 // 一起计入；观测不到窗口的回合分子分母一起跳过，不拖垮其余回合。
 func (a *sessionStatsAccumulator) accumulateUsage(usage map[string]any) {
-	in, out, tot, cr, _, _, mc := usageInts(usage)
+	in, out, tot, cr, cc, rk, mc := usageInts(usage)
 	s := &a.stats
 	s.InputTokens += in
 	s.OutputTokens += out
 	s.TotalTokens += tot
 	s.CachedReadTokens += cr
+	s.CacheCreationTokens += cc
+	s.ReasoningTokens += rk
 	s.ModelCalls += mc
 	if out > 0 {
 		validWindow := len(a.turnStreamWindows) > 0 && a.pendingGenMs > 0
@@ -433,9 +445,7 @@ func (a *sessionStatsAccumulator) accumulateUsage(usage map[string]any) {
 	// usage 是回合终态；下一回合由 user_message_chunk 重新建立流列表。
 	a.turnStreamWindows = nil
 	a.currentStream = -1
-	if v, ok := asInt(usage["apiDurationMs"]); ok && v > 0 {
-		s.LLMDurationMs += v
-	}
+	s.LLMDurationMs += usageInt(usage, "apiDurationMs", "api_duration_ms")
 }
 
 // streamGenWindow 计算一条流的纯生成窗口（ms）。带 streamStartMs 时，
