@@ -44,6 +44,9 @@ type Server struct {
 	// 跨 host 重启由 ~/.capri-host/relay-idempotency.jsonl 恢复。
 	idem *idemStore
 
+	countsMu sync.Mutex
+	counts   map[routeResult]requestCounts
+
 	// quitFn triggers the same orderly shutdown a SIGINT would, so a
 	// supervisor process can stop this host without hard-killing it and
 	// orphaning the grok child. nil in tests and in any embedder that does
@@ -99,6 +102,7 @@ func (s *Server) ListenAndServe() error {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	defer s.flushRequestCounts(log.Default())
 	s.idem.close()
 	return s.http.Shutdown(ctx)
 }

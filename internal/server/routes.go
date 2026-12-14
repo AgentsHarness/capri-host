@@ -78,8 +78,8 @@ func (s *Server) routes() http.Handler {
 	// Host guard 在最外层：DNS rebinding 页面的请求 Host 是攻击者域名，
 	// 必须在 CORS / 鉴权 / 路由之前拒绝，否则同源请求可以不带 Origin。
 	// withIdempotency 在 withAuth 内侧：只有认证通过的请求才进入幂等表，
-	// 免得未授权请求用 key 污染 store。withRequestLog 只对带
-	// X-Capri-Request-ID 的 relay 请求生效，不改变本地请求路径。
+	// 免得未授权请求用 key 污染 store。直连和中继按实际执行次数统计，
+	// 幂等回放和并发等待不会重复计数。
 	return s.withHostGuard(s.withCORS(withAuth(s.withIdempotency(s.withRequestLog(mux)), s.cfg.AccessToken, s.authLimiter)))
 }
 

@@ -61,11 +61,19 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 托管队列使用 `queue_changed` 和 `queue/status` 的 `hostQueue: true`，条目带 `behavior`、`version` 和 `imageCount`。沿用 `queue/edit`、`queue/remove`、`queue/reorder`、`queue/interject`、`queue/clear`，传入显式 `sessionId`。托管的 `followUp` 可编辑，已交付给原生队列的 `steer` 固定在前部。新回合先广播带 `runningPromptId` 的快照，再广播 `busy` 和输入回显。
 
+### Grok 扩展接口迁移
+
+- FE v0.4.0 及更早版本的 `!` 命令依赖已退役的独立终端接口。使用此功能时请升级到 v0.4.1 或更高版本。自建客户端通过 `POST /api/prompt` 发送带 `_meta.bash_command` 的文本块，运行中的命令仍可调用 `POST /api/terminal/background` 转入后台。
+- Grok 模型列表、会话配置和子代理消息分别使用 `POST /api/models/list`、`POST /api/session/config-option` 和 `POST /api/subagent/message`。旧版路径别名已移除。
+- 历史回放使用 `POST /api/session-updates`。已安装插件从 `GET /api/extensions` 的 `plugins` 读取。插件安装、Grok 登录、密钥与订阅管理交给运行时原生工具。
+
 ### 错误和重试
 
 Host 将 `ErrInvalid` 映射为 400，`ErrNotFound` 为 404，`ErrBusy` 和 `ErrConflict` 为 409，`ErrUnsupported` 为 422。`writeAgentError` 将上游传输失败映射为 502。旧 JSON-RPC 拒绝仍可返回 200 和 `ok:false`，因此调用方同时检查状态码与 `ok`。受理后的执行错误通过 `error` 事件传递。
 
 创建、发送和应答各用独立的 `Idempotency-Key`。同一次操作的网络重试复用键、URI 和原始请求体。Host 按设备和调用身份划分幂等记录。相同键配不同请求会得到 409，结果未知时先核对会话状态和历史。回合另外使用 `meta.promptId` 去重，缺省可用 `messageId`。进程内回合去重与可持久化的 HTTP 幂等记录具有不同的有效期。
+
+Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本地日志。`[api-count]` 按 Host 版本、路由模板和 HTTP 状态码分组，`direct` 与 `relay` 分别记录直连和中继次数。未匹配的 API 请求归入 `unmatched`。鉴权拦截、幂等回放和并发等待均在计数之前处理。
 
 ### 实时事件和交互
 

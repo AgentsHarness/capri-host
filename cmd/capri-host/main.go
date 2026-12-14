@@ -141,6 +141,7 @@ func main() {
 	srv.SetHubController(hubMgr)
 	go hubMgr.Run(ctx, host)
 	go host.Collect(ctx, 15*time.Minute)
+	go srv.LogRequestCounts(ctx)
 
 	// 让监管进程（Windows 托盘、Capri.app 之类）能请求一次有序退出：
 	// Windows 不给 console 子进程送 SIGTERM，硬杀会把它名下的 grok 子进程
