@@ -40,18 +40,19 @@ func (s *Server) handleSetDefaultModel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 modelId"})
 		return
 	}
-	if err := s.grok.DismissModelDefaultCampaigns(r.Context()); err != nil {
-		log.Printf("[Capri-host] campaign dismiss 失败（配置仍会写入，活动可能继续覆盖默认模型）: %v", err)
-	}
 	if body.SessionID != "" {
-		// warning：模型已切换但档位未生效。非致命——会话已经切过去了，
-		// 不能因为档位失败就让整次「设为默认」返回错误（偏好仍要落盘）。
-		if warning, err := s.bridge.SetModel(r.Context(), body.SessionID, body.ModelID, body.ReasoningEffort, body.ContextWindow); err != nil {
+		warning, err := s.bridge.SetModel(r.Context(), body.SessionID, body.ModelID, body.ReasoningEffort, body.ContextWindow)
+		if err != nil {
 			writeAgentError(w, "session/set-model", err)
 			return
-		} else if warning != "" {
-			log.Printf("[Capri-host] %s", warning)
 		}
+		if warning != "" {
+			writeJSON(w, 200, map[string]any{"ok": true, "warning": warning, "reloaded": false})
+			return
+		}
+	}
+	if err := s.grok.DismissModelDefaultCampaigns(r.Context()); err != nil {
+		log.Printf("[Capri-host] campaign dismiss 失败（配置仍会写入，活动可能继续覆盖默认模型）: %v", err)
 	}
 	if err := s.grok.SetDefaultModelConfig(body.ModelID, body.ReasoningEffort); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})

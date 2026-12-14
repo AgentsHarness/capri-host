@@ -49,9 +49,12 @@ func (r *Record) attach(result protocol.OpenResult) {
 		r.File = result.File
 	}
 	if result.Model != "" {
+		if r.Model != result.Model {
+			r.Context = nil
+		}
 		r.Model = result.Model
 	}
-	if result.Effort != "" {
+	if result.Model != "" || result.Effort != "" {
 		r.Effort = result.Effort
 	}
 	if result.API != "" {

@@ -16,8 +16,9 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 	defer cancel()
 	if id == "" {
 		driver := manager.drivers[kind]
-		if probe, ok := driver.(protocol.ModelPreviewer); ok && driver.Info().Available {
-			return probe.Preview(ctx)
+		if probe, ok := driver.(protocol.ModelPreviewer); ok && driver.Info().Available && driver.Info().Capabilities[capri.ModelPreview] {
+			data, err := probe.Preview(ctx)
+			return normalizeCatalog(data), err
 		}
 		return capri.ModelCatalog{}, unsupported
 	}
@@ -25,6 +26,12 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 	if !managed {
 		if kind != "" && kind != manager.native.Info().ID {
 			return capri.ModelCatalog{}, missing
+		}
+		if !manager.native.HasSession(id) {
+			return capri.ModelCatalog{}, missing
+		}
+		if !modelAccess(manager.native.Info()) {
+			return capri.ModelCatalog{}, unsupported
 		}
 		peer, _, err := manager.native.Open(ctx, protocol.OpenOptions{ID: id, NativeID: id}, protocol.Sink{})
 		if err != nil {
@@ -34,7 +41,8 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 		if !ok {
 			return capri.ModelCatalog{}, unsupported
 		}
-		return controller.Models(ctx)
+		data, err := controller.Models(ctx)
+		return normalizeCatalog(data), err
 	}
 	if current == nil {
 		return capri.ModelCatalog{}, missing
@@ -48,11 +56,12 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 	if kind != "" && kind != record.Runtime {
 		return capri.ModelCatalog{}, missing
 	}
-	if !manager.drivers[record.Runtime].Info().Available {
+	info := manager.drivers[record.Runtime].Info()
+	if !modelAccess(info) {
 		return capri.ModelCatalog{}, unsupported
 	}
 	if !ok {
-		if probe, ok := manager.drivers[record.Runtime].(protocol.ModelPreviewer); ok {
+		if probe, ok := manager.drivers[record.Runtime].(protocol.ModelPreviewer); ok && info.Capabilities[capri.ModelPreview] && current.nativeHistory != nil {
 			models, err := probe.Preview(ctx)
 			if err != nil {
 				return capri.ModelCatalog{}, err
@@ -62,8 +71,9 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 					record.Model, record.Effort = m.Model, m.Effort
 				}
 			}
-			current.applyCatalogWindow(record.Model, models)
 			models.CurrentModelID, models.ReasoningEffort = record.Model, record.Effort
+			models = normalizeCatalog(models)
+			current.applyCatalogWindow(record.Model, models)
 			return models, nil
 		}
 		if err := current.open(ctx); err != nil {
@@ -76,42 +86,20 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 			return capri.ModelCatalog{}, unsupported
 		}
 	}
-	return controller.Models(ctx)
-}
-
-func (manager *Manager) SetModel(ctx context.Context, id, model, effort string, window uint64) (string, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		return manager.native.SetModel(ctx, id, model, effort, window)
-	}
-	if current == nil {
-		return "", missing
-	}
-	current.op.Lock()
-	defer current.endOp()
-	if err := current.open(ctx); err != nil {
-		return "", err
-	}
 	current.mu.Lock()
-	controller, ok := current.peer.(protocol.Models)
-	busy := current.active != nil
+	generation := current.generation
 	current.mu.Unlock()
-	if !ok {
-		return "", unsupported
+	data, err := controller.Models(ctx)
+	data = normalizeCatalog(data)
+	if err == nil && data.CurrentModelID != "" {
+		current.mu.Lock()
+		defer current.mu.Unlock()
+		if current.generation != generation || current.peer == nil {
+			return capri.ModelCatalog{}, protocol.ErrConflict
+		}
+		current.applyModelLocked(data)
 	}
-	if busy {
-		return "", protocol.ErrBusy
-	}
-	if err := controller.SetModel(ctx, model, effort); err != nil {
-		return "", err
-	}
-	current.mu.Lock()
-	defer current.mu.Unlock()
-	current.record.Model = model
-	current.record.Effort = effort
-	current.refreshNativeSize()
-	current.publish(capri.Event{"type": "models_update", "params": map[string]any{"currentModelId": model, "reasoningEffort": effort}})
-	return "", current.saveLocked()
+	return data, err
 }
 
 func (manager *Manager) SessionInfo(id string) *capri.Info {

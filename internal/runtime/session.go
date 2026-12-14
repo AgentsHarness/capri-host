@@ -38,6 +38,7 @@ type session struct {
 	settling      bool
 	cancelSettled bool
 	hosted        bool
+	switching     bool
 	seen          map[string]bool
 	pending       map[string]dialog
 	replying      int
@@ -126,7 +127,11 @@ func (current *session) open(ctx context.Context) error {
 	_, current.hosted = peer.(protocol.HostQueue)
 	detach := make(chan struct{})
 	current.detach = detach
+	oldModel, oldEffort := current.record.Model, current.record.Effort
 	current.record.attach(result)
+	if record.NativeID != "" && (oldModel != current.record.Model || oldEffort != current.record.Effort) {
+		current.publish(capri.Event{"type": "models_update", "params": map[string]any{"currentModelId": current.record.Model, "reasoningEffort": current.record.Effort}})
+	}
 	current.refreshNativeSize()
 	current.manager.residents.Store(current, struct{}{})
 	current.mu.Unlock()
@@ -343,7 +348,17 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		return
 	}
 	if event.Type == protocol.Model {
-		current.record.Model, current.record.API = event.Model, event.API
+		if !current.switching {
+			if event.Model != current.record.Model {
+				current.record.Effort = ""
+				current.record.Context = nil
+			}
+			current.record.Model = event.Model
+			current.publish(capri.Event{"type": "models_update", "params": map[string]any{"currentModelId": event.Model}})
+		}
+		if event.API != "" {
+			current.record.API = event.API
+		}
 		if event.Context != nil {
 			window := *event.Context
 			if current.record.Context != nil {

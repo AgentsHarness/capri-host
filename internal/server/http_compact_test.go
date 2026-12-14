@@ -60,7 +60,7 @@ func TestCompactAcrossBackends(t *testing.T) {
 	other := createActiveSessionIn(t, s, dir, "third")
 	for _, info := range host.Snapshot().Runtimes {
 		cap, declared := info.Capabilities[capri.Compact]
-		if !declared || cap != (info.ID != "example") || info.CapabilityVersion != 1 {
+		if !declared || cap != (info.ID != "example") || info.CapabilityVersion != capri.CapabilityVersion {
 			t.Fatal(info)
 		}
 	}

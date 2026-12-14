@@ -61,7 +61,7 @@ func (current *session) compact(deadline context.Context, cancel context.CancelF
 		current.mu.Unlock()
 		return nil, unsupported
 	}
-	if current.manual != nil || current.compactBusyLocked() {
+	if current.manual != nil || current.switching || current.compactBusyLocked() {
 		current.mu.Unlock()
 		return nil, protocol.ErrBusy
 	}

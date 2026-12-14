@@ -40,6 +40,19 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 只在信任 Host 及其访问者时启用额外运行时和历史目录。配置原生历史目录会让有此 Host 访问权的用户看到相应对话。访客继续按指定主机和会话授权。
 
+## 模型和推理强度
+
+点击输入框下方的模型名或输入 `/model`，也可以输入 `/model 完整ID [档位]`、`/effort 档位`。同名模型使用完整 ID 消歧。当前会话的选择只对本会话生效。勾选「设为新对话默认」可保存当前浏览器中这台设备、这个运行时的偏好。「恢复默认」恢复使用运行时的默认值。空对话的选择在首次创建时确认，若档位被拒绝，先核对显示的实际值再发送。
+
+| 运行时 | 空态预览和浏览器偏好 | 会话目录和选择 |
+| --- | --- | --- |
+| Grok | `x.ai/models/list`，支持浏览器偏好 | 根据目标 ACP 快照提供档位和可选窗口。菜单的原生默认配置按钮单独写入，设置中的「模型」管理自定义条目和过滤 |
+| Pi | `--no-session` 离线预览，支持浏览器偏好 | 当前模型读取 `get_available_thinking_levels`，其他条目按各自映射，切换后回读。图片按模型输入类型限制 |
+| Codex | 建立会话后读取 | `model/list` 分页读取可见模型、输入类型和档位，选择作为下一次 `turn/start` 的参数。`model/rerouted` 更新当前值 |
+| DSH | 建立会话后读取 | `configOptions` 支持提供者分组，先选模型再按当前选择器设置强度。图片取自 ACP 握手 |
+
+普通驱动在 Peer 实现 `Models`，并声明 `modelCatalog`。只读驱动将 `modelSwitch` 设为假，写方法返回 `ErrUnsupported`。支持切换的驱动应在写入后返回实际目录，即使只成功了一部分。若支持无会话预览，由 Driver 实现 `ModelPreviewer` 并声明 `modelPreview`。按需声明 `reasoningEffort` 和 `modelPreference`。能力版本、作用域及确认方式见[模型协议](capri-protocol.md#模型目录与选择)。
+
 ## 设备工作区
 
 同一设备上的 Grok、Pi、Codex、DSH 和最小驱动共用目录选择、`@` 路径补全、`/search` 正文检索与 Git 面板。在空对话先选目录，已有会话沿用该会话的目录。Host 按本机 Git 可用性和授权发布能力。桌面和移动端均可查看状态、两种差异、提交历史、分支及 stash。获取远端状态需手动点击 Fetch。

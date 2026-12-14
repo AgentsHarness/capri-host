@@ -222,6 +222,12 @@ func (manager *Manager) Snapshot() capri.Status {
 		capabilities := map[string]bool{capri.SessionInfo: true, capri.SessionStats: true}
 		maps.Copy(capabilities, info.Capabilities)
 		info.CapabilityVersion = capri.CapabilityVersion
+		_, preview := driver.(protocol.ModelPreviewer)
+		capabilities[capri.ModelCatalogCap] = modelAccess(info)
+		capabilities[capri.ModelPreview] = info.Available && preview && capabilities[capri.ModelPreview]
+		capabilities[capri.ModelSwitch] = modelAccess(info) && capabilities[capri.ModelSwitch]
+		capabilities[capri.ModelPreference] = capabilities[capri.ModelSwitch] && capabilities[capri.ModelPreference]
+		capabilities[capri.ReasoningEffort] = capabilities[capri.ModelSwitch] && capabilities[capri.ReasoningEffort]
 		capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
 		info.Capabilities = capabilities
 		info.RunningSessions = counts[info.ID]
@@ -242,11 +248,20 @@ func uniqueID(kind string) string {
 }
 
 func (manager *Manager) CreateSession(ctx context.Context, cfg capri.SessionConfig) (string, error) {
+	id, _, err := manager.CreateWithModel(ctx, cfg)
+	return id, err
+}
+
+func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionConfig) (string, capri.ModelResult, error) {
+	var result capri.ModelResult
+	if cfg.RuntimeModel == "" && (cfg.RuntimeContextWindow != 0 || cfg.RuntimeEffort != "") {
+		return "", result, protocol.ErrInvalid
+	}
 	manager.mu.RLock()
 	closed := manager.closed
 	manager.mu.RUnlock()
 	if closed {
-		return "", protocol.ErrConflict
+		return "", result, protocol.ErrConflict
 	}
 	kind := cfg.RuntimeID
 	if kind == "" {
@@ -254,18 +269,32 @@ func (manager *Manager) CreateSession(ctx context.Context, cfg capri.SessionConf
 	}
 	driver := manager.drivers[kind]
 	if driver == nil || !driver.Info().Available {
-		return "", fmt.Errorf("%w，运行时 %q 不可用", protocol.ErrUnsupported, kind)
+		return "", result, fmt.Errorf("%w，运行时 %q 不可用", protocol.ErrUnsupported, kind)
 	}
+	if cfg.RuntimeModel != "" && (!modelAccess(driver.Info()) || !driver.Info().Capabilities[capri.ModelSwitch]) {
+		return "", result, unsupported
+	}
+	choice := capri.SetModelRequest{RuntimeID: kind, ModelID: cfg.RuntimeModel, ReasoningEffort: cfg.RuntimeEffort, ContextWindow: cfg.RuntimeContextWindow}
 	if native, ok := driver.(NativeBackend); ok {
-		_, result, err := native.Open(ctx, protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}, protocol.Sink{})
-		return result.NativeID, err
+		_, opened, err := native.Open(ctx, protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}, protocol.Sink{})
+		if err != nil || cfg.RuntimeModel == "" {
+			return opened.NativeID, result, err
+		}
+		choice.SessionID = opened.NativeID
+		result, err = manager.SelectModel(ctx, choice)
+		if err != nil {
+			// The native backend already owns the new ID. Return it for recovery,
+			// never discard it or silently send using a different selection.
+			result.Warning = err.Error()
+		}
+		return opened.NativeID, result, nil
 	}
 	cwd, err := filepath.Abs(cfg.Cwd)
 	if err != nil {
-		return "", err
+		return "", result, err
 	}
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("%w，工作目录不存在", protocol.ErrInvalid)
+		return "", result, fmt.Errorf("%w，工作目录不存在", protocol.ErrInvalid)
 	}
 	now := time.Now().UnixMilli()
 	record := Record{ID: uniqueID(kind), Runtime: kind, Cwd: cwd, Created: now, Updated: now}
@@ -273,40 +302,31 @@ func (manager *Manager) CreateSession(ctx context.Context, cfg capri.SessionConf
 	current.op.Lock()
 	defer current.endOp()
 	if err := current.open(ctx); err != nil {
-		return "", err
+		return "", result, err
 	}
-	if cfg.RuntimeModel != "" {
-		current.mu.Lock()
-		controller, ok := current.peer.(protocol.Models)
-		current.mu.Unlock()
-		if !ok {
+	if choice.ModelID != "" {
+		choice.SessionID = record.ID
+		result, err = current.selectModel(ctx, driver.Info(), choice, false)
+		if err != nil {
 			current.stop()
-			return "", unsupported
+			return "", result, err
 		}
-		if err := controller.SetModel(ctx, cfg.RuntimeModel, cfg.RuntimeEffort); err != nil {
-			current.stop()
-			return "", err
-		}
-		current.mu.Lock()
-		current.record.Model, current.record.Effort = cfg.RuntimeModel, cfg.RuntimeEffort
-		current.refreshNativeSize()
-		current.mu.Unlock()
 	}
 	manager.mu.Lock()
 	if manager.closed || manager.sessions[record.ID] != nil || manager.native != nil && manager.native.HasSession(record.ID) {
 		manager.mu.Unlock()
 		current.stop()
-		return "", protocol.ErrConflict
+		return "", result, protocol.ErrConflict
 	}
 	if err := current.save(); err != nil {
 		manager.mu.Unlock()
 		current.stop()
-		return "", err
+		return "", result, err
 	}
 	manager.sessions[record.ID] = current
 	manager.mu.Unlock()
 	current.changed()
-	return record.ID, nil
+	return record.ID, result, nil
 }
 
 func (manager *Manager) HasSession(id string) bool {

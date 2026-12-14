@@ -141,7 +141,7 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	if record.Model != "" {
 		m.Model = record.Model
 	}
-	if record.Effort != "" {
+	if record.Model != "" || record.Effort != "" {
 		m.Effort = record.Effort
 	}
 	if record.API != "" {
@@ -173,7 +173,7 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	if current.record.Model == "" {
 		current.record.Model = m.Model
 	}
-	if current.record.Effort == "" {
+	if current.record.Model == m.Model && current.record.Effort == "" && record.Model == "" {
 		current.record.Effort = m.Effort
 	}
 	return m, record, nil

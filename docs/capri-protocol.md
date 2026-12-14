@@ -28,7 +28,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 | 路径 | 主要请求字段 | 成功响应 |
 | --- | --- | --- |
-| `session` | `cwd`、可选 `runtimeId`、`runtimeModel`、`runtimeEffort` | `sessionId`、已知的 `runtimeId` 和 `cwd` |
+| `session` | `cwd`、可选 `runtimeId`、`runtimeModel`、`runtimeEffort`、`runtimeContextWindow` | `sessionId`、已知的 `runtimeId` 和 `cwd`，指定模型时可带 `models`、`warning` |
 | `sessions` | 可选 `cwd`、`cursor`、`meta` | `sessions`、可选 `nextCursor` 和 `meta`。Host 索引行在首页合并 |
 | `session-summaries/workspace-list` | `{}` | `result.all_sessions`，按目录分组 |
 | `session-summaries/workspace-list-recent` | `limit` | `result` 为按最近活动时间倒序的摘要数组 |
@@ -46,7 +46,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `queue/status` | `sessionId` | `queue`，没有队列快照时为 `null` |
 | `client-response` | `requestId`、`result` 或 `error` | 请求已处理 |
 | `runtime-models` | `runtimeId`、可选 `sessionId` | `models`，包含 `currentModelId`、`reasoningEffort`、`availableModels` |
-| `set-model` | `sessionId`、`modelId`、可选 `reasoningEffort`、`contextWindow` | 可选 `warning`，表示部分设置未生效 |
+| `set-model` | `sessionId`、`modelId`、可选 `runtimeId`、`reasoningEffort`、`contextWindow` | `models` 为生效目录，可选 `warning` 表示部分设置未生效 |
 | `session-updates` | `sessionId`、`cwd`、分页参数 | `totalCount`、`hasMore`、`updates`、可选轮次目录和投影信息 |
 | `session-info` | `sessionId` | `session`，含工作目录、Host、状态和模型 |
 | `session/info` | `sessionId` | `result`，含当前模型、API、轮数和窗口 |
@@ -116,9 +116,27 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 - 普通工作树使用独立分支和同级新目录，分别复制索引和工作区补丁（各限 8 MiB），再复制可见的未跟踪普通文件（总计 16 MiB）。复制失败时报告已建路径供核对，保留源目录改动。带历史派生需要提供者注册与恢复能力，通用化留给阶段 07。
 - 写入使用 `Idempotency-Key`，同一操作重试复用 URI、原始正文与键。结果未知时先核对目录、工作树、索引或历史。客户端在设备、连接代次、运行时、会话或所选目录切换时丢弃旧响应。打开面板、手动刷新、写入结束和 Git 变化事件均重新读状态及选中预览，HEAD 相同也会刷新。
 
+### 模型目录与选择
+
+运行时 `capabilityVersion` 从 2 起约定五个布尔键。`modelCatalog` 表示能读已有会话目录，`modelPreview` 表示无需会话即可预览，`modelSwitch` 表示能修改目标会话，`reasoningEffort` 允许在模型列出的档位中选择，`modelPreference` 允许浏览器为该设备和运行时保存新会话偏好。只读目录可独立声明。直连 `hello`、`status` 和 `runtimes` 共用同一目录。Hub 选定设备后读取其 `status`。访客无法调用模型目录、会话创建、切换和原生配置接口。
+
+版本 2 起缺键关闭对应能力。显式 `false` 在所有版本优先。无版本或版本 1 的普通驱动沿用 `modelSwitch` 判断会话目录可读性，预览和偏好仍需声明。旧 Grok 读取 ACP 快照，空态选择在创建后用返回的会话 ID 补发。握手未完成、名册属于另一台设备、运行时不可用时禁用操作。Compact 从版本 1 起独立解释。
+
+| 操作 | 读取来源 | 写入范围 | 最终确认方式 |
+| --- | --- | --- | --- |
+| 打开菜单、Slash 参数补全 | `runtime-models`，空态仅传 `runtimeId`，已有会话附 `sessionId` | 仅当前视图缓存 | 目录返回，空数组表示已读且无选项 |
+| 菜单、`/model`、`/effort` | 目标会话目录和当前模型 ID | `set-model` 指定的 `sessionId` | 响应 `models`，若事件先到或旧响应缺值则回读目录，旧 ACP 使用事件与原子写回执 |
+| 空态选择与首发 | 预览和浏览器偏好 | 先存单次选择，再通过 `session` 应用到新 ID | 核对模型、显式档位和窗口，出现警告或确认失败时暂停首发 |
+| 设为新对话默认、恢复默认 | 浏览器既有 `capri.runtime` 运行时选择及模型偏好 | 浏览器按 `hostId` 和 `runtimeId` 分区 | 确认生效后保存，空态在创建后确认。恢复时删除本地偏好，已移除的选项在预览时失效 |
+| 写入原生默认、修改自定义模型、过滤规则 | `settings`、`custom-models`、`model-filters` 和提供者目录 | 显式配置入口写设备的原生配置 | `set-default-model` 省略 `sessionId`，`custom-model`、`custom-model-delete`、`set-model-filters` 写完读回配置并刷新目录。`reloaded:false` 表示已保存但热加载失败 |
+
+`ModelCatalog` 保留 `currentModelId`、`reasoningEffort` 和 `availableModels`。`modelId` 是完整且不透明的提供者标识，同名时显示并提交完整 ID。`available:false` 禁止选择。目录中的条目默认可选。`supportsReasoning:false` 清空旧档位，`reasoningEfforts` 为规范值，`effortOptions` 保留别名、标签和默认标记。`contextWindow` 为容量，`contextWindows` 为可选窗口，`contextWindowSelection` 为会话选择，单位均为 token。目录顶层 `supportsImages` 表示当前握手结果，行上的 `supportsImages:false` 可进一步限制输入。未知布尔值或容量省略，未知当前值用空串。`description`、`agentType`、`defaultEffort` 可选。
+
+`set-model` 缺目标返回 400，归属不匹配返回 404，忙碌或压缩中返回 409，无能力或条目禁用返回 422。模型已切换但档位失败时返回 `ok:true`、`warning` 和回读值。原生会话已创建后选择失败也保留 ID 和警告。旧客户端仍可在 `set-default-model` 附 `sessionId` 执行兼容双动作。写入重试复用 URI、正文和 `Idempotency-Key`，直连与 Hub 所有者通路共享结果。结果未知先核对目录或会话名册。客户端合并同作用域并发读取，切设备、重连、切运行时、切目录或切会话后丢弃旧响应。
+
 ### 手动压缩
 
-`hello`、`GET /api/status` 和 `GET /api/runtimes` 的运行时条目带 `capabilityVersion: 1`。从版本 1 起，`capabilities.compact` 显式声明标准压缩能力。客户端仅在目标运行时可用且声明为 `true` 时展示动作。显式 `false` 在所有版本均生效。仅对已完成握手、缺少版本和 `compact` 声明的旧 Grok 使用 `POST /api/compact {sessionId, note?}`。该兼容入口允许省略会话 ID，沿用原生活动会话。
+`hello`、`GET /api/status` 和 `GET /api/runtimes` 的运行时条目带 `capabilityVersion`。从版本 1 起，`capabilities.compact` 显式声明标准压缩能力。客户端仅在目标运行时可用且声明为 `true` 时展示动作。显式 `false` 在所有版本均生效。仅对已完成握手、缺少版本和 `compact` 声明的旧 Grok 使用 `POST /api/compact {sessionId, note?}`。该兼容入口允许省略会话 ID，沿用原生活动会话。
 
 标准请求示例
 
