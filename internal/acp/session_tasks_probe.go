@@ -32,9 +32,13 @@ const lsofTimeout = 5 * time.Second
 // live process (kernel-level liveness) mapped to the holding process.
 // Used as a fallback when BackgroundTasks snapshot is not available.
 func probeOpenLogs(paths []string) map[string]logHolder {
+	open, _ := probeLogs(context.Background(), paths)
+	return open
+}
+func probeLogs(parent context.Context, paths []string) (map[string]logHolder, error) {
 	open := make(map[string]logHolder, len(paths))
 	if len(paths) == 0 {
-		return open
+		return open, nil
 	}
 	canon := func(p string) string {
 		if r, err := filepath.EvalSymlinks(p); err == nil {
@@ -46,12 +50,19 @@ func probeOpenLogs(paths []string) map[string]logHolder {
 	for i, p := range paths {
 		inputs[i] = canon(p)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lsofTimeout)
+	ctx, cancel := context.WithTimeout(parent, lsofTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "lsof", inputs...).Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return nil
+			return nil, nil
+		}
+		var exited *exec.ExitError
+		if !errors.As(err, &exited) || exited.ExitCode() != 1 {
+			return nil, err
 		}
 	}
 	holders := make(map[string]logHolder, len(paths))
@@ -60,7 +71,7 @@ func probeOpenLogs(paths []string) map[string]logHolder {
 		if len(f) < 9 || f[0] == "COMMAND" {
 			continue
 		}
-		path := canon(f[len(f)-1])
+		path := canon(strings.Join(f[8:], " "))
 		if _, seen := holders[path]; seen {
 			continue
 		}
@@ -75,7 +86,7 @@ func probeOpenLogs(paths []string) map[string]logHolder {
 			open[p] = h
 		}
 	}
-	return open
+	return open, nil
 }
 
 // fallbackFreshness: mtime heuristic used only when lsof is unavailable.
@@ -115,9 +126,12 @@ func orphanedTasks(events []TaskEvent) []TaskEvent {
 // runningTasks filters orphans by the open-fd liveness probe and marks
 // the survivors Running.
 func runningTasks(events []TaskEvent) []TaskEvent {
-	orphans := orphanedTasks(events)
+	out, _ := probeOrphans(context.Background(), orphanedTasks(events))
+	return out
+}
+func probeOrphans(ctx context.Context, orphans []TaskEvent) ([]TaskEvent, error) {
 	if len(orphans) == 0 {
-		return nil
+		return nil, nil
 	}
 	paths := make([]string, 0, len(orphans))
 	for _, e := range orphans {
@@ -125,7 +139,10 @@ func runningTasks(events []TaskEvent) []TaskEvent {
 			paths = append(paths, e.OutputFile)
 		}
 	}
-	open := probeOpenLogs(paths)
+	open, err := probeLogs(ctx, paths)
+	if err != nil {
+		return nil, err
+	}
 	if open == nil {
 		// No lsof: fall back to the mtime heuristic (no PID attribution).
 		open = make(map[string]logHolder, len(paths))
@@ -146,7 +163,7 @@ func runningTasks(events []TaskEvent) []TaskEvent {
 			out = append(out, e)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // scanTaskCensus is a tag-filtered census for the history sidebar badge:
@@ -167,6 +184,9 @@ func scanTaskCensus(path string) (sum TaskSummary, orphanPaths []string, err err
 	var events []TaskEvent
 	for sc.Scan() {
 		l := sc.Bytes()
+		if bytes.Contains(l, []byte(`"rewind_marker"`)) {
+			return survivingTaskCensus(path)
+		}
 		if !bytes.Contains(l, tagBackgroundedB) &&
 			!bytes.Contains(l, tagCompletedB) &&
 			!bytes.Contains(l, tagSchedCreatedB) &&
@@ -182,34 +202,20 @@ func scanTaskCensus(path string) (sum TaskSummary, orphanPaths []string, err err
 		if !errors.Is(err, bufio.ErrTooLong) {
 			return TaskSummary{}, nil, err
 		}
-		return scanTaskCensusReadAll(path)
+		return survivingTaskCensus(path)
 	}
 	sum, orphanPaths = censusEvents(events)
 	return sum, orphanPaths, nil
 }
 
-// scanTaskCensusReadAll is the whole-file fallback for scanTaskCensus
-// (reached only when a single line exceeds maxUsageLineBytes).
-func scanTaskCensusReadAll(path string) (TaskSummary, []string, error) {
-	raw, err := os.ReadFile(path)
+// Oversized lines and rewound histories need the native branch filter.
+func survivingTaskCensus(path string) (TaskSummary, []string, error) {
+	events, err := parseTaskEvents(path)
 	if err != nil {
 		return TaskSummary{}, nil, err
 	}
-	var events []TaskEvent
-	for _, line := range strings.Split(string(raw), "\n") {
-		if !strings.Contains(line, tagBackgrounded) &&
-			!strings.Contains(line, tagCompleted) &&
-			!strings.Contains(line, tagSchedCreated) &&
-			!strings.Contains(line, tagSchedDeleted) &&
-			!strings.Contains(line, tagSchedFired) {
-			continue
-		}
-		if ev, ok := parseTaskEventLine([]byte(line)); ok {
-			events = append(events, ev)
-		}
-	}
-	sum, orphanPaths := censusEvents(events)
-	return sum, orphanPaths, nil
+	sum, paths := censusEvents(events)
+	return sum, paths, nil
 }
 
 // censusEvents reduces a task-event list into the badge census counts and
@@ -249,8 +255,18 @@ func applyProbe(sum TaskSummary, orphanPaths []string, open map[string]logHolder
 // Authoritative source is the in-memory BackgroundTasks snapshot (SessionUpdate::BackgroundTasks);
 // falls back to parsing updates.jsonl timeline if no snapshot is available.
 func (b *Bridge) SessionRunningTasks(sessionID, cwd string) ([]TaskEvent, error) {
+	return b.sessionRunningTasks(context.Background(), sessionID, cwd)
+}
+func (b *Bridge) sessionRunningTasks(ctx context.Context, sessionID, cwd string) ([]TaskEvent, error) {
+	if !safeSessionID(sessionID) || sessionID == "." || !filepath.IsAbs(cwd) {
+		return nil, fmt.Errorf("invalid activity target")
+	}
 	b.mu.Lock()
 	s := b.sessions[sessionID]
+	if s != nil && s.Cwd != "" && s.Cwd != cwd {
+		b.mu.Unlock()
+		return nil, fmt.Errorf("invalid activity cwd")
+	}
 	var snapshot []any
 	if s != nil && s.backgroundTasks != nil {
 		snapshot = s.backgroundTasks
@@ -261,8 +277,11 @@ func (b *Bridge) SessionRunningTasks(sessionID, cwd string) ([]TaskEvent, error)
 		out := make([]TaskEvent, 0, len(snapshot))
 		for _, item := range snapshot {
 			m, ok := item.(map[string]any)
-			if !ok {
-				continue
+			if !ok || fieldText(m, "task_id", "taskId") == "" || fieldText(m, "status") == "" {
+				return nil, errors.New("invalid background task snapshot")
+			}
+			if owner := fieldText(m, "owner_session_id", "ownerSessionId", "sessionId", "session_id"); owner != "" && owner != sessionID {
+				return nil, errors.New("invalid background task owner")
 			}
 			status, _ := m["status"].(string)
 			if status == "running" {
@@ -276,7 +295,10 @@ func (b *Bridge) SessionRunningTasks(sessionID, cwd string) ([]TaskEvent, error)
 					cmd = dispCmd
 				}
 				desc, _ := m["description"].(string)
-				outPath, _ := m["output_file"].(string)
+				outPath := fieldText(m, "output_file", "outputFile")
+				if !validActivityLog(sessionUpdatesFile(b.grokHome(), cwd, sessionID), outPath) {
+					outPath = ""
+				}
 				taskCwd, _ := m["cwd"].(string)
 				out = append(out, TaskEvent{
 					Kind:        taskEventBackgrounded,
@@ -303,7 +325,13 @@ func (b *Bridge) SessionRunningTasks(sessionID, cwd string) ([]TaskEvent, error)
 		}
 		return nil, fmt.Errorf("读取会话任务时间线失败: %w", err)
 	}
-	return runningTasks(events), nil
+	orphans := orphanedTasks(events)
+	for i, e := range orphans {
+		if !validActivityLog(path, e.OutputFile) {
+			orphans[i].OutputFile = ""
+		}
+	}
+	return probeOrphans(ctx, orphans)
 }
 
 // DetachedRunningTasks returns the still-running tasks of a session that

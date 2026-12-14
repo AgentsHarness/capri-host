@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,7 +53,7 @@ var (
 )
 
 // TaskEvent is one persisted task-lifecycle event, in rewind-surviving
-// sequence order (same view as msgSeq). The
+// sequence order (native file order after rewind). The
 // fields mirror the wire update so the frontend can reuse its live
 // handlers (handleTaskBackgrounded / handleTaskCompleted) for replay.
 type TaskEvent = grokapi.TaskEvent
@@ -176,76 +177,56 @@ func (b *Bridge) SessionPlan(sessionID, cwd string) (string, bool) {
 
 // ── event parsing ───────────────────────────────────────────────────────
 
-// parseTaskEvents scans a session's updates.jsonl and returns its
-// task-lifecycle events on the rewind-surviving sequence (same
-// sessionLineView as msgSeq / 状态条回合数)。超长行走整文件兜底。
+// Parse metadata and task rows from the same verified descriptor. Reopening
+// by pathname between passes could combine a replacement file with the old
+// rewind coordinates. ReadBytes also handles oversized historical records.
 func parseTaskEvents(path string) ([]TaskEvent, error) {
-	view, err := sessionLineView(path)
+	file, err := openActivityFile(path, path)
 	if err != nil {
 		return nil, err
 	}
-	want := survivingFileRanks(view)
-	byRank, err := collectTaskEventsByRank(path, want)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]TaskEvent, 0, len(byRank))
-	for _, idx := range view.order {
-		if ev, ok := byRank[view.lines[idx].line]; ok {
-			out = append(out, ev)
-		}
-	}
-	return out, nil
-}
-
-func collectTaskEventsByRank(path string, want map[int]bool) (map[int]TaskEvent, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), maxUsageLineBytes)
-	out := make(map[int]TaskEvent)
-	rank := 0
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		if want[rank] {
-			if ev, ok := parseTaskEventLine(line); ok {
-				out[rank] = ev
-			}
-		}
-		rank++
-	}
-	if err := sc.Err(); err != nil {
-		if !errors.Is(err, bufio.ErrTooLong) {
+	defer file.Close()
+	reader := bufio.NewReader(file)
+	var meta []updateLineMeta
+	byRank := map[int]TaskEvent{}
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil && err != io.EOF {
 			return nil, err
 		}
-		return collectTaskEventsByRankReadAll(path, want)
-	}
-	return out, nil
-}
-
-func collectTaskEventsByRankReadAll(path string, want map[int]bool) (map[int]TaskEvent, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[int]TaskEvent)
-	rank := 0
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		if want[rank] {
-			if ev, ok := parseTaskEventLine([]byte(line)); ok {
-				out[rank] = ev
+		if len(bytes.TrimSpace(line)) != 0 {
+			m, ok := parseUpdateLineMeta(line)
+			if !ok {
+				// Ignore legacy non-update values, but never skip an unreadable
+				// prompt or rewind and accidentally expose a discarded task.
+				var record struct {
+					Params struct {
+						Update json.RawMessage `json:"update"`
+					} `json:"params"`
+				}
+				if json.Unmarshal(line, &record) == nil && !bytes.HasPrefix(bytes.TrimSpace(record.Params.Update), []byte("{")) {
+					continue
+				}
+				return nil, errors.New("incomplete task timeline")
+			}
+			m.line = len(meta)
+			meta = append(meta, m)
+			if ev, ok := parseTaskEventLine(line); ok {
+				byRank[m.line] = ev
 			}
 		}
-		rank++
+		if err == io.EOF {
+			break
+		}
+	}
+	// Grok applies rewinds in native file order. A mixed legacy file can
+	// lack agentTimestampMs on the marker itself or on the target prompt.
+	view := fileOrderHistory(meta)
+	out := make([]TaskEvent, 0, len(byRank))
+	for _, idx := range view.order {
+		if e, ok := byRank[view.lines[idx].line]; ok {
+			out = append(out, e)
+		}
 	}
 	return out, nil
 }

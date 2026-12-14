@@ -1,0 +1,201 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+func (b *Bridge) HasStoredActivity(id, cwd string) bool {
+	if !safeSessionID(id) || id == "." || !filepath.IsAbs(cwd) {
+		return false
+	}
+	path := sessionUpdatesFile(b.grokHome(), cwd, id)
+	file, err := openActivityFile(path, path)
+	if err != nil {
+		return false
+	}
+	file.Close()
+	return true
+}
+
+func registryRows(raw any, err error, key string) ([]any, bool, error) {
+	if err != nil {
+		var rpc *RPCError
+		if errors.As(err, &rpc) && rpc.Code == -32601 {
+			return nil, false, protocol.ErrUnsupported
+		}
+		return nil, false, err
+	}
+	reply, _ := raw.(map[string]any)
+	data, err := nativeResult(reply)
+	if err != nil {
+		return nil, false, err
+	}
+	items, ok := data[key].([]any)
+	if !ok {
+		return nil, false, errors.New("missing registry array")
+	}
+	return items, data["truncated"] == true || data["hasMore"] == true || data["has_more"] == true, nil
+}
+
+func fieldText(row map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := row[key].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func activityTask(row map[string]any) capri.ActivityTask {
+	t := capri.ActivityTask{TaskID: fieldText(row, "task_id", "taskId"), SessionID: fieldText(row, "owner_session_id", "ownerSessionId", "session_id", "sessionId"),
+		Command: fieldText(row, "display_command", "displayCommand", "command"), Description: fieldText(row, "description")}
+	exit, ok := row["exit_code"].(float64)
+	if !ok {
+		exit, ok = row["exitCode"].(float64)
+	}
+	t.Failed = exit != 0 || row["failed"] == true || row["status"] == "failed" || row["explicitly_killed"] == true || row["explicitlyKilled"] == true || fieldText(row, "signal") != ""
+	t.Running = !t.Failed && !ok && row["end_time"] == nil && row["endTime"] == nil && row["running"] != false && row["completed"] != true && row["status"] != "completed"
+	return t
+}
+
+func (b *Bridge) ActivityTasks(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityTask], error) {
+	var out protocol.ActivityRows[capri.ActivityTask]
+	if !b.HasSession(src.ID) {
+		return out, protocol.ErrUnsupported
+	}
+	reply, err := b.TaskList(ctx, src.ID)
+	rows, partial, err := registryRows(reply, err, "tasks")
+	if err != nil {
+		return out, err
+	}
+	out.Partial = partial
+	for _, item := range rows {
+		row, _ := item.(map[string]any)
+		if row["is_backgrounded"] == false || row["isBackgrounded"] == false {
+			continue
+		}
+		t := activityTask(row)
+		if t.TaskID == "" || t.SessionID != "" && t.SessionID != src.ID {
+			out.Partial = true
+			continue
+		}
+		t.SessionID = src.ID
+		out.Items = append(out.Items, t)
+	}
+	return out, nil
+}
+
+func (b *Bridge) ActivitySubagents(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivitySubagent], error) {
+	var out protocol.ActivityRows[capri.ActivitySubagent]
+	if !b.HasSession(src.ID) {
+		return out, protocol.ErrUnsupported
+	}
+	reply, err := b.XaiCall(ctx, "x.ai/subagent/list_running", map[string]any{kSessionID: src.ID})
+	rows, partial, err := registryRows(reply, err, "subagents")
+	if err != nil {
+		return out, err
+	}
+	out.Partial = partial
+	for _, item := range rows {
+		row, _ := item.(map[string]any)
+		// Some old agents used snake_case. Decode only the public fields.
+		fields := map[string]any{}
+		for key, val := range row {
+			fields[strings.ReplaceAll(key, "_", "")] = val
+		}
+		data, err := json.Marshal(fields)
+		var a capri.ActivitySubagent
+		if err != nil || json.Unmarshal(data, &a) != nil || a.SubagentID == "" || a.ParentSessionID != "" && a.ParentSessionID != src.ID || a.ChildSessionID == src.ID {
+			out.Partial = true
+			continue
+		}
+		a.ParentSessionID = src.ID
+		out.Items = append(out.Items, a)
+	}
+	return out, nil
+}
+
+func (b *Bridge) ActivityProbe(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityProcess], error) {
+	var out protocol.ActivityRows[capri.ActivityProcess]
+	if !safeSessionID(src.ID) || src.ID == "." || !filepath.IsAbs(src.Cwd) {
+		return out, protocol.ErrInvalid
+	}
+	events, err := b.sessionRunningTasks(ctx, src.ID, src.Cwd)
+	if err != nil {
+		return out, err
+	}
+	for _, e := range events {
+		if e.TaskID == "" {
+			out.Partial = true
+			continue
+		}
+		out.Items = append(out.Items, capri.ActivityProcess{TaskID: e.TaskID, PID: e.PID, Command: e.Command, Description: e.Description, MonitorDescription: e.MonitorDescription})
+	}
+	return out, nil
+}
+
+func (b *Bridge) ActivityLog(ctx context.Context, src protocol.HistorySource, id string) (*capri.TaskLog, error) {
+	if !safeSessionID(src.ID) || src.ID == "." || !filepath.IsAbs(src.Cwd) {
+		return nil, protocol.ErrInvalid
+	}
+	log, err := b.TaskLog(src.ID, src.Cwd, id)
+	if !errors.Is(err, ErrTaskLogNotFound) {
+		return log, err
+	}
+	if !b.HasSession(src.ID) {
+		return nil, protocol.ErrNotFound
+	}
+	reply, err := b.TaskList(ctx, src.ID)
+	rows, _, err := registryRows(reply, err, "tasks")
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range rows {
+		row, _ := item.(map[string]any)
+		task := activityTask(row)
+		if task.TaskID == id && (task.SessionID == "" || task.SessionID == src.ID) {
+			return &capri.TaskLog{TaskID: id, Command: task.Command, Description: task.Description, Output: fieldText(row, "output"), Running: task.Running, Completed: !task.Running, Failed: task.Failed, Truncated: row["truncated"] == true}, nil
+		}
+	}
+	return nil, protocol.ErrNotFound
+}
+
+func (b *Bridge) KillActivityTask(ctx context.Context, src protocol.HistorySource, id, source string) (map[string]any, error) {
+	rows, err := b.ActivityTasks(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range rows.Items {
+		if t.TaskID == id {
+			return b.TaskKill(ctx, src.ID, id, source)
+		}
+	}
+	if rows.Partial {
+		return nil, protocol.ErrConflict
+	}
+	return map[string]any{"taskId": id, "outcome": "not_found"}, nil
+}
+
+func (b *Bridge) CancelActivitySubagent(ctx context.Context, src protocol.HistorySource, id string) (map[string]any, error) {
+	agents, err := b.ActivitySubagents(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range agents.Items {
+		if a.SubagentID == id {
+			return b.SubagentCancel(ctx, src.ID, id)
+		}
+	}
+	return nil, protocol.ErrNotFound
+}
+
+func (b *Bridge) BackgroundTerminal(ctx context.Context, src protocol.HistorySource, id string) (any, error) {
+	return b.XaiCall(ctx, "x.ai/terminal/background", map[string]any{kSessionID: src.ID, "terminalId": id})
+}

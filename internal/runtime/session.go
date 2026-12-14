@@ -351,6 +351,11 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 	if event.TurnID != "" && (current.active == nil || event.TurnID != current.active.ID) {
 		return
 	}
+	switch event.Type {
+	case protocol.TaskBackgrounded, protocol.TaskCompleted, protocol.SubagentSpawned, protocol.SubagentFinished:
+		current.activityEvent(event)
+		return
+	}
 	if event.Type == protocol.Notice {
 		if event.Text != "" {
 			current.publish(capri.Event{"type": "status", "text": event.Text, "notice": true})

@@ -352,12 +352,12 @@ func (s *Server) handleSessionPlan(w http.ResponseWriter, r *http.Request) {
 // handleSubagentCancel cancels a subagent via x.ai/subagent/cancel
 // ({sessionId?} empty resolves to the active session).
 func (s *Server) handleSubagentCancel(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID  string `json:"sessionId,omitempty"`
-		SubagentID string `json:"subagentId"`
-	}
+	var body capri.ActivityRequest
 	if err := readJSON(r, &body); err != nil || body.SubagentID == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 subagentId"})
+		return
+	}
+	if s.activityAction(w, r, body, capri.SubagentCancel) {
 		return
 	}
 	res, err := s.grok.SubagentCancel(r.Context(), body.SessionID, body.SubagentID)
@@ -406,6 +406,9 @@ func (s *Server) handleSubagentMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.activityAction(w, r, capri.ActivityRequest{Target: capri.Target{SessionID: body.SessionID}}, capri.SubagentMessage) {
+		return
+	}
 	res, err := s.grok.SubagentMessage(r.Context(), body.SessionID, addr, body.Queue, content)
 	if err != nil {
 		writeAgentError(w, "x.ai/subagent/message", err)

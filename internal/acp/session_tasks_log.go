@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
@@ -40,6 +41,9 @@ var ErrTaskLogNotFound = grokapi.ErrTaskLogNotFound
 // when no completion exists in the timeline; the FE keeps polling while
 // true so an open viewer follows a still-streaming task.
 func (b *Bridge) TaskLog(sessionID, cwd, taskID string) (*TaskLog, error) {
+	if !safeSessionID(sessionID) || sessionID == "." || !filepath.IsAbs(cwd) {
+		return nil, ErrTaskLogNotFound
+	}
 	path := sessionUpdatesFile(b.grokHome(), cwd, sessionID)
 	if path == "" {
 		return nil, fmt.Errorf("无法解析会话目录 (home=%q)", b.grokHome())
@@ -76,7 +80,9 @@ func (b *Bridge) TaskLog(sessionID, cwd, taskID string) (*TaskLog, error) {
 	if bg != nil {
 		out.Command = bg.Command
 		out.Description = bg.Description
-		out.OutputFile = bg.OutputFile
+		if validActivityLog(path, bg.OutputFile) {
+			out.OutputFile = bg.OutputFile
+		}
 	}
 	if done != nil {
 		out.Completed = true
@@ -86,7 +92,7 @@ func (b *Bridge) TaskLog(sessionID, cwd, taskID string) (*TaskLog, error) {
 	// Authoritative on-disk log first; timeline accumulation as fallback.
 	timeline := taskTimelineOutput(monitor.String(), done)
 	if out.OutputFile != "" {
-		if data, rerr := readTaskLogFile(out.OutputFile); rerr == nil && len(data) > 0 {
+		if data, rerr := readTaskLogFile(path, out.OutputFile); rerr == nil && len(data) > 0 {
 			out.Output = data
 			out.Truncated = len(data) >= taskLogMaxBytes
 		} else {
@@ -125,8 +131,8 @@ func taskTimelineOutput(monitor string, done *TaskEvent) string {
 }
 
 // readTaskLogFile reads a task's on-disk log, capped at taskLogMaxBytes.
-func readTaskLogFile(path string) (string, error) {
-	f, err := os.Open(path)
+func readTaskLogFile(updates, path string) (string, error) {
+	f, err := openActivityFile(updates, path)
 	if err != nil {
 		return "", err
 	}

@@ -20,6 +20,8 @@ func (d *Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
 		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true,
 			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true,
+			capri.TaskList: true, capri.SubagentList: true, capri.TaskProbe: true,
+			capri.TaskKill: true, capri.SubagentCancel: true, capri.TerminalBackground: true, capri.TaskOutput: true,
 			capri.FollowUp: true, capri.Interject: true, capri.NativeFollowUpPreference: true,
 			capri.QueueEdit: true, capri.QueueRemove: true, capri.QueueReorder: true,
 			capri.QueueInterject: true, capri.QueueEditLock: true, capri.QueueClear: true,

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // x.ai/task/kill 的终止来源，即 agent 侧 TaskKillSource 的 wire 名（camelCase
@@ -17,9 +18,7 @@ const (
 
 // handleTerminalBackground promotes a running command to a background task.
 func (s *Server) handleTerminalBackground(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		TerminalID string `json:"terminalId"`
-	}
+	var body capri.ActivityRequest
 	if !readBody(w, r, &body) {
 		return
 	}
@@ -27,7 +26,10 @@ func (s *Server) handleTerminalBackground(w http.ResponseWriter, r *http.Request
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 terminalId"})
 		return
 	}
-	s.xaiCall(w, r, "x.ai/terminal/background", map[string]any{"sessionId": "", "terminalId": body.TerminalID})
+	if s.activityAction(w, r, body, capri.TerminalBackground) {
+		return
+	}
+	s.xaiCall(w, r, "x.ai/terminal/background", map[string]any{"sessionId": body.SessionID, "terminalId": body.TerminalID})
 }
 
 // handleTaskKill kills a background task via x.ai/task/kill
@@ -37,11 +39,7 @@ func (s *Server) handleTerminalBackground(w http.ResponseWriter, r *http.Request
 // 上表两个值——其余字符串 agent 的 serde 会直接拒掉整个请求（含 source
 // 字段的 kill 请求整体失败），杀掉的是"终止"本身，比回一个 400 更糟。
 func (s *Server) handleTaskKill(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId,omitempty"`
-		TaskID    string `json:"taskId"`
-		Source    string `json:"source,omitempty"`
-	}
+	var body capri.ActivityRequest
 	if err := readJSON(r, &body); err != nil || body.TaskID == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 taskId"})
 		return
@@ -50,6 +48,9 @@ func (s *Server) handleTaskKill(w http.ResponseWriter, r *http.Request) {
 	case "", taskKillSourceClientUI, taskKillSourceTeardown:
 	default:
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "source 只支持 clientUi / teardown"})
+		return
+	}
+	if s.activityAction(w, r, body, capri.TaskKill) {
 		return
 	}
 	res, err := s.grok.TaskKill(r.Context(), body.SessionID, body.TaskID, body.Source)
@@ -86,13 +87,12 @@ func (s *Server) handleTaskList(w http.ResponseWriter, r *http.Request) {
 // rows and top-strip restored (TUI-held) tasks get their full log
 // regardless of which history page is loaded.
 func (s *Server) handleTaskOutput(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		TaskID    string `json:"taskId"`
-		SessionID string `json:"sessionId,omitempty"`
-		Cwd       string `json:"cwd,omitempty"`
-	}
+	var body capri.ActivityRequest
 	if err := readJSON(r, &body); err != nil || body.TaskID == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 taskId"})
+		return
+	}
+	if s.activityAction(w, r, body, capri.TaskOutput) {
 		return
 	}
 	if body.SessionID != "" && body.Cwd != "" {
@@ -108,7 +108,7 @@ func (s *Server) handleTaskOutput(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "task": tl})
 		return
 	}
-	res, err := s.grok.TaskList(r.Context())
+	res, err := s.grok.TaskList(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "x.ai/task/list", err)
 		return

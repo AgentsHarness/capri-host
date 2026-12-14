@@ -11,33 +11,40 @@ type Kind string
 const Notice Kind = "notice"
 
 const (
-	Text         Kind = "chunk"
-	Thought      Kind = "thought"
-	ToolCall     Kind = "tool_call"
-	ToolUpdate   Kind = "tool_call_update"
-	Usage        Kind = "usage"
-	Model        Kind = "model"
-	Dequeue      Kind = "dequeue"
-	SteerDrained Kind = "steer_drained"
-	Failed       Kind = "error"
-	Cancelled    Kind = "cancelled"
-	Done         Kind = "done"
+	TaskBackgrounded Kind = "task_backgrounded"
+	TaskCompleted    Kind = "task_completed"
+	SubagentSpawned  Kind = "subagent_spawned"
+	SubagentFinished Kind = "subagent_finished"
+	Text             Kind = "chunk"
+	Thought          Kind = "thought"
+	ToolCall         Kind = "tool_call"
+	ToolUpdate       Kind = "tool_call_update"
+	Usage            Kind = "usage"
+	Model            Kind = "model"
+	Dequeue          Kind = "dequeue"
+	SteerDrained     Kind = "steer_drained"
+	Failed           Kind = "error"
+	Cancelled        Kind = "cancelled"
+	Done             Kind = "done"
 )
 
 // TurnID, when known, is the Capri prompt ID, never the provider's RPC ID.
 // Context is a point-in-time window. Usage is one billable call only.
 type Event struct {
-	Type       Kind
-	TurnID     string
-	Text       string
-	Steered    []capri.ContentBlock
-	Drained    int
-	Tool       *Tool
-	Context    *capri.ContextUsage
-	Compaction *Compaction
-	Usage      *UsageDelta
-	Model      string
-	API        string
+	Type           Kind
+	Task           *capri.ActivityTask
+	Subagent       *capri.ActivitySubagent
+	SubagentStatus string // SubagentFinished: completed, cancelled or failed
+	TurnID         string
+	Text           string
+	Steered        []capri.ContentBlock
+	Drained        int
+	Tool           *Tool
+	Context        *capri.ContextUsage
+	Compaction     *Compaction
+	Usage          *UsageDelta
+	Model          string
+	API            string
 }
 
 // A delta cannot carry a cumulative model breakdown or another nested delta.

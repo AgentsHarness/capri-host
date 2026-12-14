@@ -123,7 +123,14 @@ func (b *Bridge) ListSessions(ctx context.Context, opts ...ListSessionsOpts) (se
 		}
 		sum, ps := b.sessionTaskCensusCached(b.grokHome(), cwd, sid)
 		census[censusKey{sid, cwd}] = sum
-		orphans[censusKey{sid, cwd}] = ps
+		if len(ps) > 0 && safeSessionID(sid) && sid != "." {
+			updates := sessionUpdatesFile(b.grokHome(), cwd, sid)
+			for _, path := range ps {
+				if validActivityLog(updates, path) {
+					orphans[censusKey{sid, cwd}] = append(orphans[censusKey{sid, cwd}], path)
+				}
+			}
+		}
 	}
 	open := probeOrphanPaths(orphans)
 

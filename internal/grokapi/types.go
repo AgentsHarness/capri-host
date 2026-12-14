@@ -2,7 +2,10 @@
 // extension handlers and the Grok implementation. It does not start an agent.
 package grokapi
 
-import "errors"
+import (
+	"errors"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
 
 const (
 	WireSessionID  = "sessionId"
@@ -61,20 +64,7 @@ type TaskEvent struct {
 	PID int `json:"pid,omitempty"`
 }
 
-type TaskLog struct {
-	TaskID      string `json:"taskId"`
-	Command     string `json:"command,omitempty"`
-	Description string `json:"description,omitempty"`
-	OutputFile  string `json:"outputFile,omitempty"`
-	Output      string `json:"output,omitempty"`
-	Completed   bool   `json:"completed,omitempty"`
-	Running     bool   `json:"running,omitempty"`
-	// PID of the process holding the log open — set only while Running
-	// and only when lsof is available (see probeOpenLogs).
-	PID       int  `json:"pid,omitempty"`
-	Failed    bool `json:"failed,omitempty"`
-	Truncated bool `json:"truncated,omitempty"`
-}
+type TaskLog = capri.TaskLog
 
 var ErrTaskLogNotFound = errors.New("任务日志不存在（时间线中无该任务）")
 

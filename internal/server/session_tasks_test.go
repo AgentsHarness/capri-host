@@ -33,7 +33,10 @@ func writeFakeSession(t *testing.T, grokHome, cwd, sessionID string, lines []str
 // end to end (no agent boot needed — pure file scan + open-fd probe).
 func TestSessionRunningTasksEndpoint(t *testing.T) {
 	home := t.TempDir()
-	freshLog := filepath.Join(home, "held.log")
+	freshLog := filepath.Join(home, "sessions", acp.EncodeCwdDirname("/Users/dev/ccwork"), "sess-1", "terminal", "held.log")
+	if err := os.MkdirAll(filepath.Dir(freshLog), 0700); err != nil {
+		t.Fatal(err)
+	}
 	held, err := os.OpenFile(freshLog, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)

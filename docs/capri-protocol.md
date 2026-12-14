@@ -11,7 +11,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
-`wire/session` 中的 `requests.go`、`host.go`、`runtime.go`、`queue.go`、`history.go`、`session.go` 和 `usage.go` 定义路径、JSON 字段、可选性和单位。新增字段保持向后兼容。客户端应容忍未知字段、事件和能力键。驱动 SPI 当前位于 Go 的 `internal` 目录中，接入方式是随 Host 编译。
+`wire/session` 中的 `requests.go`、`host.go`、`runtime.go`、`queue.go`、`activity.go`、`history.go`、`session.go` 和 `usage.go` 定义路径、JSON 字段、可选性和单位。新增字段保持向后兼容。客户端应容忍未知字段、事件和能力键。驱动 SPI 当前位于 Go 的 `internal` 目录中，接入方式是随 Host 编译。
 
 ## 从一个最小会话开始
 
@@ -38,6 +38,9 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `session-close`、`session-delete` | `sessionId` | `result`。关闭释放连接，删除移除会话索引。Host 导入的原生文件由所属工具管理 |
 | `prompt` | `sessionId`、非空 `blocks`、可选 `messageId`、`meta` | 受理确认。文本块为 `type/text`，图片块为 `type/data/mimeType`，`data` 为 Base64 |
 | `cancel` | `sessionId` | 取消请求已提交。以回合终态为准 |
+| `session/activity` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 包含任务、子代理、存活探测和条件性的游离提示。见[活动协议与验证记录](activity.md) |
+| `task-output` | `sessionId`、`cwd`、`taskId` | `task` 为该会话的任务输出和终态 |
+| `task-kill`、`subagent-cancel`、`terminal/background` | `sessionId` 和对应的 `taskId`、`subagentId` 或 `terminalId`。终止任务可传 `source` | `result` 保留原生回执，任务终止检查 `outcome` |
 | `session/commands` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 为当前会话公开命令数组，空目录返回 `[]` |
 | `session/branch` | `sessionId`、`runtimeId`、`cwd`、`action`，`fork` 另带 `entryId` | `list` 返回 `result.messages`，`tree` 返回 `result.tree` 扁平预览和 `leafId`，`fork`、`clone` 返回新 `result.sessionId`。`fork` 返回 `includesTurn`，排除所选轮时另带 `text` |
 | `session/rewind` | `sessionId`、`runtimeId`、`cwd`、`action`，按动作传 `entryId`、`mode` 和确认字段 | `list` 返回 `points`，`preview` 返回 `previewId` 和文件影响，`execute` 返回实际 `mode`、`targetPromptIndex`、可选 `promptText`、`revertedFiles` 及 `warning` |
@@ -84,7 +87,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 ### Slash 命令目录
 
-直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作，从 7 起约定 `clientResponse`。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作，从 7 起约定 `clientResponse`，从 8 起约定[后台活动读写能力](activity.md)。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
 
 历史定位取自 `list`、`tree` 或历史信封可选的 `branchEntryId`。`forkIncludesTurn` 控制选中回合的归属，`forkCommandClones` 保留已有 `/fork` 命令语义。`rewindConversation`、`rewindFiles`、`rewindAll` 独立协商。详见[分支与回退的语义矩阵、请求示例及兼容规则](branches.md)。
 
@@ -196,7 +199,7 @@ HTTP 同步等待执行结果，成功返回 `{"ok":true,"result":{…}}`。HTTP
 ### Grok 扩展接口迁移
 
 - FE v0.4.0 及更早版本的 `!` 命令依赖已退役的独立终端接口。使用此功能时请升级到 v0.4.1 或更高版本。自建客户端通过 `POST /api/prompt` 发送带 `_meta.bash_command` 的文本块，运行中的命令仍可调用 `POST /api/terminal/background` 转入后台。
-- Grok 模型列表、会话配置和子代理消息分别使用 `POST /api/models/list`、`POST /api/session/config-option` 和 `POST /api/subagent/message`。旧版路径别名已移除。
+- Grok 模型列表和会话配置分别使用 `POST /api/models/list`、`POST /api/session/config-option`。`POST /api/subagent/message` 保留路径，当前驱动缺少投递能力，返回 422。旧版路径别名已移除。
 - 历史回放使用 `POST /api/session-updates`。已安装插件从 `GET /api/extensions` 的 `plugins` 读取。插件安装、Grok 登录、密钥与订阅管理交给运行时原生工具。
 
 ### 错误和重试

@@ -130,6 +130,24 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 3. 具备累计快照的 RPC 实现 `LiveStats.RefreshStats`，用快照覆盖对应总量。具备原生历史的驱动实现 `NativeStats.Statistics`，按会话、时间范围聚合。相同消费只取一个来源。声明 `sessionUsage:true` 后才能读取会话用量并参与跨会话报表，支持窗口详情时声明 `contextUsage:true`。驱动应在发出事件前按原生调用标识去重，保留已知零费用和估算标志。缺少实时统计接口时可由 Host 汇总标准历史。
 4. `billing` 目前由原生扩展处理。普通驱动的 `Driver` 和 `Peer` 仍只需六个方法。接入另一种额度来源需要给通用 Host 增加可选额度接口与按归属分派的实现，现有 `LiveStats` 只描述会话统计。
 
+### 接入后台任务与子代理
+
+`capabilityVersion` 从 8 起逐项协商。驱动在 `Info().Capabilities` 声明键，并按需实现 [Driver 的可选接口](../internal/protocol/activity.go)。Host 同时检查驱动可用、键为 `true` 和方法存在。基础 `Driver`、`Peer` 的六个必要方法保持原契约。只读任务驱动仅需 `taskList` 和 `ActivityTasks(ctx, HistorySource)`，见[普通驱动与 HTTP 回归](../internal/server/http_activity_test.go)。
+
+| 能力 | 可选接口 | 驱动职责 |
+| --- | --- | --- |
+| `taskList` | `TaskRegistry` | 列出本会话注册表内的后台任务，带 `running` 及显式终态 |
+| `subagentList` | `SubagentRegistry` | 列出仍在运行的子代理，区分取消 ID、父 ID 和回放用子会话 ID |
+| `taskProbe` | `TaskProber` | 提供本会话存活证据，Host 计算游离提示 |
+| `taskOutput` | `TaskLogger` | 按会话和任务 ID 读取详情 |
+| `taskKill` | `TaskKiller` | 校验注册表归属，传递 `clientUi` 或 `teardown`，返回 `outcome` |
+| `subagentCancel` | `SubagentCanceller` | 按父会话和子代理 ID 取消 |
+| `terminalBackground` | `TerminalBackgrounder` | 按会话转移运行中终端 |
+
+驱动以 `HistorySource.NativeID` 查本地对象，向外使用 `ID`。单次读取遵守 `context`，能给出部分结果时设 `Partial`。原生后端可另外实现 `StoredActivity`，核对未驻留会话的存储归属。读取沿用原生生命周期，避免为历史启动进程。驱动在绑定的 `Sink` 上提交 `TaskBackgrounded`、`TaskCompleted`、`SubagentSpawned` 或 `SubagentFinished`，分别携带 `Task` 或 `Subagent`。跨轮事件省略 `TurnID`，子代理终态用 `SubagentStatus`，取值 `completed`、`failed`、`cancelled`。Host 继续按连接代次过滤并使用已有事件载体。提供原生历史的驱动负责回放自己的记录。
+
+同类驱动注册后可直接复用通用路由、Hub 与 FE。`subagentMessage` 当前固定关闭。要支持消息投递，需先验证运行时的寻址、回执和真实送达，再补通用可选接口、分派及发送视图。详见[活动快照](activity.md)。
+
 ### 接入手动压缩
 
 在驱动 `Info()` 中声明 `capri.Compact: true`，让 `Open` 返回的 Peer 实现 `protocol.Compactor`。`Compact(ctx, instructions)` 应响应取消并等到原生操作完成后返回。托管会话由 Manager 发布手动压缩的开始、终态和用量。原生终态可在 RPC 返回前通过 `Sink.Emit` 补充用量等细节。仅返回 RPC 结果也能使用同一流程。最小驱动见 `internal/server/http_compact_test.go`。

@@ -38,6 +38,7 @@ type Manager struct {
 	identity       capri.Status
 	closed         bool
 	sessions       map[string]*session
+	activityReads  sync.Map // activityKey -> *activityRead
 	legacyQueues   sync.Map // driver ID -> observed HostQueue peer
 	residents      sync.Map // *session -> struct{}, only while a peer is attached
 	idleChanged    chan struct{}
@@ -250,6 +251,7 @@ func (manager *Manager) Snapshot() capri.Status {
 		capabilities[capri.Billing] = native && info.Available && capabilities[capri.Billing]
 		capabilities[capri.GrokExtensions] = info.Available && capabilities[capri.GrokExtensions]
 		setBranchCapabilities(driver, info.Available, capabilities)
+		setActivityCapabilities(driver, info.Available, capabilities)
 		if _, known := manager.legacyQueues.Load(info.ID); known {
 			legacyQueueDefaults(capabilities)
 		}

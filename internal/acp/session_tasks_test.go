@@ -11,7 +11,7 @@ import (
 
 func TestEncodeCwdDirname(t *testing.T) {
 	cases := map[string]string{
-		"/Users/dev/ccwork":     "%2FUsers%2Fdev%2Fccwork",
+		"/Users/dev/ccwork":       "%2FUsers%2Fdev%2Fccwork",
 		"/tmp":                    "%2Ftmp",
 		"/Volumes/SD10/Learning":  "%2FVolumes%2FSD10%2FLearning",
 		"/a b/c+d":                "%2Fa%20b%2Fc%2Bd",
@@ -263,7 +263,7 @@ func TestRunningTasksLivenessProbe(t *testing.T) {
 // a task it actually owns.
 func TestDetachedRunningTasksWithoutActiveSession(t *testing.T) {
 	home := t.TempDir()
-	heldLog := filepath.Join(home, "held.log")
+	heldLog := testActivityLog(t, home, "/Users/dev/ccwork", "sess-abc", "held.log")
 	held, err := os.OpenFile(heldLog, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -334,7 +334,7 @@ func TestBridgeSessionRunningTasks(t *testing.T) {
 	home := t.TempDir()
 	// t-alive: orphan whose log is HELD OPEN by this test process →
 	// returned. t-done: completed → not returned.
-	freshLog := filepath.Join(home, "held.log")
+	freshLog := testActivityLog(t, home, "/Users/dev/ccwork", "sess-abc", "held.log")
 	held, err := os.OpenFile(freshLog, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -369,7 +369,7 @@ func TestBridgeTaskLogFileAuthoritative(t *testing.T) {
 	home := t.TempDir()
 	// The on-disk log is the authoritative full stdout (TUI pager
 	// writes it) — even when the snapshot carries a shorter output.
-	logPath := filepath.Join(home, "task.log")
+	logPath := testActivityLog(t, home, "/Users/dev/ccwork", "sess-abc", "task.log")
 	if err := os.WriteFile(logPath, []byte("line1\nline2\nline3\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestBridgeTaskLogRunningAndNotFound(t *testing.T) {
 	home := t.TempDir()
 	// Still-running task: no completion in the timeline + log held open
 	// by this test process → Running=true.
-	heldLog := filepath.Join(home, "held.log")
+	heldLog := testActivityLog(t, home, "/tmp/ws", "sess-abc", "held.log")
 	held, err := os.OpenFile(heldLog, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -550,5 +550,94 @@ func TestTaskCachesDropMissingFile(t *testing.T) {
 	}
 	if st, err := b.SessionStats(context.Background(), "/ws", sid); err != nil || st.Turns != 2 {
 		t.Errorf("stats after reappearance = %+v, %v; want 2 turns", st, err)
+	}
+}
+
+func testActivityLog(t *testing.T, home, cwd, id, name string) string {
+	t.Helper()
+	path := filepath.Join(home, "sessions", EncodeCwdDirname(cwd), id, "terminal", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCopiedTaskLogsStayInTheirSession(t *testing.T) {
+	home := t.TempDir()
+	b := NewBridge(GrokConfig{GrokHome: home})
+	parent := testActivityLog(t, home, "/w", "parent", "term.log")
+	held, err := os.Create(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if _, err := held.WriteString("parent secret"); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"parent", "symlink", "hardlink", "terminal-dir", "missing"} {
+		t.Run(kind, func(t *testing.T) {
+			child := "child-" + kind
+			path := testActivityLog(t, home, "/w", child, "term.log")
+			var err error
+			switch kind {
+			case "parent":
+				path = parent
+			case "symlink":
+				err = os.Symlink(parent, path)
+			case "hardlink":
+				err = os.Link(parent, path)
+			case "terminal-dir":
+				if err = os.Remove(filepath.Dir(path)); err == nil {
+					err = os.Symlink(filepath.Dir(parent), filepath.Dir(path))
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeSessionFile(t, home, "/w", child, []string{envLine(1, bgUpdateWithLog("same", "work", path)), envLine(2, monitorUpdate("same", "local timeline"))})
+			log, err := b.TaskLog(child, "/w", "same")
+			if err != nil || log.Output != "local timeline" || log.OutputFile != "" || log.Running || log.PID != 0 {
+				t.Fatalf("%+v %v", log, err)
+			}
+			rows, err := b.SessionRunningTasks(child, "/w")
+			if err != nil || len(rows) != 0 {
+				t.Fatal(rows, err)
+			}
+		})
+	}
+	if b.HasStoredActivity("..", "/w") || b.HasStoredActivity("missing", "/w") {
+		t.Fatal("invalid target accepted")
+	}
+	damaged := writeSessionFile(t, home, "/w", "bad", []string{envLine(1, bgUpdate("same", "work")), `{"params":`})
+	if _, err := parseTaskEvents(damaged); err == nil {
+		t.Fatal("incomplete record treated as complete")
+	}
+}
+
+func TestActivityMixedTimestampsUseNativeRewindOrder(t *testing.T) {
+	home := t.TempDir()
+	b := NewBridge(GrokConfig{GrokHome: home})
+	log := testActivityLog(t, home, "/w", "sess-1", "dead.log")
+	held, err := os.Create(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	path := writeSessionFile(t, home, "/w", "sess-1", []string{
+		userChunk(12, 0), envLine(20, bgUpdate("a", "keep")), userChunk(8, 1), envLine(9, bgUpdateWithLog("discarded", "dead", log)),
+		`{"params":{"update":{"sessionUpdate":"rewind_marker","target_prompt_index":1}}}`,
+		userChunk(17, 2), `{"params":{"update":{"sessionUpdate":"monitor_event","task_id":"a","event_text":"survived"}}}`,
+	})
+	if _, err := b.TaskLog("sess-1", "/w", "discarded"); !errors.Is(err, ErrTaskLogNotFound) {
+		t.Fatal(err)
+	}
+	if got, err := b.TaskLog("sess-1", "/w", "a"); err != nil || got.Output != "survived" {
+		t.Fatal(got, err)
+	}
+	if rows, err := b.SessionRunningTasks("sess-1", "/w"); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	if sum, _, err := scanTaskCensus(path); err != nil || sum.BgCount != 1 {
+		t.Fatal(sum, err)
 	}
 }

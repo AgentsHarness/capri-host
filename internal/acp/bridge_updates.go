@@ -255,6 +255,9 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		b.mu.Lock()
 		if s := b.sessions[sid]; s != nil {
 			s.backgroundTasks = rawTasks
+			if update["truncated"] == true {
+				s.backgroundTasks = nil
+			}
 		}
 		b.mu.Unlock()
 		ev := Event{
