@@ -84,7 +84,8 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 		isPrompt := r.URL.Path == capri.PromptPath
 		otherScope := ""
 		switch r.URL.Path {
-		case capri.PromptPath, capri.CompactPath, "/api/compact", capri.CreatePath, capri.SetModelPath,
+		case capri.BranchPath, capri.RewindPath, capri.WorktreeResumePath, "/api/session-fork", "/api/rewind-execute",
+			capri.PromptPath, capri.CompactPath, "/api/compact", capri.CreatePath, capri.SetModelPath,
 			"/api/skills/toggle", "/api/hooks/action",
 			"/api/set-default-model", "/api/custom-model", "/api/custom-model-delete", "/api/set-model-filters":
 			// The local owner can switch routes between attempts. Match the

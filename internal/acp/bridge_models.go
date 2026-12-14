@@ -365,7 +365,7 @@ func (b *Bridge) SetModel(ctx context.Context, sessionID, modelID, reasoningEffo
 		b.mu.Unlock()
 		return "", protocol.ErrNotFound
 	}
-	if state.switchingModel || state.Busy || state.AwaitingInput || state.compact != nil || state.closing || queueHoldsWork(b.queueSnapshots[sessionID]) {
+	if state.switchingModel || state.historyWrite || state.Busy || state.AwaitingInput || state.compact != nil || state.closing || queueHoldsWork(b.queueSnapshots[sessionID]) {
 		b.mu.Unlock()
 		return "", protocol.ErrBusy
 	}

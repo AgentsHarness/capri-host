@@ -64,7 +64,7 @@ func (b *Bridge) CompactSession(ctx context.Context, id, instructions string) (m
 		b.mu.Unlock()
 		return nil, protocol.ErrNotFound
 	}
-	if s.Busy || s.AwaitingInput || s.compact != nil || s.switchingModel || s.closing || queueHoldsWork(b.queueSnapshots[id]) {
+	if s.Busy || s.AwaitingInput || s.compact != nil || s.switchingModel || s.historyWrite || s.closing || queueHoldsWork(b.queueSnapshots[id]) {
 		b.mu.Unlock()
 		return nil, protocol.ErrBusy
 	}
@@ -150,11 +150,14 @@ func (b *Bridge) reserveClose(id string) (string, func(), error) {
 	if id == "" {
 		return "", nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
 	}
+	if _, reserved := b.branchTargets.Load(id); reserved {
+		return "", nil, protocol.ErrBusy
+	}
 	s := b.sessions[id]
 	if s == nil {
 		return id, func() {}, nil
 	}
-	if s.compact != nil || s.switchingModel || s.closing {
+	if s.compact != nil || s.switchingModel || s.historyWrite || s.closing {
 		return "", nil, protocol.ErrBusy
 	}
 	s.closing = true

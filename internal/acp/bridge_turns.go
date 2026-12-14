@@ -467,6 +467,12 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 			return "", nil, &HTTPError{Code: 404, Msg: "会话不存在"}
 		}
 	}
+	if s.historyWrite {
+		b.mu.Unlock()
+		err := &HTTPError{Code: 409, Msg: "会话历史操作中"}
+		b.broadcastPromptError(sessionID, err)
+		return "", nil, err
+	}
 	if s.switchingModel {
 		b.mu.Unlock()
 		err := &HTTPError{Code: 409, Msg: "正在切换模型"}

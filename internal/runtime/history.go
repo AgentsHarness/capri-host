@@ -95,6 +95,15 @@ func (current *session) saveLocked() error {
 	if closeErr != nil {
 		return closeErr
 	}
+	if current.indexPending {
+		// A repaired directory may contain a conflicting index. Publish the
+		// initial row exclusively, just as on the original create path.
+		if err := os.Link(file.Name(), current.path(".json")); err != nil {
+			return err
+		}
+		current.indexPending = false
+		return nil
+	}
 	return os.Rename(file.Name(), current.path(".json"))
 }
 

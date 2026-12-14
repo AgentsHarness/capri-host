@@ -21,6 +21,7 @@ type session struct {
 	mu            sync.Mutex
 	manager       *Manager
 	record        Record
+	indexPending  bool // validated native child whose first index write failed
 	nativeHistory protocol.NativeHistory
 	preview       string
 	liveBase      int64

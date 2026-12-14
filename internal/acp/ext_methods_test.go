@@ -115,7 +115,7 @@ func TestExtensionMethodsWirePayloads(t *testing.T) {
 		},
 		{
 			name:   "rewind/execute",
-			call:   func(b *Bridge) (map[string]any, error) { return b.RewindExecute(ctx, "", 3, "") },
+			call:   func(b *Bridge) (map[string]any, error) { return b.rewindRPC(ctx, "s1", 3, "conversation_only", true) },
 			method: "_x.ai/rewind/execute",
 			params: map[string]any{
 				"sessionId":         "s1",
@@ -126,7 +126,7 @@ func TestExtensionMethodsWirePayloads(t *testing.T) {
 		},
 		{
 			name:   "rewind/execute with all mode",
-			call:   func(b *Bridge) (map[string]any, error) { return b.RewindExecute(ctx, "", 2, "all") },
+			call:   func(b *Bridge) (map[string]any, error) { return b.rewindRPC(ctx, "s1", 2, "all", true) },
 			method: "_x.ai/rewind/execute",
 			params: map[string]any{
 				"sessionId":         "s1",
@@ -152,7 +152,7 @@ func TestExtensionMethodsWirePayloads(t *testing.T) {
 				res, err := c.call(b)
 				done <- callResult{res, err}
 			}()
-			resolveNext(t, b, w, map[string]any{"ok": true})
+			resolveNext(t, b, w, map[string]any{"ok": true, "success": true, "mode": c.params["mode"], "target_prompt_index": c.params["targetPromptIndex"]})
 			cr := <-done
 			if cr.err != nil {
 				t.Fatalf("call error: %v", cr.err)

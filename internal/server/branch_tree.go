@@ -2,9 +2,14 @@ package server
 
 import "strings"
 
+func branchPreview(text string) string {
+	preview := []rune(strings.TrimSpace(text))
+	return string(preview[:min(len(preview), 180)])
+}
+
 // Project only labels and short previews. Pi's raw tree also contains images,
 // tool bodies and model thinking, none of which the branch picker needs.
-func branchTreeRows(nodes []any, leaf string) []any {
+func branchTreeRows(nodes []any, leaf string, canFork bool) []any {
 	type pending struct {
 		node  any
 		depth int
@@ -44,16 +49,13 @@ func branchTreeRows(nodes []any, leaf string) []any {
 					}
 				}
 			}
-			if text == "" {
+			switch role {
+			case "user", "assistant":
+			default:
 				text, _ = msg["toolName"].(string)
 			}
-			if role == "bashExecution" {
-				text, _ = msg["command"].(string)
-			}
-			if role == "user" || role == "assistant" && text != "" || role == "compaction" || role == "bashExecution" || label != "" || id == leaf || len(children) > 1 {
-				preview := []rune(strings.TrimSpace(text))
-				rows = append(rows, map[string]any{"entryId": id, "role": role, "text": string(preview[:min(len(preview), 180)]), "label": label, "depth": depth, "leaf": id == leaf, "forkable": role == "user" && text != ""})
-			}
+			forkable := canFork && role == "user" && (entry["type"] == nil || entry["type"] == "message") && text != "" && node["forkable"] != false
+			rows = append(rows, map[string]any{"entryId": id, "role": role, "text": branchPreview(text), "label": branchPreview(label), "depth": depth, "leaf": id == leaf, "forkable": forkable})
 		}
 		if len(children) > 1 {
 			depth++

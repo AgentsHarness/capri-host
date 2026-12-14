@@ -77,6 +77,8 @@ type SessionState struct {
 	// the session. Not serialized.
 	busyCount      int
 	switchingModel bool
+	historyWrite   bool
+	loading        int
 	modelRevision  uint64
 	compact        *manualCompact
 	compactEnded   bool

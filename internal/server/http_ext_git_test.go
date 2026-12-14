@@ -152,7 +152,8 @@ func TestExtGitEndpoints(t *testing.T) {
 
 func TestExtWorktreeEndpoints(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
-	createActiveSession(t, s)
+	cwd := t.TempDir()
+	wantOK(t, postJSON(t, s, "/api/session", fmt.Sprintf(`{"cwd":%q}`, cwd)))
 
 	cases := []struct {
 		path string
@@ -163,7 +164,7 @@ func TestExtWorktreeEndpoints(t *testing.T) {
 		{"/api/git/worktree/apply", `{"worktreePath":"/wt","mode":"merge"}`},
 		{"/api/git/worktree/create-from-worktree", `{"sourceWorktreePath":"/wt","newSessionId":"s-2","label":"fork"}`},
 		{"/api/git/worktree/create-from-worktree-sync", `{"sourceWorktreePath":"/wt","newSessionId":"s-2"}`},
-		{"/api/git/worktree/resume-session", `{"sourceCwd":"/ws","restoreCode":true,"gitRef":"main"}`},
+		{"/api/git/worktree/resume-session", fmt.Sprintf(`{"sourceCwd":%q,"restoreCode":true,"gitRef":"main"}`, cwd)},
 		{"/api/git/worktree/list", `{"repo":"/repo","type":["linked"],"includeAll":true}`},
 		{"/api/git/worktree/show", `{"idOrPath":"wt-1"}`},
 		{"/api/git/worktree/gc", `{"dryRun":true,"maxAge":"7d"}`},

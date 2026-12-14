@@ -235,6 +235,18 @@ func (b *Bridge) SessionDone(id string) <-chan struct{} {
 // exactly (no `_meta` key on the wire).
 func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ...map[string]any) (map[string]any, error) {
 	b.mu.Lock()
+	if _, reserved := b.branchTargets.Load(sessionID); reserved {
+		b.mu.Unlock()
+		return nil, &HTTPError{Code: 409, Msg: "正在生成子会话"}
+	}
+	if s := b.sessions[sessionID]; s != nil {
+		if s.historyWrite {
+			b.mu.Unlock()
+			return nil, &HTTPError{Code: 409, Msg: "会话历史操作中"}
+		}
+		s.loading++
+		defer func() { b.mu.Lock(); s.loading--; b.mu.Unlock() }()
+	}
 	if s := b.sessions[sessionID]; s != nil && cwd != "" && cwd != s.Cwd {
 		delete(b.commandUpdates, sessionID)
 	}
@@ -457,6 +469,18 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 // additionalDirectories stays []).
 func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta ...map[string]any) (map[string]any, error) {
 	b.mu.Lock()
+	if _, reserved := b.branchTargets.Load(sessionID); reserved {
+		b.mu.Unlock()
+		return nil, &HTTPError{Code: 409, Msg: "正在生成子会话"}
+	}
+	if s := b.sessions[sessionID]; s != nil {
+		if s.historyWrite {
+			b.mu.Unlock()
+			return nil, &HTTPError{Code: 409, Msg: "会话历史操作中"}
+		}
+		s.loading++
+		defer func() { b.mu.Lock(); s.loading--; b.mu.Unlock() }()
+	}
 	if s := b.sessions[sessionID]; s != nil && cwd != "" && cwd != s.Cwd {
 		delete(b.commandUpdates, sessionID)
 	}

@@ -67,6 +67,10 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 提交、分支管理、同步和创建工作树需要选择仓库根目录。首次提交后，可在空对话打开 Worktree 开关，首条消息将创建独立工作树并在其中开始会话。带历史的 `/fork --worktree` 依赖原生后端的注册和恢复能力。详见[工作区接口与旧版兼容表](capri-protocol.md#设备工作区-v1)。
 
+Pi 和 Grok 均可通过 `/clone` 完整复制当前分支并共用目录。Grok 的 `/fork` 和 `/fork --no-worktree` 也完整复制。要按轮分叉，在会话信息选择分叉点，或使用回复旁的分叉动作。Grok 保留所选轮及回复，Pi 停在该提问之前并回填草稿。旧 Pi v1 数据先完整复制，再在副本上选点。
+
+Grok 的 `/rewind` 直接修改当前会话或目录。可选仅对话、仅文件或两者一起，回到所选轮开始前。文件模式会覆盖或删除快照涉及的文件，影响共用目录的其他会话。检查列表并确认，有外部修改还需另行确认。回退无法自动撤销。详见[三轮对照、各入口和文件影响](branches.md)。
+
 ## Pi 工具审批
 
 未配置扩展时，Pi 使用本机原有策略，通常直接执行工具。随附扩展通过 `tool_call` 逐次请求确认，显示工具、工作目录及主要参数。拒绝、取消和超时都不会批准本次调用。配置了该扩展但未收到就绪信号时，Host 拒绝启动这个 Pi 会话。该机制覆盖经过 Pi 工具钩子的调用。其他扩展自身执行的代码仍受操作系统账户权限约束，建议只在受信任的项目中使用。
@@ -87,7 +91,7 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 ## 开发约定
 
-普通驱动按原有 `Driver`、`Peer` 六个必需方法接入，提供真实会话工作目录即可复用设备工作区，无需实现 Git、搜索或 shell。输入框无法使用文件引用时声明 `fileReferences:false`。只有提供原生工作区注册及会话恢复的后端才声明 `worktreeResume`。新型会话派生需要另行定义提供者的恢复契约和目标选择规则。
+普通驱动按原有 `Driver`、`Peer` 六个必需方法接入，提供真实会话工作目录即可复用设备工作区，无需实现 Git、搜索或 shell。输入框无法使用文件引用时声明 `fileReferences:false`。按需实现 `Brancher`、`Rewinder`、`WorktreeResumer` 并逐项声明能力。只有提供原生工作区注册及会话恢复的后端才声明 `worktreeResume`。详见[分支能力和恢复契约](branches.md#能力兼容与驱动接入)。
 
 Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中继分配同一套序号。`internal/protocol` 定义驱动和宿主会话接口。Grok 适配器保留原生会话、队列与扩展。未找到 Grok 时，Host 直接使用可用驱动。接口、事件和兼容规则见 [Capri 会话与运行时协议](capri-protocol.md)。
 

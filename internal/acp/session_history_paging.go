@@ -234,6 +234,12 @@ func (b *Bridge) localUpdatesPage(sessionID, cwd string, opts SessionUpdatesOpts
 			return UpdatesPage{}, fmt.Errorf("%w: %v", errLocalHistoryRead, err)
 		}
 		updates = make([]any, 0, end-start)
+		canAnchor := !view.unsafeBranchOrder && path == sessionUpdatesFile(b.grokHome(), cwd, sessionID)
+		turn := sort.SearchInts(view.promptStarts, start) - 1
+		entryID := ""
+		if canAnchor && turn >= 0 {
+			entryID = view.branchEntryID(sessionID, cwd, turn)
+		}
 		for seq := start; seq < end; seq++ {
 			env := envs[view.lines[view.order[seq]].line]
 			obj, ok := env.(map[string]any)
@@ -243,6 +249,14 @@ func (b *Bridge) localUpdatesPage(sessionID, cwd string, opts SessionUpdatesOpts
 				return UpdatesPage{}, fmt.Errorf("%w: missing envelope at msgSeq %d", errLocalHistoryRead, seq)
 			}
 			obj["msgSeq"] = seq
+			delete(obj, "branchEntryId")
+			if canAnchor && turn+1 < len(view.promptStarts) && view.promptStarts[turn+1] == seq {
+				turn++
+				entryID = view.branchEntryID(sessionID, cwd, turn)
+			}
+			if entryID != "" {
+				obj["branchEntryId"] = entryID
+			}
 			if synthID, ok := view.synthToolCallIDs[seq]; ok {
 				injectSynthToolCallID(obj, synthID)
 			}

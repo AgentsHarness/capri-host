@@ -246,6 +246,7 @@ func (manager *Manager) Snapshot() capri.Status {
 		_, native := driver.(NativeBackend)
 		capabilities[capri.Billing] = native && info.Available && capabilities[capri.Billing]
 		capabilities[capri.GrokExtensions] = info.Available && capabilities[capri.GrokExtensions]
+		setBranchCapabilities(driver, info.Available, capabilities)
 		info.Capabilities = capabilities
 		info.RunningSessions = counts[info.ID]
 		status.Runtimes = append(status.Runtimes, info)
@@ -440,6 +441,11 @@ func (manager *Manager) LoadSession(ctx context.Context, id, cwd string, meta ..
 	defer current.mu.Unlock()
 	if current.closed || cwd != "" && filepath.Clean(cwd) != current.record.Cwd {
 		return nil, protocol.ErrNotFound
+	}
+	if current.indexPending {
+		if err := current.saveLocked(); err != nil {
+			return nil, fmt.Errorf("%w，子会话 %s 的索引仍无法写入：%v", protocol.ErrConflict, id, err)
+		}
 	}
 	if current.peer != nil {
 		current.lastUse = time.Now()

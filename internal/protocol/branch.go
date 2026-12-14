@@ -3,6 +3,8 @@ package protocol
 import (
 	"context"
 	"errors"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // A driver opts in to native names. Other drivers keep host-only titles.
@@ -50,6 +52,16 @@ type Compaction struct {
 // return a new, independently resumable native session for the host to index.
 type Brancher interface {
 	Branch(ctx context.Context, source HistorySource, action, entryID string) (BranchResult, error)
+}
+
+// Rewinder acts on the source. Providers must validate the locator again at
+// execution and report only confirmed native changes. Preview is read-only.
+type Rewinder interface {
+	Rewind(context.Context, capri.RewindRequest) (capri.RewindResult, error)
+}
+
+type WorktreeResumer interface {
+	ResumeWorktree(context.Context, capri.WorktreeResumeRequest) (map[string]any, error)
 }
 
 type BranchResult struct {

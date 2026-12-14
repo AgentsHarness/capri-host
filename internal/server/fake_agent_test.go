@@ -350,7 +350,13 @@ func runFakeAgent() {
 				map[string]any{"prompt_index": float64(1), "ts": float64(2000)},
 			}}}
 		case "_x.ai/rewind/execute":
-			result = map[string]any{"ok": true}
+			params := msg["params"].(map[string]any)
+			result = map[string]any{"success": params["force"], "mode": params["mode"], "target_prompt_index": params["targetPromptIndex"], "reverted_files": []any{}, "conflicts": []any{}, "clean_files": []any{}}
+		case "_x.ai/session/fork":
+			params := msg["params"].(map[string]any)
+			result = map[string]any{"newSessionId": "fork-child", "newCwd": params["newCwd"], "parentSessionId": params["sourceSessionId"]}
+		case "_x.ai/git/worktree/resume_session":
+			result = map[string]any{"sessionId": "fork-worktree", "worktreePath": "/new-worktree"}
 		case "_x.ai/scheduler/delete":
 			result = map[string]any{"ok": true}
 		case "_x.ai/task/list":

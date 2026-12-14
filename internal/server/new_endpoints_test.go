@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 )
 
 func decodeBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
@@ -128,8 +130,9 @@ func TestCompactEndpoint(t *testing.T) {
 
 func TestRewindPointsEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/rewind-points", `{"sessionId":"sess-1","cwd":"/tmp"}`)
+	rec := postJSON(t, s, "/api/rewind-points", `{"sessionId":"sess-new","cwd":"/ws"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -213,7 +216,7 @@ func TestNormalizeRewindPoints(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := normalizeRewindPoints(c.res)
+			got := grokapi.NormalizeRewindPoints(c.res)
 			if len(got) != len(c.want) {
 				t.Fatalf("got %d points, want %d: %+v", len(got), len(c.want), got)
 			}
@@ -232,10 +235,11 @@ func TestNormalizeRewindPoints(t *testing.T) {
 
 func TestRewindExecuteEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, "/api/rewind-execute", `{"sessionId":"sess-1","targetIndex":2}`)
+	rec := postJSON(t, s, "/api/rewind-execute", `{"sessionId":"sess-new","targetIndex":1}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -249,8 +253,8 @@ func TestRewindExecuteEndpoint(t *testing.T) {
 	for !gotRewound || !gotSessionsChanged {
 		select {
 		case ev := <-ch:
-			if ev["type"] == "session_rewound" && ev["sessionId"] == "sess-1" {
-				if idx, ok := ev["targetPromptIndex"].(int); ok && idx == 2 {
+			if ev["type"] == "session_rewound" && ev["sessionId"] == "sess-new" {
+				if idx, ok := ev["targetPromptIndex"].(int); ok && idx == 1 {
 					gotRewound = true
 				}
 			} else if ev["type"] == "sessions_changed" {
@@ -262,13 +266,13 @@ func TestRewindExecuteEndpoint(t *testing.T) {
 	}
 
 	// targetIndex 0 is a legitimate rewind target — must not 400.
-	rec0 := postJSON(t, s, "/api/rewind-execute", `{"sessionId":"sess-1","targetIndex":0}`)
+	rec0 := postJSON(t, s, "/api/rewind-execute", `{"sessionId":"sess-new","targetIndex":0}`)
 	if rec0.Code != http.StatusOK {
 		t.Fatalf("index-0 status = %d, body=%s", rec0.Code, rec0.Body.String())
 	}
 
 	// Missing targetIndex → 400.
-	rec2 := postJSON(t, s, "/api/rewind-execute", `{"sessionId":"sess-1"}`)
+	rec2 := postJSON(t, s, "/api/rewind-execute", `{"sessionId":"sess-new"}`)
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("missing-index status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}

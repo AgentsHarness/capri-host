@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -165,10 +166,10 @@ func TestExtWireKeys(t *testing.T) {
 
 	// session/fork：targetPromptIndex 透传（agent 按轮截断，0-based 含端点）；
 	// 缺省时不出现该键 = 完整副本。
-	params = recordedParams(t, s, recordPath, "/api/session-fork", `{"sessionId":"sess-new","targetPromptIndex":3}`, "_x.ai/session/fork")
+	params = recordedParams(t, s, recordPath, "/api/session-fork", `{"sessionId":"sess-new","targetPromptIndex":1}`, "_x.ai/session/fork")
 	want = map[string]any{
 		"sourceSessionId": "sess-new", "sourceCwd": "/ws", "newCwd": "/ws",
-		"sessionKind": "fork", "targetPromptIndex": float64(3),
+		"sessionKind": "fork", "targetPromptIndex": float64(1),
 	}
 	if !reflect.DeepEqual(params, want) {
 		t.Errorf("session/fork params = %v, want %v", params, want)
@@ -301,8 +302,11 @@ func TestExtWireKeys(t *testing.T) {
 		t.Errorf("worktree/create_from_worktree_sync params = %v, want %v", params, want)
 	}
 
-	params = recordedParams(t, s, recordPath, "/api/git/worktree/resume-session", `{"sourceCwd":"/ws","restoreCode":true,"gitRef":"main"}`, "_x.ai/git/worktree/resume_session")
-	want = map[string]any{"sessionId": "sess-new", "sourceCwd": "/ws", "restoreCode": true, "gitRef": "main"}
+	worktreeServer, _ := newFakeAgentServer(t)
+	worktreeCwd := t.TempDir()
+	wantOK(t, postJSON(t, worktreeServer, "/api/session", fmt.Sprintf(`{"cwd":%q}`, worktreeCwd)))
+	params = recordedParams(t, worktreeServer, recordPath, "/api/git/worktree/resume-session", fmt.Sprintf(`{"sourceCwd":%q,"restoreCode":true,"gitRef":"main"}`, worktreeCwd), "_x.ai/git/worktree/resume_session")
+	want = map[string]any{"sessionId": "sess-new", "sourceCwd": worktreeCwd, "restoreCode": true, "gitRef": "main"}
 	if !reflect.DeepEqual(params, want) {
 		t.Errorf("worktree/resume_session params = %v, want %v", params, want)
 	}

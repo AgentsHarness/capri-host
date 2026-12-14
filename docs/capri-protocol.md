@@ -39,7 +39,8 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `prompt` | `sessionId`、非空 `blocks`、可选 `messageId`、`meta` | 受理确认。文本块为 `type/text`，图片块为 `type/data/mimeType`，`data` 为 Base64 |
 | `cancel` | `sessionId` | 取消请求已提交。以回合终态为准 |
 | `session/commands` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 为当前会话公开命令数组，空目录返回 `[]` |
-| `session/branch` | `sessionId`、`action`，`fork` 另带 `entryId` | `list` 返回 `result.messages`，`tree` 返回 `result.tree` 扁平预览和 `leafId`，`fork`、`clone` 返回新 `result.sessionId`，`fork` 另带 `text` |
+| `session/branch` | `sessionId`、`runtimeId`、`cwd`、`action`，`fork` 另带 `entryId` | `list` 返回 `result.messages`，`tree` 返回 `result.tree` 扁平预览和 `leafId`，`fork`、`clone` 返回新 `result.sessionId`。`fork` 返回 `includesTurn`，排除所选轮时另带 `text` |
+| `session/rewind` | `sessionId`、`runtimeId`、`cwd`、`action`，按动作传 `entryId`、`mode` 和确认字段 | `list` 返回 `points`，`preview` 返回 `previewId` 和文件影响，`execute` 返回实际 `mode`、`targetPromptIndex`、可选 `promptText`、`revertedFiles` 及 `warning` |
 | `session/compact` | `sessionId`、可选 `customInstructions` | `result` 为压缩结果；压缩期间和结束后通过 `auto_compact_*` 通知客户端 |
 | `workspace/search` | `cwd`、可选 `sessionId`、`query`、可选 `limit` | `result.matches` 为工作区相对路径及匹配位置 |
 | `workspace/git/status`、`workspace/git/diff` | `cwd`、可选 `sessionId`，diff 带 `path` 和 `staged` | 当前目录只读 Git 状态和单文件补丁 |
@@ -63,7 +64,9 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 ### Slash 命令目录
 
-直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+
+历史定位取自 `list`、`tree` 或历史信封可选的 `branchEntryId`。`forkIncludesTurn` 控制选中回合的归属，`forkCommandClones` 保留已有 `/fork` 命令语义。`rewindConversation`、`rewindFiles`、`rewindAll` 独立协商。详见[分支与回退的语义矩阵、请求示例及兼容规则](branches.md)。
 
 | 来源 | 可用条件 | 参数与执行通道 |
 | --- | --- | --- |
@@ -103,7 +106,7 @@ FE 先按角色、能力和会话状态筛选。已注册的本地处理器及�
 | 按块暂存 | Host Git | `workspace/git/stage-hunk` | `git/stage-content` | `gitWrite`，传 `path`、完整预览 `patch` 和 `hunk` 头 |
 | 提交、切换分支、保存 stash | Host Git | `workspace/git/{commit,checkout,stash}` | `git/{commit,checkout,stash}` | `gitWrite`，仓库根目录。提交与推送分别执行 |
 | 空态首发新建普通工作树 | Host Git | `workspace/git/worktree/create` | `git/worktree/create`，旧探针 `git/repo-root` | `worktree`，已有提交的仓库根目录，返回 `worktreePath`、`branch` |
-| `/fork --worktree` 带历史派生 | Grok 原生后端 | `git/worktree/resume-session` | 同路径 | `gitWrite`、`worktree` 和运行时 `worktreeResume`，核对会话及 `sourceCwd`，兼容旧客户端活动会话 |
+| `/fork --worktree` 带历史派生 | 提供者 `WorktreeResumer` | `git/worktree/resume-session` | 同路径 | `gitWrite`、`worktree` 和运行时 `worktreeResume`，核对 `sessionId`、`runtimeId` 及 `sourceCwd`，兼容旧客户端活动会话 |
 | 原生维护及高级封装 | Grok 原生后端 | `git/worktree/{remove,apply,list,show,create-from-worktree,create-from-worktree-sync,gc,db/*}`、`git/{checkout-commit,checkout-session-head,current-commit}`、`pr/status`、`fs/*` | 同路径 | 需要原生扩展。常规面板无需调用，原生注册、历史及恢复由提供者管理 |
 
 #### 11 个原有本机 Git 端点
@@ -131,7 +134,7 @@ FE 先按角色、能力和会话状态筛选。已注册的本地处理器及�
 - `status` 返回实际 `root`、`subdirectory`、`commit`、`branch`、`hasOrigin`、本地跟踪信息和两组变更。未提交仓库省略 `commit`。重命名按删除和新增呈现，最多 1000 项。单文件预览限制 256 KiB 和 1000 行。按块暂存会重新生成并核对完整补丁，只把所选修改块应用到索引，过期返回 409。二进制、截断和模式变更禁止部分写入。
 - `git/log` 支持 `branch` 或优先的 `range`（`A..B`、`A...B`），`skip` 从 0 起，`maxCount` 默认 30、上限 500。`timestamp` 为作者时间的 Unix 秒，`date` 为 ISO 8601。`parents` 按 Git 顺序保留所有父提交，`refs` 是装饰文本，`message` 是标题，`body` 保留多行正文。无提交返回空数组。`diffs` 传 `from`、`to` 和可选 `paths`，面板比较首父，根提交用 `from:"empty"`。`files` 传 `paths` 和 `version`（`working`、`index` 或提交），最多 32 项、合计 2 MiB。
 - 通过参数数组和字面路径调用 Git。路径搜索限 1.5 秒、正文 5 秒、状态和单文件预览 4 秒、其他 Git 查询 15 秒、写入与同步 60 秒。历史输出限 4 MiB，提交比较每次输出限 2 MiB，写入回执限 64 KiB。面板仅向已配置的 `origin` 同步，API 可指定已有远端名。只读请求关闭 Git 可选锁和传输。
-- 普通工作树使用独立分支和同级新目录，分别复制索引和工作区补丁（各限 8 MiB），再复制可见的未跟踪普通文件（总计 16 MiB）。复制失败时报告已建路径供核对，保留源目录改动。带历史派生需要提供者注册与恢复能力，通用化留给阶段 07。
+- 普通工作树使用独立分支和同级新目录，分别复制索引和工作区补丁（各限 8 MiB），再复制可见的未跟踪普通文件（总计 16 MiB）。复制失败时报告已建路径供核对，保留源目录改动。带历史派生由提供者注册并恢复，客户端按回执的 `sessionId` 和 `effectiveCwd` 打开新会话。
 - 写入使用 `Idempotency-Key`，同一操作重试复用 URI、原始正文与键。结果未知时先核对目录、工作树、索引或历史。客户端在设备、连接代次、运行时、会话或所选目录切换时丢弃旧响应。打开面板、手动刷新、写入结束和 Git 变化事件均重新读状态及选中预览，HEAD 相同也会刷新。
 
 ### 模型目录与选择

@@ -21,6 +21,8 @@ func (d *Driver) Info() capri.RuntimeInfo {
 		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true,
 			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true,
 			capri.Billing: d.Bridge != nil, capri.GrokExtensions: true, capri.Commands: true,
+			capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true, capri.ForkCommandClones: true,
+			capri.RewindConversation: true, capri.RewindFiles: true, capri.RewindAll: true,
 			capri.WorktreeResume: d.Bridge != nil, capri.Compact: d.Bridge != nil, capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}
 }
 

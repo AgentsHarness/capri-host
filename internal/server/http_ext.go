@@ -103,6 +103,11 @@ func (s *Server) handleXaiCall(w http.ResponseWriter, r *http.Request) {
 	}
 	// Apply the same workspace policy to the legacy free-form extension entry.
 	method := strings.TrimPrefix(body.Method, "_")
+	switch method {
+	case "x.ai/session/fork", "x.ai/rewind/execute", "x.ai/git/worktree/resume_session":
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
 	if strings.HasPrefix(method, "x.ai/git/") || strings.HasPrefix(method, "x.ai/fs/") {
 		switch method {
 		case "x.ai/fs/list", "x.ai/fs/read_file", "x.ai/fs/exists",

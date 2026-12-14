@@ -3,6 +3,7 @@ package acp
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"log"
@@ -52,7 +53,10 @@ type updateLineMeta struct {
 	// preview 是该 chunk 的正文文本（displayText 优先），仅 isUserChunk 时
 	// 填充（截断到 tocPreviewRunMaxBytes，不取首行——run 累计后才取首行）。
 	// 其余行恒为空串。供 promptPreviews（轮次目录）使用。
-	preview string
+	preview       string
+	isCompaction  bool
+	promptDigest  [16]byte // stable identity even when a rewind reuses an ordinal
+	messageDigest [16]byte // content, independent of the fork's new session ID
 	// 回退标记（update.sessionUpdate == "rewind_marker"）：agent 侧
 	// updates.jsonl 是只追加的，/rewind 只落一条标记，被回退掉的那支
 	// 「死分支」仍留在文件里。回放前必须按标记截断，否则 FE 会把用户
@@ -76,6 +80,8 @@ type normalizedHistory struct {
 	// msgSeq → lines 下标（归一化序）。
 	lines []updateLineMeta
 	order []int
+	// Direct actions require the same turn boundaries as native file order.
+	unsafeBranchOrder bool
 	// promptStarts：每个「新用户 prompt」首条 chunk 的 msgSeq（host 重算，
 	// 规则见 promptStartsOf / userRunTurnTracker）。
 	promptStarts []int
@@ -111,15 +117,22 @@ func parseUpdateLineMeta(line []byte) (updateLineMeta, bool) {
 	}
 	hostTurn := env.Params.Update.Meta != nil && env.Params.Update.Meta.HostTurn
 	m.isUserChunk = su == "user_message_chunk" && !hostTurn
+	if m.isUserChunk || su == "agent_message_chunk" {
+		sum := sha256.Sum256(env.Params.Update.Content)
+		copy(m.messageDigest[:], sum[:16])
+	}
 	if m.isUserChunk {
 		// 只有用户 chunk 行多解析一次 content（RawMessage 零拷贝引用，解析
 		// 成本只发生在用户行）；工具行永远不碰 content。
 		m.preview = userChunkText(env.Params.Update.Content)
+		sum := sha256.Sum256(line)
+		copy(m.promptDigest[:], sum[:16])
 		if env.Params.Update.Meta != nil && env.Params.Update.Meta.PromptIndex != nil {
 			m.promptIndex = int(*env.Params.Update.Meta.PromptIndex)
 			m.hasPromptIndex = true
 		}
 	}
+	m.isCompaction = su == "compaction_checkpoint" || su == "auto_compact_completed"
 	m.isRewind = su == "rewind_marker"
 	if m.isRewind && env.Params.Update.TargetPromptIndex != nil {
 		m.rewindTarget = int(*env.Params.Update.TargetPromptIndex)
@@ -133,6 +146,12 @@ func parseUpdateLineMeta(line []byte) (updateLineMeta, bool) {
 // 全扫）。空行不计入行名次。JSON 解析失败的行跳过（保留行名次，供
 // readEnvelopesByRank 对账），末行半截因此不会把整会话打去透传。
 func scanUpdateLineMeta(path string) ([]updateLineMeta, error) {
+	return readUpdateLineMeta(path, false)
+}
+
+// A partial tail is normal during live replay, but a branch or rewind must
+// stop until every record is readable, including the very last marker.
+func readUpdateLineMeta(path string, strict bool) ([]updateLineMeta, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -151,6 +170,9 @@ func scanUpdateLineMeta(path string) ([]updateLineMeta, error) {
 		}
 		m, ok := parseUpdateLineMeta(line)
 		if !ok {
+			if strict {
+				return nil, errors.New("原生历史记录不完整")
+			}
 			skipped++
 			lastSkipped = true
 			rank++
@@ -165,7 +187,7 @@ func scanUpdateLineMeta(path string) ([]updateLineMeta, error) {
 		if !errors.Is(err, bufio.ErrTooLong) {
 			return nil, err
 		}
-		return scanUpdateLineMetaReadAll(path)
+		return scanUpdateLineMetaReadAll(path, strict)
 	}
 	logSkippedJSONL(path, skipped, lastSkipped)
 	return meta, nil
@@ -184,7 +206,7 @@ func logSkippedJSONL(path string, skipped int, lastSkipped bool) {
 
 // scanUpdateLineMetaReadAll 是 scanUpdateLineMeta 的整文件兜底（仅当单行
 // 超过 maxUsageLineBytes 时到达）。
-func scanUpdateLineMetaReadAll(path string) ([]updateLineMeta, error) {
+func scanUpdateLineMetaReadAll(path string, strict bool) ([]updateLineMeta, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -199,6 +221,9 @@ func scanUpdateLineMetaReadAll(path string) ([]updateLineMeta, error) {
 		}
 		m, ok := parseUpdateLineMeta([]byte(line))
 		if !ok {
+			if strict {
+				return nil, errors.New("原生历史记录不完整")
+			}
 			skipped++
 			lastSkipped = true
 			rank++
@@ -221,7 +246,11 @@ func buildNormalizedHistory(path string) (*normalizedHistory, error) {
 		return nil, err
 	}
 	kept := meta[:0]
-	for _, m := range meta {
+	unsafeOrder := false
+	for i, m := range meta {
+		if m.line != i || m.agentTsMs <= 0 || len(kept) > 0 && kept[len(kept)-1].agentTsMs > m.agentTsMs {
+			unsafeOrder = true
+		}
 		if m.agentTsMs > 0 {
 			kept = append(kept, m)
 		}
@@ -237,7 +266,7 @@ func buildNormalizedHistory(path string) (*normalizedHistory, error) {
 		log.Printf("[Capri-host] session history skipped %d envelope(s) missing agentTimestampMs in %s", nskip, path)
 	}
 	meta = kept
-	view := &normalizedHistory{lines: meta}
+	view := &normalizedHistory{lines: meta, unsafeBranchOrder: unsafeOrder}
 	view.order = make([]int, len(meta))
 	for i := range view.order {
 		view.order[i] = i
@@ -326,7 +355,7 @@ func filterRewindBranch(order []int, lines []updateLineMeta) ([]int, bool) {
 	for _, idx := range order {
 		m := &lines[idx]
 		if m.isRewind {
-			if m.hasRewindTarget && m.rewindTarget < len(promptStarts) {
+			if m.hasRewindTarget && m.rewindTarget >= 0 && m.rewindTarget < len(promptStarts) {
 				out = out[:promptStarts[m.rewindTarget]]
 				promptStarts = promptStarts[:m.rewindTarget]
 			}
@@ -534,6 +563,10 @@ func rewindFilteredFileOrder(path string) (*normalizedHistory, error) {
 	if err != nil {
 		return nil, err
 	}
+	return fileOrderHistory(meta), nil
+}
+
+func fileOrderHistory(meta []updateLineMeta) *normalizedHistory {
 	order := make([]int, len(meta))
 	for i := range order {
 		order[i] = i
@@ -543,5 +576,5 @@ func rewindFilteredFileOrder(path string) (*normalizedHistory, error) {
 	}
 	view := &normalizedHistory{lines: meta, order: order}
 	view.promptStarts, view.promptPreviews = turnIndexesOf(view)
-	return view, nil
+	return view
 }

@@ -114,40 +114,6 @@ func (b *Bridge) QueueStatus(sessionID string) map[string]any {
 	return nil
 }
 
-// ForkSession calls x.ai/session/fork: forks the given session into a new
-// one (optionally a git worktree). Empty sessionId resolves to the active
-// session; sourceSessionId / sourceCwd / newCwd come from the resolved
-// session's live state (unknown id → empty fields, the agent 404s).
-// Params follow the TUI's fork payload:
-// {sourceSessionId, sourceCwd, newCwd, sessionKind:"fork", newSessionId?}.
-func (b *Bridge) ForkSession(ctx context.Context, sessionID string, params map[string]any) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
-		return nil, err
-	}
-	sid := b.resolveSessionID(sessionID)
-	b.mu.Lock()
-	var act *SessionState
-	if sid != "" {
-		act = b.sessions[sid]
-	}
-	b.mu.Unlock()
-	p := map[string]any{
-		"sourceSessionId": "",
-		"sourceCwd":       "",
-		"newCwd":          "",
-		"sessionKind":     "fork",
-	}
-	if act != nil {
-		p["sourceSessionId"] = act.SessionID
-		p["sourceCwd"] = act.Cwd
-		p["newCwd"] = act.Cwd
-	}
-	for k, v := range params {
-		p[k] = v
-	}
-	return b.request(ctx, "_x.ai/session/fork", p, 60*time.Second)
-}
-
 // RenameSession calls x.ai/session/rename: {sessionId, title} (empty
 // sessionId resolves to the active one; unknown id → agent 404).
 func (b *Bridge) RenameSession(ctx context.Context, sessionID, title string) (map[string]any, error) {
@@ -301,70 +267,6 @@ func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[strin
 	b.mu.Unlock()
 	b.broadcastRosterChange()
 	return sessRes, nil
-}
-
-// RewindPoints calls x.ai/rewind/points: {sessionId} → the agent's list of
-// rewindable conversation points. Raw result is returned; the HTTP layer
-// normalizes the field names (snake_case/camelCase) for the frontend.
-func (b *Bridge) RewindPoints(ctx context.Context, sessionID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
-		return nil, err
-	}
-	b.mu.Lock()
-	act := b.activeSessionLocked()
-	if sessionID == "" && act != nil {
-		sessionID = act.SessionID
-	}
-	b.mu.Unlock()
-	if sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
-	return b.request(ctx, "_x.ai/rewind/points", map[string]any{
-		kSessionID: sessionID,
-	}, 60*time.Second)
-}
-
-// RewindExecute calls x.ai/rewind/execute: {sessionId, targetPromptIndex,
-// force, mode} — rolls the conversation back to the given rewind point. The
-// agent's handler only accepts `target_prompt_index`/`targetPromptIndex` (a
-// raw `targetIndex` key would be rejected as invalid params), so the host
-// translates. `force: true` mirrors the TUI's /rewind (rewind_execute_params):
-// without it the agent typically declines the rollback (success:false,
-// nothing truncated). `mode` is passed through: "conversation_only" (the
-// default, TUI behavior) rolls back the conversation only; "all" also
-// reverts the point's file snapshots.
-func (b *Bridge) RewindExecute(ctx context.Context, sessionID string, targetIndex int, mode string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
-		return nil, err
-	}
-	b.mu.Lock()
-	act := b.activeSessionLocked()
-	if sessionID == "" && act != nil {
-		sessionID = act.SessionID
-	}
-	b.mu.Unlock()
-	if sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
-	if mode == "" {
-		mode = "conversation_only"
-	}
-	res, err := b.request(ctx, "_x.ai/rewind/execute", map[string]any{
-		kSessionID:          sessionID,
-		"targetPromptIndex": targetIndex,
-		"force":             true,
-		"mode":              mode,
-	}, 60*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	b.Broadcast(Event{
-		kType:               "session_rewound",
-		kSessionID:          sessionID,
-		"targetPromptIndex": targetIndex,
-	})
-	b.broadcastRosterChange()
-	return res, nil
 }
 
 // SchedulerDelete calls x.ai/scheduler/delete: {sessionId, taskId} — stops

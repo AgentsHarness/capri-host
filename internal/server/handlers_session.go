@@ -239,7 +239,19 @@ type forkBody struct {
 
 func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
 	var body forkBody
-	_ = readJSON(r, &body)
+	if readJSON(r, &body) != nil {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
+	}
+	key := capri.Clone
+	if body.TargetPromptIndex != nil {
+		key = capri.Fork
+	}
+	state := s.legacyHistoryTarget(w, body.SessionID, body.SourceCwd, key)
+	if state == nil {
+		return
+	}
+	body.SessionID, body.SourceCwd = state.SessionID, state.Cwd
 	params := map[string]any{}
 	if body.SourceCwd != "" {
 		params["sourceCwd"] = body.SourceCwd
@@ -256,7 +268,7 @@ func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
 	if body.TargetPromptIndex != nil {
 		params["targetPromptIndex"] = *body.TargetPromptIndex
 	}
-	res, err := s.grok.ForkSession(r.Context(), body.SessionID, params)
+	res, err := s.grok.ForkSession(context.WithoutCancel(r.Context()), body.SessionID, params)
 	if err != nil {
 		writeAgentError(w, "session/fork", err)
 		return
@@ -433,12 +445,16 @@ func (s *Server) handleRewindPoints(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.grok.RewindPoints(r.Context(), body.SessionID)
+	state := s.legacyHistoryTarget(w, body.SessionID, body.Cwd, capri.RewindConversation)
+	if state == nil {
+		return
+	}
+	res, err := s.grok.RewindPoints(r.Context(), state.SessionID)
 	if err != nil {
 		writeAgentError(w, "session/rewind_points", err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "points": normalizeRewindPoints(res)})
+	writeJSON(w, 200, map[string]any{"ok": true, "points": grokapi.NormalizeRewindPoints(res)})
 }
 
 // handleRewindExecute rolls a session back to a rewind point via
@@ -449,13 +465,14 @@ func (s *Server) handleRewindExecute(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID   string `json:"sessionId"`
 		TargetIndex *int   `json:"targetIndex"`
+		Cwd         string `json:"cwd"`
 		Mode        string `json:"mode"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if body.TargetIndex == nil {
+	if body.TargetIndex == nil || *body.TargetIndex < 0 {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 targetIndex"})
 		return
 	}
@@ -463,7 +480,15 @@ func (s *Server) handleRewindExecute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "mode 必须是 all 或 conversation_only"})
 		return
 	}
-	res, err := s.grok.RewindExecute(r.Context(), body.SessionID, *body.TargetIndex, body.Mode)
+	key := capri.RewindConversation
+	if body.Mode == capri.ConversationAndFiles {
+		key = capri.RewindAll
+	}
+	state := s.legacyHistoryTarget(w, body.SessionID, body.Cwd, key)
+	if state == nil || key == capri.RewindAll && !s.checkHistoryWorkspace(w, state.SessionID, state.Cwd) {
+		return
+	}
+	res, err := s.grok.RewindExecute(context.WithoutCancel(r.Context()), state.SessionID, *body.TargetIndex, body.Mode)
 	if err != nil {
 		writeAgentError(w, "session/rewind", err)
 		return
@@ -494,50 +519,26 @@ func (s *Server) handleSchedulerDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// normalizeRewindPoints unwraps the x.ai/rewind/points response — flat
-// {points:[…]}, ExtMethodResult {result:{points:[…]}}, or the agent's raw
-// snake_case {rewind_points:[…]} — and normalizes each point's field names
-// (snake_case or camelCase on the wire) into {index, timestamp, summary?}.
-// Points without a usable index are dropped.
-func normalizeRewindPoints(res map[string]any) []map[string]any {
-	if res == nil {
+func (s *Server) legacyHistoryTarget(w http.ResponseWriter, id, cwd, capability string) *capri.SessionState {
+	if id == "" {
+		id = s.grok.ActiveSessionID()
+	}
+	state := s.bridge.SessionStateOf(id)
+	if id == "" || s.managed(id) || !matchesCwd(state, cwd) {
+		writeProtocolError(w, protocol.ErrNotFound)
 		return nil
 	}
-	inner := res
-	if r, ok := res["result"].(map[string]any); ok {
-		inner = r
+	if state.Busy || state.AwaitingInput || state.Compacting {
+		writeProtocolError(w, protocol.ErrBusy)
+		return nil
 	}
-	var raw []any
-	if p, ok := inner["points"].([]any); ok {
-		raw = p
-	} else if p, ok := inner["rewindPoints"].([]any); ok {
-		raw = p
-	} else if p, ok := inner["rewind_points"].([]any); ok {
-		raw = p
+	for _, info := range s.bridge.Snapshot().Runtimes {
+		if info.ID == state.RuntimeID && (!info.Available || !info.Capabilities[capability]) {
+			writeProtocolError(w, protocol.ErrUnsupported)
+			return nil
+		}
 	}
-	out := make([]map[string]any, 0, len(raw))
-	for _, item := range raw {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		idx, hasIdx := asInt64(firstAny(m, "index", "prompt_index", "target_prompt_index", "targetIndex"))
-		if !hasIdx {
-			continue
-		}
-		pt := map[string]any{"index": idx}
-		if ts := firstAny(m, "timestamp", "ts", "created_at"); ts != nil {
-			pt["timestamp"] = ts
-		}
-		if sum := firstAny(m, "summary", "description", "prompt_preview"); sum != nil {
-			pt["summary"] = sum
-		}
-		if hfc := firstAny(m, "has_file_changes", "hasFileChanges"); hfc != nil {
-			pt["hasFileChanges"] = hfc
-		}
-		out = append(out, pt)
-	}
-	return out
+	return state
 }
 
 func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {

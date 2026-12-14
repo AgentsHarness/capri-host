@@ -1,9 +1,13 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── Worktree（x.ai/git/worktree/*，camelCase）────────────────────────
@@ -192,48 +196,38 @@ func (s *Server) handleWorktreeCreateFromWorktreeSync(w http.ResponseWriter, r *
 	s.xaiCall(w, r, "x.ai/git/worktree/create_from_worktree_sync", params)
 }
 
-// handleWorktreeResumeSession — POST /api/git/worktree/resume-session
-// {sourceCwd, copyMode?, worktreeType?, restoreCode?, gitRef?} →
-// x.ai/git/worktree/resume_session {sessionId, sourceCwd, …}（sessionId
-// 必填 → 填活动会话；sourceCwd 必填）。
+// Legacy callers may omit the ID. Resolve it once, then pin both ID and cwd.
 func (s *Server) handleWorktreeResumeSession(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID    string `json:"sessionId"`
-		SourceCwd    string `json:"sourceCwd"`
-		CopyMode     string `json:"copyMode,omitempty"`
-		WorktreeType string `json:"worktreeType,omitempty"`
-		RestoreCode  *bool  `json:"restoreCode,omitempty"`
-		GitRef       string `json:"gitRef,omitempty"`
-	}
-	if !readBody(w, r, &body) {
+	var req capri.WorktreeResumeRequest
+	if readJSON(r, &req) != nil || req.SourceCwd == "" || req.RuntimeID != "" && req.SessionID == "" {
+		writeProtocolError(w, protocol.ErrInvalid)
 		return
 	}
-	if body.SourceCwd == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sourceCwd"})
+	if req.SessionID == "" && s.grok != nil {
+		req.SessionID = s.grok.ActiveSessionID()
+	}
+	if req.SessionID == "" {
+		writeProtocolError(w, protocol.ErrNotFound)
 		return
 	}
-	if body.SessionID != "" {
-		root, err := s.openWorkspace(workspaceRequest{SessionID: body.SessionID, Cwd: body.SourceCwd})
-		if err != nil {
-			writeProtocolError(w, err)
-			return
-		}
-		root.Close()
+	if !s.checkHistoryWorkspace(w, req.SessionID, req.SourceCwd) {
+		return
 	}
-	params := map[string]any{"sessionId": body.SessionID, "sourceCwd": body.SourceCwd}
-	if body.CopyMode != "" {
-		params["copyMode"] = body.CopyMode
+	if !s.workspaceCapabilities().Worktree {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
 	}
-	if body.WorktreeType != "" {
-		params["worktreeType"] = body.WorktreeType
+	controller, ok := s.bridge.(protocol.WorktreeResumer)
+	if !ok {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
 	}
-	if body.RestoreCode != nil {
-		params["restoreCode"] = *body.RestoreCode
+	result, err := controller.ResumeWorktree(context.WithoutCancel(r.Context()), req)
+	if err != nil {
+		writeAgentError(w, "git/worktree/resume-session", err)
+		return
 	}
-	if body.GitRef != "" {
-		params["gitRef"] = body.GitRef
-	}
-	s.xaiCall(w, r, "x.ai/git/worktree/resume_session", params)
+	writeJSON(w, 200, map[string]any{"ok": true, "result": result})
 }
 
 // handleWorktreeList — POST /api/git/worktree/list {repo?, type?,

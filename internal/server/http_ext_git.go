@@ -336,7 +336,6 @@ func (s *Server) registerExtGitRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/git/worktree/apply", s.handleWorktreeApply)
 	mux.HandleFunc("POST /api/git/worktree/create-from-worktree", s.handleWorktreeCreateFromWorktree)
 	mux.HandleFunc("POST /api/git/worktree/create-from-worktree-sync", s.handleWorktreeCreateFromWorktreeSync)
-	mux.HandleFunc("POST /api/git/worktree/resume-session", s.handleWorktreeResumeSession)
 	mux.HandleFunc("POST /api/git/worktree/list", s.handleWorktreeList)
 	mux.HandleFunc("POST /api/git/worktree/show", s.handleWorktreeShow)
 	mux.HandleFunc("POST /api/git/worktree/detach", s.handleWorktreeDetach)
