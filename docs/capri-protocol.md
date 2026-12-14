@@ -85,6 +85,10 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 旧 FE 可省略 `expectedVersion`，相应请求仅具备原先的并发保护。旧 Host 以显式能力为先，早期 Pi 用 `queueEdit` 表示一组行操作，旧 Grok 沿用原生队列和锁，旧版没有 `queueRevision` 时客户端依赖当前视图的通知与拉取次序。旧驱动通过 `HostQueue` 接口选择托管且省略 `hostQueue` 时，Host 在首次打开该驱动后补充目录能力。显式 `false` 始终优先。
 
+#### 阶段 08A 验证范围
+
+隔离 Chrome 的两个标签同时编辑 Pi 队列中同一版本的带图输入，分别得到 200 和 409。成功项保留原 ID 和图片，版本从 1 升至 2。真实 Pi CLI 向本机合成模型依次发送当前输入、引导、编辑后的带图输入和队尾输入，每项一次，两端最终队列均为空。丢弃队列通知及 HTTP 回执后，浏览器仅补读一次 `queue/status`，模型只收到一次该输入。清空和 Ctrl+Enter 取消后发送也按实际送达次数核对。真实 Grok CLI 的加锁、编辑和释放各成功一次，版本从 0 升至 1，模型收到更新后的正文。
+
 ### Slash 命令目录
 
 直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作，从 7 起约定 `clientResponse`，从 8 起约定[后台活动读写能力](activity.md)，从 9 起约定[具名私有扩展、目标和输入能力](private-extensions.md)。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。

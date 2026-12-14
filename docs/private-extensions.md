@@ -37,7 +37,7 @@ Pi 适配器为工具结果标记 `toolFormat=pi.text.v1`。`src/scrollback/tool
 
 ## 盘点与复核口径
 
-阶段起点为 Host `0e7ed54`、Hub `9796961`、FE `82106c5`，工程复核点分别为 `01a3d1a`、`09e4142`、`cf37fca`。下表列出核对过的前序实现，后续历史加固另见 Host `4adc472`、`9c4f5b5`、`89ec921`。
+阶段 09 交付点为 Host `0e7ed54`、Hub `9796961`、FE `82106c5`。阶段 10 主体提交分别为 `01a3d1a`、`09e4142`、`cf37fca`。下列计数复核至 Host `a083b9f`、Hub `a29d7ae`、FE `eb69d65`。原生分支与回退的历史加固见 Host `4adc472`、`9c4f5b5`、`89ec921`、`bd8a1a0`、`a083b9f`。
 
 | 阶段 | Host | Hub | FE | 复用边界 |
 | --- | --- | --- | --- | --- |
@@ -62,7 +62,7 @@ viewRuntime|runtimeOf|runtimeId|isGrok|grokExtensions|x\.ai/|\b(?:pi|codex|dsh)_
 | 仓库与范围 | 关键字行 | 名称比较候选行 | 别名或旧组行 |
 | --- | --- | --- | --- |
 | FE 生产 | 374 → 358 | 33 → 19 | 3 → 7 |
-| FE 测试 | 139 → 146 | 1 → 1 | 2 → 5 |
+| FE 测试 | 139 → 153 | 1 → 1 | 2 → 6 |
 | Host 生产 | 378 → 377 | 12 → 12 | 0 → 0 |
 | Host 测试 | 277 → 281 | 8 → 9 | 0 → 0 |
 | Hub 生产 | 25 → 25 | 0 → 0 | 2 → 2 |
@@ -155,8 +155,15 @@ FE 原有 33 行中，命令注册 1、空态 2、工作区栏 1、会话动作 
 | 相同 Grok ID 改变能力 | 完整、只读、显式关闭、缺键四组的直连 hello、status、runtimes 和 Hub 的设备 status、runtimes 一致。只读组仅开放代理、人格、目标、记忆、插件，8 个写请求返回 422，聚合读取只含插件。关闭和缺键组保留旧组真值，尝试面板和精确命令后私有请求和误发 prompt 均为 0。恢复完整能力后可重新操作 |
 | 旧 FE 与旧 Host | FE `133b970` 配版本 9 Host，验证多题、目标控制、Pi 允许和拒绝、空与多行编辑。新 FE 配版本 7 Host，验证高级入口、独立预算、目标控制、人格、记忆与 Pi 常用链路 |
 | 目标及旁路 | 错运行时、目录、混合运行时错目标及 ID 冲突分别拒绝，7 类通用入口旁路被拒。两个同目录 Grok 会话中后者活跃，具名和兼容状态查询分别命中指定会话，8 份原生 JSONL 内容一致。兼容状态缺 `cwd` 时原生返回 200 和 `ok:false` |
+| DSH 触屏与模型输入 | Chrome 模拟触屏，真实 Host 连接模拟 DSH 的 stdio 进程。握手完成前隐藏选图。纯文本能力下，选图、粘贴、拖入均受限，直发图片返回 422。开启图片后切换模型，三种入口的图片在一次提交中送达。两组审批均只回复一次 `allow-fixture`，私有请求为零 |
 
-Host `go test ./...` 与 `go test -race ./internal/runtime ./internal/server ./internal/adapters/...` 通过，另对原生 `internal/acp` 运行 race。Hub 与 `wire` 子模块各自 `go test ./...` 通过。回归包括 `TestCapriHostWithoutNativeBackend`、`TestExtensionTargetAndPrivateBypasses`、`TestProjectPersonaDirectoryOwnership`、`TestGuestIgnoresPrivateAndUnknownExtensions` 和 `TestNativeExtensionDependencies`。FE 定向 Vitest 50 个文件、967 项通过，包含权限矩阵、过期响应、图片握手、工具历史、混合搜索与幂等清单。`pnpm run lint` 和 `pnpm run build` 通过，仍有既有 lint 和分包体积提示。文件行数检查覆盖 411 个文件，七项存量基线降低。
+集成复核补充了访客首屏回放和同 ID 双设备切换（FE `36dc238`）、记忆整理的只读与无会话提示（`a104d8b`）、旧提问超时配置和新卡绝对截止时间（`8dd19e9`）、计划跨设备的迟到响应（`eb69d65`）。Hub `a29d7ae` 对旧 `session-plan` 同样按授权重建请求，覆盖 `sessionid`、`SessionID`、`CWD` 等大小写别名和多余字段。详见[访客和活动回归](activity.md#浏览器和权限回归)。
+
+在同一工作目录建立两个真实 Grok 临时会话，只授权访客读取第一个，保持第二个活跃。经 Hub 传入混合大小写的目标字段，旧计划接口仅返回第一个会话的计划。用软链接和硬链接分别指向第二个会话的文件后，计划正文为空，`meta`、`lite` 和 `full` 历史均返回 409。恢复测试目录后，两份计划和两份原生历史均与测试前逐字节一致。
+
+Host `go test ./...` 与 `go test -race ./internal/runtime ./internal/acp ./internal/server ./internal/adapters/...` 通过。启用真实 Pi、Grok CLI 的原生历史与回退定向测试覆盖 4 个包、42 个顶层测试，全部通过。Hub 与 `wire` 子模块各自 `go test ./...` 通过，Hub 命令与中继包的 race 检查通过。回归包括 `TestCapriHostWithoutNativeBackend`、`TestExtensionTargetAndPrivateBypasses`、`TestProjectPersonaDirectoryOwnership`、`TestGuestIgnoresPrivateAndUnknownExtensions` 和 `TestNativeExtensionDependencies`。
+
+阶段 08 至 10 集成复核的 FE 定向 Vitest 共 128 个文件、1,900 项通过，包含权限矩阵、过期响应、图片握手、工具历史、混合搜索与幂等清单。`pnpm run lint` 和 `pnpm run build` 通过，仍有 24 条 lint 警告和分包体积提示。文件行数检查覆盖 411 个文件，13 个存量超限文件均符合基线，三阶段合计降低 9 项基线。
 
 ### 阶段 11
 
