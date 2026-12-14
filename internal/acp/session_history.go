@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -143,7 +145,7 @@ func parseUpdateLineMeta(line []byte) (updateLineMeta, bool) {
 }
 
 // scanUpdateLineMeta 逐行扫描 updates.jsonl 提取行级元数据（bufio.Scanner
-// 流式，与 parseTaskEvents 同款；单行超过 maxUsageLineBytes 降级 ReadFile
+// 流式；单行超过 maxUsageLineBytes 时从同一文件描述符重新读取并
 // 全扫）。空行不计入行名次。JSON 解析失败的行跳过（保留行名次，供
 // readEnvelopesByRank 对账），末行半截因此不会把整会话打去透传。
 func scanUpdateLineMeta(path string) ([]updateLineMeta, error) {
@@ -153,7 +155,13 @@ func scanUpdateLineMeta(path string) ([]updateLineMeta, error) {
 // A partial tail is normal during live replay, but a branch or rewind must
 // stop until every record is readable, including the very last marker.
 func readUpdateLineMeta(path string, strict bool) ([]updateLineMeta, error) {
-	f, err := os.Open(path)
+	var f *os.File
+	var err error
+	if strict {
+		f, err = openSessionFile(filepath.Dir(path), path)
+	} else {
+		f, err = os.Open(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +196,7 @@ func readUpdateLineMeta(path string, strict bool) ([]updateLineMeta, error) {
 		if !errors.Is(err, bufio.ErrTooLong) {
 			return nil, err
 		}
-		return scanUpdateLineMetaReadAll(path, strict)
+		return scanUpdateLineMetaReadAll(f, strict)
 	}
 	logSkippedJSONL(path, skipped, lastSkipped)
 	return meta, nil
@@ -207,8 +215,11 @@ func logSkippedJSONL(path string, skipped int, lastSkipped bool) {
 
 // scanUpdateLineMetaReadAll 是 scanUpdateLineMeta 的整文件兜底（仅当单行
 // 超过 maxUsageLineBytes 时到达）。
-func scanUpdateLineMetaReadAll(path string, strict bool) ([]updateLineMeta, error) {
-	raw, err := os.ReadFile(path)
+func scanUpdateLineMetaReadAll(file *os.File, strict bool) ([]updateLineMeta, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(file)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +246,7 @@ func scanUpdateLineMetaReadAll(path string, strict bool) ([]updateLineMeta, erro
 		meta = append(meta, m)
 		rank++
 	}
-	logSkippedJSONL(path, skipped, lastSkipped)
+	logSkippedJSONL(file.Name(), skipped, lastSkipped)
 	return meta, nil
 }
 

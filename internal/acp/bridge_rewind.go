@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -38,6 +39,9 @@ func (b *Bridge) rewindPoints(ctx context.Context, id string) (map[string]any, e
 }
 
 func (b *Bridge) checkpoints(ctx context.Context, source protocol.HistorySource, legacy bool) ([]capri.RewindPoint, error) {
+	if err := checkHistoryFiles(filepath.Dir(sessionUpdatesFile(b.grokHome(), source.Cwd, source.ID))); err != nil {
+		return nil, err
+	}
 	raw, err := b.rewindPoints(ctx, source.ID)
 	if err != nil {
 		return nil, err

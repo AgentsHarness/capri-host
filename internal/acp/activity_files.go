@@ -19,6 +19,11 @@ func openActivityFile(updates, path string) (*os.File, error) {
 	if path != updates && (filepath.Ext(rel) != ".log" || filepath.Dir(rel) != "." && filepath.Dir(rel) != "terminal") {
 		return nil, protocol.ErrInvalid
 	}
+	return openSessionFile(dir, path)
+}
+
+// A native session's history, checkpoints and logs must be independent files.
+func openSessionFile(dir, path string) (*os.File, error) {
 	// Check from sessions/<encoded cwd>/<sessionId> down. The configured
 	// data root itself may be a platform alias (e.g. /var on macOS).
 	rootDir := filepath.Dir(filepath.Dir(dir))

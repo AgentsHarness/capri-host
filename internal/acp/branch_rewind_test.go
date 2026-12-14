@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -51,6 +52,85 @@ func TestBranchLocatorSurvivesOnlyOnItsNativePath(t *testing.T) {
 	}
 	if w.last() != nil {
 		t.Fatal("invalid request reached the agent")
+	}
+}
+
+func TestBranchLocatorBindsEveryChunkOfOnePrompt(t *testing.T) {
+	home := t.TempDir()
+	b, w := historyBridge(t, home)
+	source := protocol.HistorySource{ID: "sess-1", Cwd: "/ws"}
+	chunk := func(n int64, text string, index int) string {
+		return histEnvelope(source.ID, n, n, msgUserChunkMeta(text, map[string]any{"promptIndex": index}))
+	}
+	lines := []string{chunk(1, "part one", 0), chunk(2, "part two", 0), chunk(3, "next prompt", 1)}
+	identities := func() [2]string {
+		t.Helper()
+		writeSessionFile(t, home, source.Cwd, source.ID, lines)
+		view, err := b.nativeTimeline(source)
+		if err != nil || len(view.promptStarts) != 2 {
+			t.Fatal(view, err)
+		}
+		return [2]string{view.branchEntryID(source.ID, source.Cwd, 0), view.branchEntryID(source.ID, source.Cwd, 1)}
+	}
+	before := identities()
+	lines[1] = chunk(2, "changed continuation", 0)
+	after := identities()
+	if before[0] == after[0] || before[1] != after[1] {
+		t.Fatal("changed continuation must invalidate exactly its own prompt", before, after)
+	}
+	page, err := b.localUpdatesPage(source.ID, source.Cwd, SessionUpdatesOpts{Offset: int64Ptr(1)})
+	if err != nil || len(page.Updates) != 2 || page.Updates[0].(map[string]any)["branchEntryId"] != after[0] || page.Updates[1].(map[string]any)["branchEntryId"] != after[1] {
+		t.Fatal("page starting within a prompt lost its native anchor", page, err)
+	}
+	if _, err := b.Branch(t.Context(), source, "fork", before[0]); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+		t.Fatal("stale prompt reached the agent", err)
+	}
+}
+
+func TestBranchAndRewindRejectAliasedSessionFiles(t *testing.T) {
+	for _, link := range []struct {
+		name string
+		make func(string, string) error
+	}{{"symlink", os.Symlink}, {"hardlink", os.Link}} {
+		t.Run(link.name, func(t *testing.T) {
+			home := t.TempDir()
+			b, w := historyBridge(t, home)
+			source := protocol.HistorySource{ID: "sess-1", Cwd: t.TempDir()}
+			origin := writeSessionFile(t, home, source.Cwd, "another", []string{histEnvelope(source.ID, 1, 1, msgUserChunk("same"))})
+			path := sessionUpdatesFile(home, source.Cwd, source.ID)
+			if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := link.make(origin, path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.Branch(t.Context(), source, "list", ""); !errors.Is(err, protocol.ErrConflict) {
+				t.Error("accepted another session's timeline", err)
+			}
+			points := filepath.Join(filepath.Dir(origin), "rewind_points.jsonl")
+			if err := os.WriteFile(points, []byte(`{"prompt_index":0,"file_snapshots":{"file":{"content":"before"}}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := link.make(points, filepath.Join(filepath.Dir(path), "rewind_points.jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := b.readRewindPlan(source, 0)
+			if plan != nil {
+				plan.root.Close()
+			}
+			if !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+				t.Fatal("accepted another session's file snapshots", err)
+			}
+			b.sessions[source.ID].Cwd = source.Cwd
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := b.ForkSession(ctx, source.ID, nil); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+				t.Fatal("legacy fork ignored unsafe local history", err)
+			}
+			if _, err := b.RewindExecute(ctx, source.ID, 0, capri.ConversationOnly); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+				t.Fatal("legacy rewind accepted shared history", err)
+			}
+		})
 	}
 }
 

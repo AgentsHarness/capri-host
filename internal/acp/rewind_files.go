@@ -45,11 +45,7 @@ func (b *Bridge) readRewindPlan(source protocol.HistorySource, target int) (*rew
 		return nil, protocol.ErrInvalid
 	}
 	path := filepath.Join(filepath.Dir(sessionUpdatesFile(b.grokHome(), source.Cwd, source.ID)), "rewind_points.jsonl")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, protocol.ErrConflict
-	}
-	file, err := os.Open(path)
+	file, err := openSessionFile(filepath.Dir(path), path)
 	if err != nil {
 		return nil, fmt.Errorf("%w，无法核对原生文件快照", protocol.ErrConflict)
 	}

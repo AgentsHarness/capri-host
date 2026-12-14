@@ -65,8 +65,26 @@ func historyDigest(parts ...any) string {
 // Bind a locator to a surviving native record, not its position in the
 // visible page. Line rank distinguishes a repeated prompt after rewind.
 func (view *normalizedHistory) branchEntryID(id, cwd string, turn int) string {
-	m := view.lines[view.order[view.promptStarts[turn]]]
-	return historyDigest(id, cwd, m.line, m.promptDigest)
+	start := view.promptStarts[turn]
+	first := &view.lines[view.order[start]]
+	end := len(view.order)
+	if turn+1 < len(view.promptStarts) {
+		end = view.promptStarts[turn+1]
+	}
+	// One native prompt can span several text/image chunks. Preserve the
+	// existing identity of single-chunk prompts and stop at the next run.
+	var continuation [][16]byte
+	for _, idx := range view.order[start+1 : end] {
+		chunk := &view.lines[idx]
+		if !chunk.isUserChunk || chunk.hasPromptIndex != first.hasPromptIndex {
+			break
+		}
+		continuation = append(continuation, chunk.promptDigest)
+	}
+	if len(continuation) == 0 {
+		return historyDigest(id, cwd, first.line, first.promptDigest)
+	}
+	return historyDigest(id, cwd, first.line, first.promptDigest, continuation)
 }
 
 func (b *Bridge) nativeTimeline(source protocol.HistorySource) (*normalizedHistory, error) {
@@ -85,6 +103,22 @@ func (b *Bridge) nativeTimeline(source protocol.HistorySource) (*normalizedHisto
 		}
 	}
 	return fileOrderHistory(lines), nil
+}
+
+// Native rewinds can update more than the visible timeline, including when
+// rebuilding a compacted fork. Some older sessions lack optional logs.
+func checkHistoryFiles(dir string) error {
+	for _, name := range []string{"updates.jsonl", "chat_history.jsonl", "rewind_points.jsonl", "events.jsonl", "summary.json"} {
+		file, err := openSessionFile(dir, filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%w，无法核实原生会话文件 %s", protocol.ErrConflict, name)
+		}
+		file.Close()
+	}
+	return nil
 }
 
 func (view *normalizedHistory) locate(source protocol.HistorySource, entryID string) (int, error) {
@@ -203,6 +237,9 @@ func (b *Bridge) ForkSession(ctx context.Context, sessionID string, params map[s
 }
 
 func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, params map[string]any, view *normalizedHistory) (map[string]any, error) {
+	if err := checkHistoryFiles(filepath.Dir(sessionUpdatesFile(b.grokHome(), source.Cwd, source.ID))); err != nil {
+		return nil, err
+	}
 	p := map[string]any{"sourceSessionId": source.ID, "sourceCwd": source.Cwd, "newCwd": source.Cwd, "sessionKind": "fork"}
 	for _, key := range []string{"newCwd", "newSessionId", "sourceWorkspaceDir", "targetPromptIndex"} {
 		if v, ok := params[key]; ok {
@@ -346,6 +383,9 @@ func (b *Bridge) rebuildChild(ctx context.Context, source protocol.HistorySource
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
 		return protocol.ErrConflict
+	}
+	if err := checkHistoryFiles(dir); err != nil {
+		return err
 	}
 	var summary struct {
 		Parent string `json:"parent_session_id"`
