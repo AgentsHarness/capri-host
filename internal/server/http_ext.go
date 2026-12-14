@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 // ─────────────────────────────────────────────────────────────────────
@@ -33,7 +35,27 @@ import (
 
 // xaiCall 是共享直通：调用 bridge.XaiCall 并统一应答 {ok:true, result}。
 func (s *Server) xaiCall(w http.ResponseWriter, r *http.Request, method string, params map[string]any) {
-	res, err := s.bridge.XaiCall(r.Context(), method, params)
+	for _, key := range []string{"sessionId", "session_id"} {
+		if sid, _ := params[key].(string); sid != "" && s.managed(sid) {
+			writeAgentError(w, method, protocol.ErrUnsupported)
+			return
+		}
+	}
+	var res any
+	var err error
+	catalog, ok := s.bridge.(workspaceCatalog)
+	switch {
+	case ok && method == "x.ai/session_summaries/workspace_list":
+		res, err = catalog.WorkspaceSummaries(r.Context(), nil)
+	case ok && method == "x.ai/session_summaries/workspace_list_recent":
+		limit, _ := asInt64(params["limit"])
+		n := int(limit)
+		res, err = catalog.WorkspaceSummaries(r.Context(), &n)
+	case s.grok != nil:
+		res, err = s.grok.XaiCall(r.Context(), method, params)
+	default:
+		err = protocol.ErrUnsupported
+	}
 	if err != nil {
 		writeAgentError(w, "_"+method, err)
 		return

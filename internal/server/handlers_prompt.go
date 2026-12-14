@@ -2,29 +2,31 @@ package server
 
 import (
 	"context"
-	"github.com/AgentsHarness/capri-host/internal/acp"
 	"net/http"
 	"time"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-type promptBody struct {
-	Blocks []acp.ContentBlock `json:"blocks"`
-	// Optional: target session (defaults to the active session).
-	SessionID string `json:"sessionId,omitempty"`
-	// Optional: messageId (UUID) / _meta, forwarded on the session/prompt
-	// params only when set (absent key ≠ off, matching the TUI).
-	MessageID string         `json:"messageId,omitempty"`
-	Meta      map[string]any `json:"meta,omitempty"`
+func (s *Server) requireTarget(w http.ResponseWriter, id string) bool {
+	if manager, ok := s.bridge.(interface{ RequireSession() bool }); ok && manager.RequireSession() && id == "" {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "多运行时主机必须指定 sessionId"})
+		return false
+	}
+	return true
 }
 
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
-	var body promptBody
+	var body capri.PromptRequest
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	if len(body.Blocks) == 0 {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "blocks 不能为空"})
+		return
+	}
+	if !s.requireTarget(w, body.SessionID) {
 		return
 	}
 	// 显式指向的会话必须存在（纯内存检查，无 agent 交互）：未知会话在
@@ -41,34 +43,28 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// （524/504）从根上消失。回合执行路径不变：context.Background() 使
 	// 客户端断开不会取消回合——浏览器 crash / 关页后回合照常跑完，进度
 	// 与结果仍走 live 通道，只有显式 /api/cancel 能停它。
-	go func() {
+	run := func() error {
 		if s.promptFn != nil {
-			// Test-injected promptFn keeps its exact contract.
-			_, _ = s.promptFn(context.Background(), body.SessionID, body.Blocks)
-			return
+			_, err := s.promptFn(context.Background(), body.SessionID, body.Blocks)
+			return err
 		}
-		_, _, _ = s.bridge.PromptWithOpts(context.Background(), body.SessionID, body.Blocks,
-			acp.PromptOpts{MessageID: body.MessageID, Meta: body.Meta})
-	}()
+		_, _, err := s.bridge.PromptWithOpts(context.Background(), body.SessionID, body.Blocks,
+			body.PromptOpts)
+		return err
+	}
+	if work, ok := r.Context().Value(promptWorkKey{}).(*promptWork); ok {
+		work.run = run
+	} else {
+		go run()
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-type cancelBody struct {
-	// Optional: target session (defaults to the active session).
-	SessionID string `json:"sessionId,omitempty"`
-	// Optional session/cancel `_meta` seeds (grok reads them at
-	// acp_agent.rs:2079-2108): cancelTrigger ("esc"|"ctrl_c"),
-	// cancelSubagents (default true), rewindIfNoOutput / rewindIfPristine.
-	// Only the keys the client sends are forwarded; absent = agent default.
-	CancelTrigger    string `json:"cancelTrigger,omitempty"`
-	CancelSubagents  *bool  `json:"cancelSubagents,omitempty"`
-	RewindIfNoOutput *bool  `json:"rewindIfNoOutput,omitempty"`
-	RewindIfPristine *bool  `json:"rewindIfPristine,omitempty"`
-}
-
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
-	var body cancelBody
-	_ = readJSON(r, &body)
+	var body capri.CancelRequest
+	if !readBody(w, r, &body) || !s.requireTarget(w, body.SessionID) {
+		return
+	}
 	meta := map[string]any{}
 	if body.CancelTrigger != "" {
 		meta["cancelTrigger"] = body.CancelTrigger
@@ -98,7 +94,7 @@ func (s *Server) handleAgentRestart(w http.ResponseWriter, r *http.Request) {
 	// 4 分钟 = acp 包 bootTimeout(2min) × 2，覆盖杀进程 + boot + 恢复。
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	if err := s.bridge.RestartAgent(ctx); err != nil {
+	if err := s.grok.RestartAgent(ctx); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

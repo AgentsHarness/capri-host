@@ -164,9 +164,8 @@ func TestWriterDoesNotBlockSessionLoop(t *testing.T) {
 	close(release)
 }
 
-// TestRTODeferredWhileWriterBusy: the RTO must not queue a retransmit behind a
-// frame the writer is still draining, and must resume once the frame is out.
-func TestRTODeferredWhileWriterBusy(t *testing.T) {
+// Writing a partial event must not arm its ack deadline.
+func TestAckDeadlineDeferredWhileWriterBusy(t *testing.T) {
 	c := newSessionClient(t)
 	bridge := newTestBridge()
 	h := newSessionHarness(t, c, bridge)
@@ -187,32 +186,20 @@ func TestRTODeferredWhileWriterBusy(t *testing.T) {
 	if s == nil {
 		t.Fatal("the session ended while the writer was blocked")
 	}
-	if s.w.retransmit.Load() {
-		t.Fatal("the RTO fired while the writer was busy")
+	if s.w.sentThrough() != 0 {
+		t.Fatal("incomplete event counted as sent")
 	}
 	close(release)
 
 	if fr, _, _ := drainEvents(t, h.tr, 5*time.Second); fr.Seq != 1 {
 		t.Fatalf("first frame seq = %d", fr.Seq)
 	}
-	// No ack ever arrives, so the RTO must replay from the ack watermark.
-	deadline := time.Now().Add(6 * time.Second)
-	for time.Now().Before(deadline) {
-		fr, ok := h.tr.tryFrame(time.Until(deadline))
-		if !ok {
-			break
-		}
-		if fr.Type == wire.TypeEvents && fr.Seq == 1 {
-			return
-		}
+	if got := h.wait(t, 4*time.Second); got.reason != wire.CloseLiveness {
+		t.Fatalf("close after completed write = %v", got)
 	}
-	t.Fatal("no retransmit after the writer finished its frame")
 }
 
-// TestRetransmitReplaysOnlyTheOldestBatch: with several frames unacked, one
-// RTO replays the first batch and stops; the rest waits for the next RTO or an
-// ack, so a repair never buries the link under the whole log.
-func TestRetransmitReplaysOnlyTheOldestBatch(t *testing.T) {
+func TestAckStallKeepsUnackedBatchesForResume(t *testing.T) {
 	c := newSessionClient(t)
 	bridge := newTestBridge()
 	h := newSessionHarness(t, c, bridge)
@@ -239,13 +226,16 @@ func TestRetransmitReplaysOnlyTheOldestBatch(t *testing.T) {
 		t.Fatalf("first flush covered %d frames, want 2", len(sent))
 	}
 
-	// No ack: the RTO may replay the oldest batch, never the whole log.
-	replay := h.tr.nextOfType(t, wire.TypeEvents, 5*time.Second)
-	if replay.Seq != 1 {
-		t.Fatalf("retransmit started at seq %d, want 1", replay.Seq)
+	if got := h.wait(t, 4*time.Second); got.reason != wire.CloseLiveness {
+		t.Fatalf("close after ack stall = %v", got)
 	}
-	if fr, ok := h.tr.tryFrame(700 * time.Millisecond); ok && fr.Type == wire.TypeEvents {
-		t.Fatalf("one RTO replayed beyond the oldest batch: seq %d", fr.Seq)
+	if entries := c.out.entriesAfter(0); len(entries) != 2 {
+		t.Fatalf("unacknowledged batch count = %d", len(entries))
+	}
+	for len(h.tr.sent) > 0 {
+		if fr, ok := h.tr.tryFrame(100 * time.Millisecond); ok && fr.Type == wire.TypeEvents {
+			t.Fatalf("same-link retransmission: seq %d", fr.Seq)
+		}
 	}
 }
 
@@ -316,7 +306,10 @@ func TestMissingProbeAckClosesLiveness(t *testing.T) {
 	h := newSessionHarness(t, c, newTestBridge())
 	h.handshake(helloAckFrameLiveness(c.epoch, 0, 0, watchingAudience(1), 5, 60))
 
-	waitForProbe(t, h.tr, wire.ProbeAfter+5*time.Second)
+	nonce := waitForProbe(t, h.tr, wire.ProbeAfter+5*time.Second)
+	wrong, _ := wire.NewHeartbeatProbe(0, nonce+1, wire.HeartbeatStatus{}, true)
+	h.tr.push(t, wrong)
+	h.tr.push(t, audienceFrame(watchingAudience(2)))
 	res := h.wait(t, wire.ProbeTimeout+3*time.Second)
 	if res.reason != wire.CloseLiveness {
 		t.Fatalf("close reason = %s, want liveness", res.reason)

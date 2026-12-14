@@ -23,7 +23,7 @@ if [[ ! -f internal/server/web/dist/index.html ]]; then
   exit 1
 fi
 
-LDFLAGS="-s -w -X github.com/AgentsHarness/capri-host/internal/acp.Version=${VERSION}"
+LDFLAGS="-s -w -X github.com/AgentsHarness/capri-host/internal/buildinfo.Version=${VERSION}"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 MACOSX_DEPLOYMENT_TARGET=13.0
 export MACOSX_DEPLOYMENT_TARGET

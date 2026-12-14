@@ -3,6 +3,8 @@ package acp
 import (
 	"context"
 	"time"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ListSessionsOpts carries the optional official session/list params the
@@ -10,11 +12,7 @@ import (
 // (→ `_meta`, the ACP list request's meta — read by the agent at
 // handlers/session.rs:310 as `args.meta`). Zero values are omitted, so the
 // default wire shape stays `{}` exactly.
-type ListSessionsOpts struct {
-	Cwd    string
-	Cursor string
-	Meta   map[string]any
-}
+type ListSessionsOpts = session.ListSessionsOpts
 
 // ListSessions calls session/list if supported and enriches every session
 // item with the host-side live status (dashboard active/idle/awaiting).
@@ -185,20 +183,14 @@ func (b *Bridge) ListSessions(ctx context.Context, opts ...ListSessionsOpts) (se
 // the session is not in the roster). For sessions only known to the agent
 // (never created/loaded in this process), the caller falls back to
 // session/list-derived data.
-func (b *Bridge) SessionStateOf(sessionID string) *SessionState {
+func (b *Bridge) SessionStateOf(sessionID string) *session.SessionState {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.sessions[sessionID]
 	if s == nil {
 		return nil
 	}
-	cp := *s
-	// Same deep-copy contract as Snapshot: the caller serializes this
-	// outside b.mu while readStdout may mutate the shared maps under it.
-	cp.modes = cloneAny(s.modes)
-	cp.configOpts = cloneAny(s.configOpts)
-	cp.models = cloneAny(s.models)
-	cp.sessionMeta = cloneAny(s.sessionMeta)
+	cp := s.public()
 	return &cp
 }
 

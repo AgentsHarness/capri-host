@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
+	"github.com/AgentsHarness/capri-host/internal/buildinfo"
 	"github.com/AgentsHarness/capri-hub/wire"
 )
 
@@ -120,8 +120,9 @@ type session struct {
 	// downAck mirrors down.Acked() for the writer, which builds events frames
 	// on another goroutine. Bumped by the session loop after every accept.
 	downAck atomic.Uint64
-	// probeSeq mints liveness probe nonces.
-	probeSeq atomic.Uint64
+	// Only a matching echo proves the round trip still works.
+	probeSeq   uint64
+	probeNonce uint64
 
 	// Loop-owned link state: the hub's last heartbeat status, whether the
 	// last frame advanced the uplink watermark, and the delayed-ACK timer for
@@ -266,10 +267,7 @@ func (s *session) run(reader <-chan readResult) (wire.CloseReason, error) {
 	now := time.Now()
 	lastRecv := now
 	nextHB := now.Add(s.hbInterval(s.lastStatus.Busy))
-	rtoAt := now.Add(s.rto())
-	// probeNonce is the outstanding liveness probe; any received frame clears
-	// it, so only genuine silence escalates.
-	var probeNonce uint64
+	var eventDeadline, repairAt time.Time
 	var probeSentAt time.Time
 
 	for {
@@ -277,13 +275,28 @@ func (s *session) run(reader <-chan readResult) (wire.CloseReason, error) {
 		if d := lastRecv.Add(s.idle); d.Before(next) {
 			next = d
 		}
-		if s.hasPending() && !s.w.Busy() && rtoAt.Before(next) {
-			next = rtoAt
+		// Events travel on an ordered stream. Arm the stall timer only
+		// after a full batch was written, and reset only on ack progress.
+		if s.up.isPaused() || s.w.sentThrough() <= s.up.acked() {
+			eventDeadline = time.Time{}
+		} else if eventDeadline.IsZero() {
+			eventDeadline = time.Now().Add(s.rto())
+		}
+		if !eventDeadline.IsZero() && eventDeadline.Before(next) {
+			next = eventDeadline
+		}
+		if !s.c.relayOutbox.pending() {
+			repairAt = time.Time{}
+		} else if repairAt.IsZero() {
+			repairAt = time.Now().Add(s.rto())
+		}
+		if !repairAt.IsZero() && !s.w.Busy() && repairAt.Before(next) {
+			next = repairAt
 		}
 		if s.ackPending && s.ackDue.Before(next) {
 			next = s.ackDue
 		}
-		if d := s.probeDeadline(lastRecv, probeNonce, probeSentAt); d.Before(next) {
+		if d := s.probeDeadline(lastRecv, s.probeNonce, probeSentAt); d.Before(next) {
 			next = d
 		}
 		resetTimer(timer, time.Until(next))
@@ -296,9 +309,7 @@ func (s *session) run(reader <-chan readResult) (wire.CloseReason, error) {
 			return wire.CloseNormal, s.ctx.Err()
 
 		case <-s.w.progress:
-			// A complete events frame reached the transport; the old RTO was
-			// for a frame that is no longer the last one written.
-			rtoAt = time.Now().Add(s.rto())
+			// Re-evaluate the event ack deadline after the first write.
 
 		case r, ok := <-reader:
 			if !ok {
@@ -308,17 +319,12 @@ func (s *session) run(reader <-chan readResult) (wire.CloseReason, error) {
 				return transportCloseReason(r.err), r.err
 			}
 			lastRecv = time.Now()
-			probeNonce = 0
 			s.ackProgress = false
 			if reason, err := s.handleFrame(r.data); err != nil {
 				return reason, err
 			}
 			if s.ackProgress {
-				// Ack progress resets the RTO and confirms immediately: a
-				// frame already in flight must not be retransmitted on the
-				// old schedule.
-				rtoAt = time.Now().Add(s.rto())
-				s.sendHeartbeat()
+				eventDeadline = time.Time{}
 			}
 			s.flush()
 
@@ -344,18 +350,22 @@ func (s *session) run(reader <-chan readResult) (wire.CloseReason, error) {
 				s.sendHeartbeat()
 				nextHB = now.Add(s.hbInterval(s.lastStatus.Busy))
 			}
-			if s.hasPending() && !s.w.Busy() && !now.Before(rtoAt) {
-				s.retransmit()
-				rtoAt = now.Add(s.rto())
+			if !eventDeadline.IsZero() && !now.Before(eventDeadline) {
+				return wire.CloseLiveness, errors.New("hub event acknowledgement stalled")
+			}
+			if !repairAt.IsZero() && !s.w.Busy() && !now.Before(repairAt) {
+				s.w.requestRelayRepair()
+				repairAt = now.Add(s.rto())
 			}
 			switch {
-			case probeNonce != 0 && !now.Before(probeSentAt.Add(wire.ProbeTimeout)):
+			case s.probeNonce != 0 && !now.Before(probeSentAt.Add(wire.ProbeTimeout)):
 				log.Printf("[hub-client] 心跳探针 %.0fs 无回应，判定链路已死", wire.ProbeTimeout.Seconds())
 				return wire.CloseLiveness, fmt.Errorf("no response to the liveness probe within %s", wire.ProbeTimeout)
-			case probeNonce == 0 && !now.Before(lastRecv.Add(wire.ProbeAfter)):
-				probeNonce = s.probeSeq.Add(1)
+			case s.probeNonce == 0 && !now.Before(lastRecv.Add(wire.ProbeAfter)):
+				s.probeSeq++
+				s.probeNonce = s.probeSeq
 				probeSentAt = now
-				s.sendProbe(probeNonce)
+				s.sendProbe(s.probeNonce)
 			}
 			// A transport that is reading partial units is alive even when no
 			// whole frame arrived: take the later of the two clocks.
@@ -523,10 +533,11 @@ func (s *session) handleFrame(data []byte) (wire.CloseReason, error) {
 		log.Printf("[hub-client] 无法解析下行帧: %v", err)
 		return closeReasonFor(err), err
 	}
-	if f.Ack > s.up.acked() {
+	if prev := s.up.acked(); f.Ack > prev {
 		s.up.ack(f.Ack)
-		s.w.raiseSent(f.Ack)
-		s.ackProgress = true
+		acked := s.up.acked()
+		s.w.raiseSent(acked)
+		s.ackProgress = acked > prev
 	}
 	switch f.Type {
 	case wire.TypeAudience:
@@ -537,17 +548,20 @@ func (s *session) handleFrame(data []byte) (wire.CloseReason, error) {
 		return 0, nil
 	case wire.TypeRequest:
 		return s.acceptDown(f, data, func(pf wire.Frame) (wire.CloseReason, error) {
-			s.onRequest(pf)
+			if pf.Method != wire.MethodSkip {
+				s.onRequest(pf)
+			}
 			return 0, nil
 		})
 	case wire.TypeHeartbeat:
+		if f.ProbeAck == s.probeNonce {
+			s.probeNonce = 0
+		}
 		// The echoed status is informational; the ack was applied above. A
 		// probe is answered from the control slot so it is not delayed by a
 		// large frame the writer is still draining.
 		if len(f.RelayAcks) > 0 {
-			// A mid-session table is a delta-free snapshot, but a request the
-			// hub has not listed yet is not evidence of loss: only Done and
-			// Abort release an answer here.
+			// Only explicit Done and Abort release an answer between handshakes.
 			s.c.applyRelayAcks(s.hubBoot, f.RelayAcks, false)
 			s.w.pump()
 		}
@@ -612,7 +626,7 @@ func (s *session) status() wire.HeartbeatStatus {
 		Booting:      st.Booting,
 		PendingCount: len(st.PendingRequests),
 		Port:         s.c.listenPort(),
-		Version:      acp.EffectiveVersion(),
+		Version:      buildinfo.EffectiveVersion(),
 	}
 }
 
@@ -645,7 +659,7 @@ func (s *session) sendProbe(nonce uint64) {
 		return
 	}
 	s.ackPending = false
-	s.w.postControl(payload)
+	s.w.postProbe(payload)
 }
 
 // sendProbeAck answers a hub probe immediately, from the control slot.
@@ -659,19 +673,7 @@ func (s *session) sendProbeAck(nonce uint64) {
 		return
 	}
 	s.ackPending = false
-	s.w.postControl(payload)
-}
-
-// hasPending reports whether anything is still waiting for the hub: the events
-// log above the ack watermark, or a relay answer chunk the hub has not
-// confirmed. Either one arms the retransmit timer. A paused audience keeps
-// events queued without a timer: nothing is expected to be acked while nobody
-// watches, but relay answers are outside the audience.
-func (s *session) hasPending() bool {
-	if s.c.relayOutbox.pending() {
-		return true
-	}
-	return !s.up.isPaused() && s.up.next() > s.up.acked()
+	s.w.postProbe(payload)
 }
 
 // flush tells the writer there may be new uplink events. The session loop
@@ -680,13 +682,6 @@ func (s *session) hasPending() bool {
 // resumes.
 func (s *session) flush() {
 	s.w.pump()
-}
-
-// retransmit asks the writer to replay the oldest unacked batch and the oldest
-// unacked relay chunk. The writer owns the send path, so the session loop only
-// schedules the request.
-func (s *session) retransmit() {
-	s.w.requestRetransmit()
 }
 
 // ── handshake plumbing ────────────────────────────────────────────────

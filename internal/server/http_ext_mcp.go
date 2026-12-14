@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 )
 
 // http_ext_mcp.go — MCP 工具直通端点（读资源/认证/安装/开关/调用）。
@@ -42,7 +42,7 @@ func (s *Server) handleMCPAuthStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// wire 键为 session_id（必填），空则填活动会话。
-	s.xaiCall(w, r, "x.ai/mcp/auth_status", sessionKey(acp.WireSessionIDS, body.SessionID))
+	s.xaiCall(w, r, "x.ai/mcp/auth_status", sessionKey(grokapi.WireSessionIDS, body.SessionID))
 }
 
 func (s *Server) handleMCPSetup(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +120,7 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerExtMCPRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtMCPRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtMCPRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/mcp/read-resource", s.handleMCPReadResource)
 	mux.HandleFunc("POST /api/mcp/auth-status", s.handleMCPAuthStatus)
 	mux.HandleFunc("POST /api/mcp/setup", s.handleMCPSetup)

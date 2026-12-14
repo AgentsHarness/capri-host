@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"sort"
 	"time"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // broadcastRosterChange pushes sessions_changed so clients refresh the
@@ -158,19 +160,10 @@ func (b *Bridge) Snapshot() Status {
 		})
 		return true
 	})
-	roster := make([]SessionState, 0, len(b.sessions))
+	roster := make([]session.SessionState, 0, len(b.sessions))
 	busy := false
 	for _, s := range b.sessions {
-		row := *s
-		// Deep-copy the shared map fields: the roster rows are serialized
-		// outside b.mu (SSE hello / /api/status / /api/session-state) while
-		// readStdout may still mutate them under the lock (model changes,
-		// usage updates). Sharing the maps would race the serializer.
-		row.modes = cloneAny(s.modes)
-		row.configOpts = cloneAny(s.configOpts)
-		row.models = cloneAny(s.models)
-		row.sessionMeta = cloneAny(s.sessionMeta)
-		roster = append(roster, row)
+		roster = append(roster, s.public())
 		if s.Busy {
 			busy = true
 		}
@@ -334,6 +327,11 @@ func (b *Bridge) resetProcessRoster(reason string, expected *exec.Cmd) (string, 
 	b.stdin = nil
 	b.ready = false
 	b.bootOK = false
+	for _, s := range b.sessions {
+		if s.done != nil {
+			close(s.done)
+		}
+	}
 	b.sessions = make(map[string]*SessionState)
 	// Agent 进程已死：观察到的回合全部作废（没有进程还会发来
 	// turn_completed 收口）。

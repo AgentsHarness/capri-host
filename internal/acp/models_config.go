@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 	"github.com/BurntSushi/toml"
 )
 
@@ -284,10 +285,7 @@ func (b *Bridge) ReloadModels(ctx context.Context) error {
 // 整条移除。两者都按「目录键名或模型 id」做 glob 匹配（grok 侧 globset），
 // 所以条目既可写 id（grok-4.6），也可写模式（grok-*）——内置默认与官方
 // 拉取的模型不在 config.toml 里，只有这种名单能挡掉它们。
-type ModelFilters struct {
-	Hidden   []string
-	Disabled []string
-}
+type ModelFilters = grokapi.ModelFilters
 
 // ListModelFilters 读这两个名单。缺键、缺 [models] 小节都算空名单（返回
 // 非 nil 空切片，JSON 里是 [] 而非 null）；值不是字符串数组则报错，而不

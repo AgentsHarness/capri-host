@@ -256,7 +256,7 @@ func (s *Server) handleTerminalPtyInput(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 terminalId 和 data"})
 		return
 	}
-	res, err := s.bridge.TerminalPtyInput(r.Context(), body.TerminalID, body.Data)
+	res, err := s.grok.TerminalPtyInput(r.Context(), body.TerminalID, body.Data)
 	if err != nil {
 		writeAgentError(w, "_x.ai/terminal/pty/input", err)
 		return
@@ -265,7 +265,7 @@ func (s *Server) handleTerminalPtyInput(w http.ResponseWriter, r *http.Request) 
 }
 
 // registerExtTerminalRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtTerminalRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtTerminalRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/terminal/list", s.handleTerminalList)
 	mux.HandleFunc("POST /api/terminal/create", s.handleTerminalCreate)
 	mux.HandleFunc("POST /api/terminal/kill", s.handleTerminalKill)

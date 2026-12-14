@@ -3,12 +3,32 @@ package server
 import (
 	"errors"
 	"fmt"
-	"github.com/AgentsHarness/capri-host/internal/acp"
 	"net/http"
 	"strings"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 // ── admin endpoints (billing / memory / plan / permissions / MCP) ────
+
+func writeProtocolError(w http.ResponseWriter, err error) bool {
+	var code int
+	switch {
+	case errors.Is(err, protocol.ErrInvalid):
+		code = http.StatusBadRequest
+	case errors.Is(err, protocol.ErrNotFound):
+		code = http.StatusNotFound
+	case errors.Is(err, protocol.ErrConflict), errors.Is(err, protocol.ErrBusy):
+		code = http.StatusConflict
+	case errors.Is(err, protocol.ErrUnsupported):
+		code = http.StatusUnprocessableEntity
+	default:
+		return false
+	}
+	writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+	return true
+}
 
 // writeAgentError maps an agent-backed endpoint failure to a response.
 // Three-tier contract (the frontend classifies on exactly this):
@@ -23,7 +43,10 @@ import (
 //
 // Unsupported-method replies keep their friendly 200 + ok:false form.
 func writeAgentError(w http.ResponseWriter, method string, err error) {
-	var he *acp.HTTPError
+	if writeProtocolError(w, err) {
+		return
+	}
+	var he *grokapi.HTTPError
 	if errors.As(err, &he) {
 		writeJSON(w, he.Code, map[string]any{"ok": false, "error": he.Msg})
 		return
@@ -33,7 +56,7 @@ func writeAgentError(w http.ResponseWriter, method string, err error) {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": fmt.Sprintf("「%s」不受支持: %s", method, msg)})
 		return
 	}
-	var rpcErr *acp.RPCError
+	var rpcErr *grokapi.RPCError
 	if errors.As(err, &rpcErr) {
 		body := map[string]any{"ok": false, "error": msg}
 		if rpcErr.Code != 0 {
@@ -103,7 +126,7 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.bridge.Billing(r.Context(), body.SessionID)
+	res, err := s.grok.Billing(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "_x.ai/billing", err)
 		return
@@ -120,7 +143,7 @@ func (s *Server) handleMemoryFlush(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.bridge.MemoryFlush(r.Context(), body.SessionID)
+	res, err := s.grok.MemoryFlush(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "_x.ai/memory/flush", err)
 		return
@@ -145,7 +168,7 @@ func (s *Server) handleMemoryRewrite(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 rawText"})
 		return
 	}
-	res, err := s.bridge.MemoryRewrite(r.Context(), body.SessionID, body.RawText, body.ContextSummary)
+	res, err := s.grok.MemoryRewrite(r.Context(), body.SessionID, body.RawText, body.ContextSummary)
 	if err != nil {
 		writeAgentError(w, "_x.ai/memory/rewrite", err)
 		return
@@ -164,7 +187,7 @@ func (s *Server) handleMemoryList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.bridge.MemoryList(r.Context(), body.SessionID)
+	res, err := s.grok.MemoryList(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "_x.ai/memory/list", err)
 		return
@@ -189,7 +212,7 @@ func (s *Server) handleMemoryToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 enabled"})
 		return
 	}
-	res, err := s.bridge.MemoryToggle(r.Context(), body.SessionID, *body.Enabled)
+	res, err := s.grok.MemoryToggle(r.Context(), body.SessionID, *body.Enabled)
 	if err != nil {
 		writeAgentError(w, "_x.ai/memory/toggle", err)
 		return
@@ -208,7 +231,7 @@ func (s *Server) handleMemoryDream(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.bridge.MemoryDream(r.Context(), body.SessionID)
+	res, err := s.grok.MemoryDream(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "_x.ai/memory/dream", err)
 		return
@@ -240,7 +263,7 @@ func (s *Server) handleMemoryForget(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 expectedContentHash（BLAKE3 十六进制）"})
 		return
 	}
-	res, err := s.bridge.MemoryForget(r.Context(), body.SessionID, body.Path, body.ExpectedContentHash)
+	res, err := s.grok.MemoryForget(r.Context(), body.SessionID, body.Path, body.ExpectedContentHash)
 	if err != nil {
 		writeAgentError(w, "_x.ai/memory/forget", err)
 		return
@@ -277,7 +300,7 @@ func (s *Server) handleTogglePlanMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if _, err := s.bridge.TogglePlanMode(r.Context(), body.SessionID); err != nil {
+	if _, err := s.grok.TogglePlanMode(r.Context(), body.SessionID); err != nil {
 		writeAgentError(w, "_x.ai/toggle_plan_mode", err)
 		return
 	}
@@ -294,7 +317,7 @@ func (s *Server) handlePermissionsReset(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.bridge.PermissionsReset(r.Context(), body.SessionID)
+	res, err := s.grok.PermissionsReset(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "_x.ai/permissions/reset", err)
 		return
@@ -305,7 +328,7 @@ func (s *Server) handlePermissionsReset(w http.ResponseWriter, r *http.Request) 
 // handleMCPList — GET /api/mcp/list → _x.ai/mcp/list. The agent's server
 // registry is returned defensively normalized under {servers:[…]}.
 func (s *Server) handleMCPList(w http.ResponseWriter, r *http.Request) {
-	res, err := s.bridge.MCPList(r.Context())
+	res, err := s.grok.MCPList(r.Context())
 	if err != nil {
 		writeAgentError(w, "_x.ai/mcp/list", err)
 		return
@@ -327,7 +350,7 @@ func (s *Server) handleMCPToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 name 和 enabled"})
 		return
 	}
-	res, err := s.bridge.MCPToggle(r.Context(), body.Name, *body.Enabled)
+	res, err := s.grok.MCPToggle(r.Context(), body.Name, *body.Enabled)
 	if err != nil {
 		writeAgentError(w, "_x.ai/mcp/toggle", err)
 		return
@@ -355,7 +378,7 @@ func (s *Server) handleMCPAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 server.name"})
 		return
 	}
-	res, err := s.bridge.MCPUpsert(r.Context(), body.Server)
+	res, err := s.grok.MCPUpsert(r.Context(), body.Server)
 	if err != nil {
 		writeAgentError(w, "_x.ai/mcp/upsert", err)
 		return
@@ -372,7 +395,7 @@ func (s *Server) handleMCPRemove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 name"})
 		return
 	}
-	res, err := s.bridge.MCPDelete(r.Context(), body.Name)
+	res, err := s.grok.MCPDelete(r.Context(), body.Name)
 	if err != nil {
 		writeAgentError(w, "_x.ai/mcp/delete", err)
 		return
@@ -390,7 +413,7 @@ func (s *Server) handleMCPAuthTrigger(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 name"})
 		return
 	}
-	res, err := s.bridge.MCPAuthTrigger(r.Context(), body.Name)
+	res, err := s.grok.MCPAuthTrigger(r.Context(), body.Name)
 	if err != nil {
 		writeAgentError(w, "_x.ai/mcp/auth_trigger", err)
 		return

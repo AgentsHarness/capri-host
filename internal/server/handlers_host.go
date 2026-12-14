@@ -1,8 +1,9 @@
 package server
 
 import (
-	"github.com/AgentsHarness/capri-host/internal/acp"
 	"net/http"
+
+	"github.com/AgentsHarness/capri-host/internal/buildinfo"
 )
 
 // deployment 是 FE 看到的部署形态：有 hub 地址 → hub 模式（内嵌前端跨源
@@ -32,7 +33,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // cwd / sessionId / roster），塞进启动关键路径既慢又漏信息。
 func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	mode, hubURL := s.deployment()
-	out := map[string]any{"ok": true, "hostId": s.bridge.Snapshot().HostID, "mode": mode, "version": acp.EffectiveVersion()}
+	out := map[string]any{"ok": true, "hostId": s.bridge.Snapshot().HostID, "mode": mode, "version": buildinfo.EffectiveVersion()}
 	if hubURL != "" {
 		out["hubUrl"] = hubURL
 	}

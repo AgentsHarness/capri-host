@@ -1,0 +1,374 @@
+package pi
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+type object = map[string]any
+
+type Driver struct {
+	Bin               string
+	Env               []string
+	SessionsDir       string
+	ApprovalExtension string
+}
+
+func (Driver) IdleLimits() (int, time.Duration) { return 2, 2 * time.Minute }
+
+func (driver Driver) Info() capri.RuntimeInfo {
+	return capri.RuntimeInfo{ID: "pi", Name: "Pi", Available: driver.Bin != "", Capabilities: map[string]bool{
+		capri.Images: true, capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.Steer: true, capri.FollowUp: true, capri.InteractiveQuestions: true, capri.Permissions: driver.ApprovalExtension != "",
+		capri.ContextUsageCap: true, capri.SessionUsage: true, capri.ModelPreview: true,
+		"commands": true, "shell": true, "modelPreference": true, "compact": true, "clone": true, "fork": true,
+		"branchTree": true, "queueEdit": true, "queueClear": true, "fileSearch": true, "gitDiff": true,
+	}}
+}
+
+type peer struct {
+	*stdio.Client
+	nativeID      string
+	shell         bashStream
+	sink          protocol.Sink
+	userStarted   bool
+	pendingSteers int
+	outcome       protocol.Event
+	approvalReady chan struct{}
+	tools         toolCalls
+}
+
+func (driver Driver) Open(ctx context.Context, record protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
+	args := []string{"--mode", "rpc"}
+	if record.NativeID == "" {
+		record.NativeID = record.ID
+	}
+	if record.File != "" {
+		if _, err := os.Stat(record.File); err == nil {
+			args = append(args, "--session", record.File)
+		} else if !errors.Is(err, os.ErrNotExist) || record.RequireFile {
+			return nil, protocol.OpenResult{}, errors.New("找不到原 Pi 会话文件，已停止恢复以免丢失上下文")
+		}
+	}
+	if len(args) == 2 {
+		args = append(args, "--session-id", record.NativeID)
+	}
+	if record.Model != "" {
+		args = append(args, "--model", record.Model)
+	}
+	if record.Effort != "" {
+		args = append(args, "--thinking", record.Effort)
+	}
+	connection := &peer{sink: sink, nativeID: record.NativeID, tools: toolCalls{cwd: record.Cwd}}
+	if driver.ApprovalExtension != "" {
+		if !filepath.IsAbs(driver.ApprovalExtension) {
+			return nil, protocol.OpenResult{}, errors.New("Pi 审批扩展需要绝对路径")
+		}
+		if info, err := os.Stat(driver.ApprovalExtension); err != nil || !info.Mode().IsRegular() {
+			return nil, protocol.OpenResult{}, errors.New("找不到 Pi 审批扩展，已停止启动")
+		}
+		args = append(args, "--extension", driver.ApprovalExtension)
+		connection.approvalReady = make(chan struct{}, 1)
+	}
+	client, err := stdio.Spawn(driver.Bin, record.Cwd, driver.Env, args, connection.receive)
+	if err != nil {
+		return nil, protocol.OpenResult{}, err
+	}
+	connection.Client = client
+	state, err := client.Call(ctx, object{"type": "get_state"})
+	if err != nil {
+		client.Close()
+		return nil, protocol.OpenResult{}, err
+	}
+	if state["sessionId"] != record.NativeID {
+		client.Close()
+		return nil, protocol.OpenResult{}, errors.New("Pi 返回了不同的会话 ID，请检查版本是否支持 --session-id")
+	}
+	if connection.approvalReady != nil {
+		select {
+		case <-connection.approvalReady:
+		case <-time.After(2 * time.Second):
+			client.Close()
+			return nil, protocol.OpenResult{}, errors.New("Pi 审批扩展未就绪，已停止启动")
+		case <-ctx.Done():
+			client.Close()
+			return nil, protocol.OpenResult{}, ctx.Err()
+		}
+	}
+	model := stdio.Map(state["model"])
+	return connection, protocol.OpenResult{NativeID: record.NativeID, File: stdio.Text(state["sessionFile"]),
+		Model: modelID(model), API: stdio.Text(model["api"]), WindowSize: count(model["contextWindow"]),
+		Effort: stdio.Text(state["thinkingLevel"])}, nil
+}
+
+func modelID(model object) string {
+	provider, id := stdio.Text(model["provider"]), stdio.Text(model["id"])
+	if id == "" || provider == "" || id == "unknown" {
+		return ""
+	}
+	return provider + "/" + id
+}
+
+func (driver Driver) Preview(ctx context.Context) (capri.ModelCatalog, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return capri.ModelCatalog{}, err
+	}
+	client, err := stdio.Spawn(driver.Bin, home, driver.Env, []string{"--mode", "rpc", "--no-session", "--no-tools", "--offline", "--no-context-files", "--no-extensions"}, func(*stdio.Client, object) {})
+	if err != nil {
+		return capri.ModelCatalog{}, err
+	}
+	defer client.Close()
+	return (&peer{Client: client}).Models(ctx)
+}
+
+func (connection *peer) Models(ctx context.Context) (capri.ModelCatalog, error) {
+	state, err := connection.Call(ctx, object{"type": "get_state"})
+	if err != nil {
+		return capri.ModelCatalog{}, err
+	}
+	raw, err := connection.Call(ctx, object{"type": "get_available_models"})
+	if err != nil {
+		return capri.ModelCatalog{}, err
+	}
+	levels, err := connection.Call(ctx, object{"type": "get_available_thinking_levels"})
+	if err != nil {
+		return capri.ModelCatalog{}, err
+	}
+	return modelCatalog(state, raw, levels), nil
+}
+
+// Match Pi's getSupportedThinkingLevels for models other than the active one.
+// RPC accepts Pi level names, not the provider values in thinkingLevelMap.
+func thinkingLevels(mapping object) []string {
+	var levels []string
+	for _, level := range []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		mapped, present := mapping[level]
+		if present && mapped == nil {
+			continue
+		}
+		if !present && (level == "xhigh" || level == "max") {
+			continue
+		}
+		levels = append(levels, level)
+	}
+	return levels
+}
+
+func modelCatalog(state, raw, levels object) capri.ModelCatalog {
+	current := modelID(stdio.Map(state["model"]))
+	models := []capri.CatalogModel{}
+	for _, value := range stdio.List(raw["models"]) {
+		model := stdio.Map(value)
+		id := modelID(model)
+		if id == "" {
+			continue
+		}
+		item := capri.CatalogModel{ModelID: id, Name: stdio.Text(model["name"]), ContextWindow: count(model["contextWindow"])}
+		if supported, ok := model["reasoning"].(bool); ok {
+			item.SupportsReasoning = &supported
+		}
+		if model["reasoning"] == true {
+			if id != current {
+				item.ReasoningEfforts = thinkingLevels(stdio.Map(model["thinkingLevelMap"]))
+			} else {
+				for _, level := range stdio.List(levels["levels"]) {
+					if value := stdio.Text(level); value != "" {
+						item.ReasoningEfforts = append(item.ReasoningEfforts, value)
+					}
+				}
+			}
+		}
+		models = append(models, item)
+	}
+	return capri.ModelCatalog{CurrentModelID: current, AvailableModels: models, ReasoningEffort: stdio.Text(state["thinkingLevel"])}
+}
+
+func (connection *peer) SetModel(ctx context.Context, model, effort string) error {
+	provider, id, ok := strings.Cut(model, "/")
+	if !ok || provider == "" || id == "" {
+		return errors.New("Pi 模型需要 provider/modelId")
+	}
+	selected, err := connection.Call(ctx, object{"type": "set_model", "provider": provider, "modelId": id})
+	if err != nil {
+		return err
+	}
+	connection.sink.Emit(protocol.Event{Type: protocol.Model, Model: model, API: stdio.Text(selected["api"]), Context: &capri.ContextUsage{Size: count(selected["contextWindow"])}})
+	if effort != "" {
+		_, err := connection.Call(ctx, object{"type": "set_thinking_level", "level": effort})
+		return err
+	}
+	return nil
+}
+
+func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
+	if cmd, shell := bashCommand(prompt); shell {
+		if cmd == "" || prompt.Behavior != "" {
+			return protocol.ErrInvalid
+		}
+		return connection.startBash(ctx, prompt.ID, cmd)
+	}
+	if connection.shell.running() {
+		return protocol.ErrBusy
+	}
+	command, err := promptCommand(prompt)
+	if err != nil {
+		return err
+	}
+	// Pi replies to extension commands only after interactive dialogs finish.
+	if prompt.Behavior == "" && strings.HasPrefix(stdio.Text(command["message"]), "/") {
+		wait, err := connection.BeginCall(ctx, command)
+		if err != nil {
+			return err
+		}
+		go func() {
+			result, err := wait(context.Background())
+			if err != nil {
+				connection.sink.Emit(protocol.Event{Type: protocol.Failed, TurnID: prompt.ID, Text: err.Error()})
+			} else if result["disposition"] == "handled" {
+				connection.sink.Emit(protocol.Event{Type: protocol.Done, TurnID: prompt.ID})
+			}
+		}()
+		return nil
+	}
+	result, err := connection.Call(ctx, command)
+	if err == nil && result["disposition"] == "handled" && prompt.Behavior == "" {
+		connection.sink.Emit(protocol.Event{Type: protocol.Done})
+	}
+	return err
+}
+
+func (connection *peer) Cancel(ctx context.Context) error {
+	command := "abort"
+	if connection.shell.running() {
+		command = "abort_bash"
+	}
+	_, err := connection.Call(ctx, object{"type": command})
+	return err
+}
+
+func (connection *peer) receive(client *stdio.Client, frame object) {
+	emit := connection.sink.Emit
+	message := stdio.Map(frame["message"])
+	switch frame["type"] {
+	case "bash_execution_update":
+		connection.bashDelta(frame)
+	case "queue_update":
+		// Pi removes queued steers before normalizing images and emitting
+		// message_start. A delayed delivery must not pop a newer row.
+		n := len(stdio.List(frame["steering"]))
+		if n < connection.pendingSteers {
+			emit(protocol.Event{Type: protocol.SteerDrained, Drained: connection.pendingSteers - n})
+		}
+		connection.pendingSteers = n
+	case "message_start":
+		if message["role"] == "user" {
+			if connection.userStarted {
+				emit(protocol.Event{Type: protocol.Dequeue, Steered: deliveredBlocks(message)})
+			}
+			connection.userStarted = true
+		}
+	case "message_update":
+		delta := stdio.Map(frame["assistantMessageEvent"])
+		kind := map[string]protocol.Kind{"text_delta": protocol.Text, "thinking_delta": protocol.Thought}[stdio.Text(delta["type"])]
+		if text := stdio.Text(delta["delta"]); kind != "" && text != "" {
+			emit(protocol.Event{Type: kind, Text: text})
+		}
+	case "message_end":
+		if (message["role"] == "assistant" || message["role"] == "toolResult") && stdio.Map(message["usage"]) != nil {
+			usage := usageOf(message)
+			event := protocol.Event{Type: protocol.Usage, Usage: &usage, Model: messageModel(message)}
+			if used := contextTokens(message); message["role"] == "assistant" && used != nil {
+				event.Context = &capri.ContextUsage{Used: used}
+			}
+			emit(event)
+		}
+		if message["role"] == "assistant" {
+			connection.outcome = protocol.Event{Type: protocol.Done}
+			switch message["stopReason"] {
+			case "error":
+				connection.outcome = protocol.Event{Type: protocol.Failed, Text: stdio.Text(message["errorMessage"])}
+				if connection.outcome.Text == "" {
+					connection.outcome.Text = "Pi 生成失败"
+				}
+			case "aborted":
+				connection.outcome = protocol.Event{Type: protocol.Cancelled}
+			}
+		}
+	case "compaction_start", "compaction_end", "auto_compaction_start", "auto_compaction_end":
+		emit(compactionEvent(frame))
+	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+		if event := connection.tools.event(frame, time.Now()); event.Tool != nil {
+			emit(event)
+		}
+	case "agent_settled":
+		clear(connection.tools.active)
+		event := connection.outcome
+		if frame["aborted"] == true {
+			event = protocol.Event{Type: protocol.Cancelled}
+		}
+		if event.Type == "" {
+			event.Type = protocol.Done
+		}
+		connection.outcome = protocol.Event{}
+		connection.userStarted = false
+		emit(event)
+	case "extension_ui_request":
+		if frame["method"] == "setStatus" && frame["statusKey"] == "capri-approval" && frame["statusText"] == "ready" {
+			select {
+			case connection.approvalReady <- struct{}{}:
+			default:
+			}
+			return
+		}
+		if frame["method"] == "notify" {
+			emit(protocol.Event{Type: protocol.Notice, Text: stdio.Text(frame["message"])})
+			return
+		}
+		handleDialog(client, frame, connection.sink)
+	}
+}
+
+func handleDialog(client *stdio.Client, frame object, sink protocol.Sink) {
+	title := stdio.Text(frame["title"])
+	if message := stdio.Text(frame["message"]); message != "" {
+		title += "\n" + message
+	}
+	req := protocol.Interaction{Kind: protocol.Question, Title: title}
+	timeout, _ := frame["timeout"].(float64)
+	req.Timeout = time.Duration(min(max(timeout, 0), 86400000)) * time.Millisecond
+	switch frame["method"] {
+	case "select":
+		for _, option := range stdio.List(frame["options"]) {
+			label := stdio.Text(option)
+			req.Options = append(req.Options, protocol.Option{ID: label, Label: label})
+		}
+	case "confirm":
+		req.Kind = protocol.Permission
+		req.Options = []protocol.Option{{ID: "confirm", Label: "确认"}, {ID: "decline", Label: "拒绝"}}
+	case "input", "editor":
+		req.Kind, req.AllowInput = protocol.Input, true
+		req.Multiline = frame["method"] == "editor"
+		req.Prefill, req.Placeholder = stdio.Text(frame["prefill"]), stdio.Text(frame["placeholder"])
+	default:
+		return
+	}
+	sink.Ask(req, func(answer protocol.Answer) error {
+		reply := object{"type": "extension_ui_response", "id": frame["id"]}
+		if answer.Cancelled {
+			reply["cancelled"] = true
+		} else if frame["method"] == "confirm" {
+			reply["confirmed"] = answer.OptionID == "confirm"
+		} else {
+			reply["value"] = answer.Value
+		}
+		return client.Send(reply)
+	})
+}

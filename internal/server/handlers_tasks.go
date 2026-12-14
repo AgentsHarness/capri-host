@@ -2,8 +2,9 @@ package server
 
 import (
 	"errors"
-	"github.com/AgentsHarness/capri-host/internal/acp"
 	"net/http"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 )
 
 // x.ai/task/kill 的终止来源，即 agent 侧 TaskKillSource 的 wire 名（camelCase
@@ -36,7 +37,7 @@ func (s *Server) handleTaskKill(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "source 只支持 clientUi / teardown"})
 		return
 	}
-	res, err := s.bridge.TaskKill(r.Context(), body.SessionID, body.TaskID, body.Source)
+	res, err := s.grok.TaskKill(r.Context(), body.SessionID, body.TaskID, body.Source)
 	if err != nil {
 		writeAgentError(w, "x.ai/task/kill", err)
 		return
@@ -55,7 +56,7 @@ func (s *Server) handleTaskList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.bridge.TaskList(r.Context(), body.SessionID)
+	res, err := s.grok.TaskList(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "x.ai/task/list", err)
 		return
@@ -80,9 +81,9 @@ func (s *Server) handleTaskOutput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.SessionID != "" && body.Cwd != "" {
-		tl, err := s.bridge.TaskLog(body.SessionID, body.Cwd, body.TaskID)
+		tl, err := s.grok.TaskLog(body.SessionID, body.Cwd, body.TaskID)
 		if err != nil {
-			if errors.Is(err, acp.ErrTaskLogNotFound) {
+			if errors.Is(err, grokapi.ErrTaskLogNotFound) {
 				writeJSON(w, 404, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
@@ -92,7 +93,7 @@ func (s *Server) handleTaskOutput(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "task": tl})
 		return
 	}
-	res, err := s.bridge.TaskList(r.Context())
+	res, err := s.grok.TaskList(r.Context())
 	if err != nil {
 		writeAgentError(w, "x.ai/task/list", err)
 		return

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 )
 
 const (
@@ -192,7 +194,7 @@ type Bridge struct {
 	stats  sessionStatsCache
 
 	// bus 是事件发布/订阅内核（event_bus.go）：订阅者集合 + 全局 seq。
-	bus eventBus
+	bus *EventBus
 
 	hostID   string
 	hostName string
@@ -200,9 +202,11 @@ type Bridge struct {
 }
 
 type GrokConfig struct {
-	Bin      string
-	HostID   string
-	HostName string
+	Disabled    bool
+	ScopeErrors bool
+	Bin         string
+	HostID      string
+	HostName    string
 	// LastSessionFile overrides the default ~/.capri-host/last-session.json
 	// so tests can inject a temp path without touching the real home.
 	LastSessionFile string
@@ -274,8 +278,13 @@ func (b *Bridge) SetHostName(name string) {
 }
 
 func NewBridge(cfg GrokConfig) *Bridge {
+	return NewBridgeOn(cfg, NewEventBus())
+}
+
+func NewBridgeOn(cfg GrokConfig, bus *EventBus) *Bridge {
 	homeDir, _ := os.UserHomeDir()
 	b := &Bridge{
+		bus:           bus,
 		cfg:           cfg,
 		hostID:        cfg.HostID,
 		hostName:      cfg.HostName,
@@ -288,7 +297,6 @@ func NewBridge(cfg GrokConfig) *Bridge {
 		liveTools:     make(map[string]*liveToolResolver),
 	}
 	b.ledger = newUsageLedger(b.usageLedgerPath())
-	b.bus.init()
 	b.nextAgentID.Store(1)
 	b.nextClientReqID.Store(1)
 	b.goal.host = b
@@ -409,14 +417,14 @@ func normCwd(cwd string) string {
 
 // Subscribe returns a buffered event channel; call unsubscribe to remove.
 func (b *Bridge) Subscribe() (ch chan Event, unsubscribe func()) {
-	return b.bus.subscribe()
+	return b.bus.Subscribe()
 }
 
 // LastSeq is the highest event seq the bus has assigned so far. The hub client
 // uses it as a new session epoch's baseline (hello.resume.up): the hub's up
 // watermark starts there and the first live event is LastSeq+1.
 func (b *Bridge) LastSeq() uint64 {
-	return b.bus.lastSeq()
+	return b.bus.LastSeq()
 }
 
 // Broadcast publishes one event on the host's event bus.
@@ -435,7 +443,10 @@ func (b *Bridge) Broadcast(ev Event) {
 		b.replayDropped.Add(1)
 		return
 	}
-	b.bus.publish(ev)
+	if b.cfg.ScopeErrors && ev[kType] == kError && ev[kSessionID] == nil {
+		ev["runtimeId"] = "grok"
+	}
+	b.bus.Publish(ev)
 }
 
 func asInt(v any) (int64, bool) {
@@ -586,12 +597,7 @@ func (b *Bridge) sessionBusy(sessionID string) bool {
 }
 
 // HTTPError carries an HTTP status.
-type HTTPError struct {
-	Code int
-	Msg  string
-}
-
-func (e *HTTPError) Error() string { return e.Msg }
+type HTTPError = grokapi.HTTPError
 
 // contentText extracts text from an ACP ContentBlock-like value.
 func contentText(v any) string {

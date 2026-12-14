@@ -1,11 +1,12 @@
 package acp
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 )
 
 // ── per-task log reconstruction (block viewer) ─────────────────────────
@@ -18,27 +19,14 @@ import (
 
 // TaskLog is one task's reconstructed log for the block viewer. Fields
 // mirror the FE TaskSnapshot normalization (camelCase on the wire).
-type TaskLog struct {
-	TaskID      string `json:"taskId"`
-	Command     string `json:"command,omitempty"`
-	Description string `json:"description,omitempty"`
-	OutputFile  string `json:"outputFile,omitempty"`
-	Output      string `json:"output,omitempty"`
-	Completed   bool   `json:"completed,omitempty"`
-	Running     bool   `json:"running,omitempty"`
-	// PID of the process holding the log open — set only while Running
-	// and only when lsof is available (see probeOpenLogs).
-	PID       int  `json:"pid,omitempty"`
-	Failed    bool `json:"failed,omitempty"`
-	Truncated bool `json:"truncated,omitempty"`
-}
+type TaskLog = grokapi.TaskLog
 
 // taskLogMaxBytes caps one reconstructed log so a giant output file
 // cannot OOM the host; the viewer scrolls whatever we return.
 const taskLogMaxBytes = 32 << 20
 
 // ErrTaskLogNotFound: the session timeline has no events for the task id.
-var ErrTaskLogNotFound = errors.New("任务日志不存在（时间线中无该任务）")
+var ErrTaskLogNotFound = grokapi.ErrTaskLogNotFound
 
 // TaskLog reconstructs one task's full stdout for the block viewer.
 // Source priority:

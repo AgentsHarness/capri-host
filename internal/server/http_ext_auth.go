@@ -132,7 +132,7 @@ func (s *Server) handleRolloutSurvey(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerExtAuthRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtAuthRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtAuthRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/auth/info", s.handleAuthInfo)
 	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("POST /api/auth/get-url", s.handleAuthGetURL)

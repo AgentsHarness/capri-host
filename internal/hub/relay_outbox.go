@@ -207,60 +207,8 @@ func (o *relayOutbox) addError(reqID string, hubBoot uint64, payload []byte) err
 	return nil
 }
 
-// next returns the next chunk to stream: the oldest answer first, in chunk
-// order. It never returns a chunk at or below the ack watermark, and never one
-// an asynchronous lane already holds in flight.
-func (o *relayOutbox) next() (relaySend, bool) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	for _, id := range o.order {
-		a := o.answers[id]
-		if a == nil || a.aborted || a.inflight != 0 || a.sent >= a.final {
-			continue
-		}
-		if a.sent < a.acked {
-			a.sent = a.acked
-		}
-		seq := a.sent + 1
-		payload, ok := a.payload(seq)
-		if !ok {
-			continue
-		}
-		return relaySend{reqID: id, seq: seq, payload: payload, final: seq == a.final}, true
-	}
-	return relaySend{}, false
-}
-
-// repair returns the oldest unacked chunk of the oldest answer. This is the
-// RTO path: one chunk, never the whole answer, so a repair cannot bury the
-// link it is meant to fix.
-func (o *relayOutbox) repair() (relaySend, bool) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	for _, id := range o.order {
-		a := o.answers[id]
-		if a == nil || a.aborted || a.inflight != 0 || a.acked >= a.final {
-			continue
-		}
-		if a.sent < a.acked {
-			a.sent = a.acked
-		}
-		seq := a.acked + 1
-		payload, ok := a.payload(seq)
-		if !ok {
-			continue
-		}
-		if a.sent < seq {
-			a.sent = seq
-		}
-		return relaySend{reqID: id, seq: seq, payload: payload, final: seq == a.final}, true
-	}
-	return relaySend{}, false
-}
-
-// reserveNext is the asynchronous lane's next(): it hands out the next chunk
-// and marks it in flight, so neither a second call nor an RTO repair can pick
-// the same chunk while its write is outstanding.
+// Both transports reserve a chunk before writing it. A repair cannot
+// select an answer while a write for it is still in flight.
 func (o *relayOutbox) reserveNext() (relaySend, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -283,8 +231,7 @@ func (o *relayOutbox) reserveNext() (relaySend, bool) {
 	return relaySend{}, false
 }
 
-// reserveRepair is the asynchronous lane's repair(): the oldest unacked chunk,
-// unless that request already has a write outstanding.
+// reserveRepair selects the oldest unacknowledged chunk.
 func (o *relayOutbox) reserveRepair() (relaySend, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -328,24 +275,6 @@ func (o *relayOutbox) releaseSend(reqID string, seq uint64) {
 	defer o.mu.Unlock()
 	if a := o.answers[reqID]; a != nil && a.inflight == seq {
 		a.inflight = 0
-	}
-}
-
-// markSent records that chunk seq of reqID reached the transport. It is the
-// synchronous (WebSocket) path's completion; a lane marker for the same chunk,
-// if any, is cleared too.
-func (o *relayOutbox) markSent(reqID string, seq uint64) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	a := o.answers[reqID]
-	if a == nil {
-		return
-	}
-	if a.inflight == seq {
-		a.inflight = 0
-	}
-	if seq > a.sent {
-		a.sent = seq
 	}
 }
 

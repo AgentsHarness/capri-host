@@ -344,7 +344,7 @@ func runGitCmd(ctx context.Context, cwd string, args ...string) (string, error) 
 }
 
 // registerExtGitRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtGitRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtGitRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/git/status", s.handleGitStatus)
 	mux.HandleFunc("POST /api/git/diffs", s.handleGitDiffs)
 	mux.HandleFunc("POST /api/git/stage", s.handleGitStage)

@@ -1,9 +1,29 @@
 package server
 
 import (
-	"github.com/AgentsHarness/capri-host/internal/acp"
 	"net/http"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func (s *Server) handleRuntimeModels(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.bridge.(runtimeCatalog)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	var body capri.RuntimeModelsRequest
+	if !readBody(w, r, &body) {
+		return
+	}
+	models, err := manager.RuntimeModels(r.Context(), body.RuntimeID, body.SessionID)
+	if err != nil {
+		writeAgentError(w, "runtime/models", err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "models": models})
+}
 
 type permBody struct {
 	RequestID string `json:"requestId"`
@@ -12,8 +32,8 @@ type permBody struct {
 	// Scope and FollowupMessage are optional and forwarded to the agent
 	// via the ACP response `_meta` (bash command scope / reject followup),
 	// aligned with the TUI's permission dispatch.
-	Scope           *acp.PermissionScope `json:"scope,omitempty"`
-	FollowupMessage string               `json:"followupMessage,omitempty"`
+	Scope           *grokapi.PermissionScope `json:"scope,omitempty"`
+	FollowupMessage string                   `json:"followupMessage,omitempty"`
 }
 
 func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
@@ -26,23 +46,15 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 requestId"})
 		return
 	}
-	if err := s.bridge.RespondPermissionWithMeta(body.RequestID, body.OptionID, body.Cancelled, body.Scope, body.FollowupMessage); err != nil {
+	if err := s.grok.RespondPermissionWithMeta(body.RequestID, body.OptionID, body.Cancelled, body.Scope, body.FollowupMessage); err != nil {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// handleClientResponse resolves a forwarded x.ai/* request (ask_user_question,
-// exit_plan_mode, …) with a raw result object or an error message.
-type clientResponseBody struct {
-	RequestID string         `json:"requestId"`
-	Result    map[string]any `json:"result"`
-	Error     string         `json:"error"`
-}
-
 func (s *Server) handleClientResponse(w http.ResponseWriter, r *http.Request) {
-	var body clientResponseBody
+	var body capri.ClientResponse
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -52,6 +64,9 @@ func (s *Server) handleClientResponse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.bridge.RespondClientRequest(body.RequestID, body.Result, body.Error); err != nil {
+		if writeProtocolError(w, err) {
+			return
+		}
 		writeJSON(w, 404, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -59,14 +74,21 @@ func (s *Server) handleClientResponse(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
-	var sc acp.SessionConfig
-	_ = readJSON(r, &sc)
-	if err := s.bridge.NewSession(r.Context(), sc); err != nil {
+	var sc capri.SessionConfig
+	if err := readJSON(r, &sc); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	sid, err := s.bridge.CreateSession(r.Context(), sc)
+	if err != nil {
 		writeAgentError(w, "session/new", err)
 		return
 	}
-	snap := s.bridge.Snapshot()
-	writeJSON(w, 200, map[string]any{"ok": true, "sessionId": snap.SessionID})
+	out := map[string]any{"ok": true, "sessionId": sid}
+	if state := s.bridge.SessionStateOf(sid); state != nil && state.RuntimeID != "" {
+		out["runtimeId"], out["cwd"] = state.RuntimeID, state.Cwd
+	}
+	writeJSON(w, 200, out)
 }
 
 type modeBody struct {
@@ -86,14 +108,14 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	// normal/auto/always-approve. Session-mode ids keep the legacy path.
 	switch body.ModeID {
 	case "normal", "auto", "always-approve", "always_approve", "yolo":
-		if _, err := s.bridge.SetPermissionMode(r.Context(), body.ModeID); err != nil {
+		if _, err := s.grok.SetPermissionMode(r.Context(), body.ModeID); err != nil {
 			writeAgentError(w, "set-permission-mode", err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
-	res, err := s.bridge.SetMode(r.Context(), body.SessionID, body.ModeID)
+	res, err := s.grok.SetMode(r.Context(), body.SessionID, body.ModeID)
 	if err != nil {
 		writeAgentError(w, "session/set-mode", err)
 		return
@@ -101,15 +123,8 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-type setModelBody struct {
-	ModelID         string `json:"modelId"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
-	ContextWindow   uint64 `json:"contextWindow,omitempty"`
-	SessionID       string `json:"sessionId,omitempty"`
-}
-
 func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
-	var body setModelBody
+	var body capri.SetModelRequest
 	if err := readJSON(r, &body); err != nil || body.ModelID == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 modelId"})
 		return
@@ -142,7 +157,7 @@ func (s *Server) handleSetConfigOption(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 configId"})
 		return
 	}
-	res, err := s.bridge.SetConfigOption(r.Context(), body.SessionID, body.ConfigID, body.Value)
+	res, err := s.grok.SetConfigOption(r.Context(), body.SessionID, body.ConfigID, body.Value)
 	if err != nil {
 		writeAgentError(w, "session/set_config_option", err)
 		return

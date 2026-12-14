@@ -4,7 +4,59 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+// ModelCatalog reads the requested roster entry. A different session may
+// be active in the UI, so the process-wide snapshot is not a substitute.
+func (b *Bridge) ModelCatalog(id string) (session.ModelCatalog, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	state := b.sessions[id]
+	if state == nil {
+		return session.ModelCatalog{}, false
+	}
+	models, _ := state.models.(map[string]any)
+	catalog := session.ModelCatalog{AvailableModels: []session.CatalogModel{}}
+	catalog.CurrentModelID, _ = models["currentModelId"].(string)
+	if catalog.CurrentModelID == "" {
+		catalog.CurrentModelID, _ = models["current"].(string)
+	}
+	catalog.ReasoningEffort, _ = models["reasoningEffort"].(string)
+	available, _ := models["availableModels"].([]any)
+	for _, raw := range available {
+		model, _ := raw.(map[string]any)
+		modelID, _ := model["modelId"].(string)
+		if modelID == "" {
+			continue
+		}
+		name, _ := model["name"].(string)
+		meta, _ := model[kMeta].(map[string]any)
+		if meta == nil {
+			meta, _ = model["meta"].(map[string]any)
+		}
+		row := session.CatalogModel{ModelID: modelID, Name: name, ContextWindow: toInt64(meta["totalContextTokens"])}
+		if catalog.CurrentModelID == modelID && catalog.ReasoningEffort == "" {
+			catalog.ReasoningEffort, _ = meta["reasoningEffort"].(string)
+		}
+		levels, _ := meta["reasoningEfforts"].([]any)
+		for _, level := range levels {
+			value, _ := level.(string)
+			if entry, ok := level.(map[string]any); ok {
+				value, _ = entry["value"].(string)
+				if value == "" {
+					value, _ = entry["id"].(string)
+				}
+			}
+			if value != "" {
+				row.ReasoningEfforts = append(row.ReasoningEfforts, value)
+			}
+		}
+		catalog.AvailableModels = append(catalog.AvailableModels, row)
+	}
+	return catalog, true
+}
 
 // handleModelSwitchKind applies model_auto_switched / model_changed
 // (extensions/notification.rs SessionUpdate::ModelAutoSwitched /

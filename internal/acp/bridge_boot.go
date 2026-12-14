@@ -31,6 +31,9 @@ func (b *Bridge) Boot(ctx context.Context) error {
 // hit a nil stdin, misread it as a wedged agent, and kill a healthy
 // process).
 func (b *Bridge) ensureBooted(ctx context.Context) error {
+	if b.cfg.Disabled {
+		return errors.New("本机未启用 Grok Build")
+	}
 	b.mu.Lock()
 	// bootOK: the process is up and initialize + authenticate already
 	// succeeded (just no session active yet) — nothing left to boot.
@@ -195,17 +198,9 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 	return nil
 }
 
-// Version is stamped at build time via
-// go build -ldflags "-X github.com/AgentsHarness/capri-host/internal/acp.Version=<tag>".
-// Plain `go build` / `go run` leaves it "dev"; EffectiveVersion reports a
-// git-derived dev-<shortsha> label for those builds. It feeds both the
-// initialize `clientInfo.version` and the `_meta` clientVersion, so the
-// released binary's version always equals its git tag.
-var Version = "dev"
-
 // initClientType mirrors the Grok Build TUI's initialize `_meta`
 // (xai-grok-pager/src/client_identity.rs): PAGER_CLIENT_TYPE is the literal
-// "grok-pager"; clientVersion rides acp.Version (build-time injected).
+// "grok-pager"; clientVersion rides buildinfo.Version (build-time injected).
 const initClientType = "grok-pager"
 
 // initMetaSeeds builds the initialize request `_meta` (the TUI's
@@ -349,6 +344,17 @@ func (b *Bridge) setBootError(msg string) {
 	b.ready = false
 	b.bootOK = false
 	b.mu.Unlock()
+}
+
+// AgentProcesses includes the shared Grok process even before the first session.
+func (b *Bridge) AgentProcesses() map[int]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	agents := make(map[int]string)
+	if b.cmd != nil && b.cmd.Process != nil {
+		agents[b.cmd.Process.Pid] = "Grok Build"
+	}
+	return agents
 }
 
 func (b *Bridge) ensureProcess() error {

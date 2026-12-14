@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/hubstate"
 )
@@ -34,8 +33,13 @@ import (
 type PairPersist func(hubURL string) error
 
 // Manager owns the live hub client and can point it at a different hub.
+type hostSource interface {
+	bridgeSource
+	SetHostName(string)
+}
+
 type Manager struct {
-	bridge  *acp.Bridge
+	bridge  hostSource
 	persist PairPersist
 
 	mu     sync.Mutex
@@ -60,7 +64,7 @@ func NewManager(cfg Config, persist PairPersist) *Manager {
 
 // Run supervises the hub client until ctx is done, rebuilding it whenever the
 // hub address changes. Blocks; call it in a goroutine.
-func (m *Manager) Run(ctx context.Context, bridge *acp.Bridge) {
+func (m *Manager) Run(ctx context.Context, bridge hostSource) {
 	m.mu.Lock()
 	m.bridge = bridge
 	m.mu.Unlock()

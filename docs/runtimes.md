@@ -1,0 +1,92 @@
+# Capri 多运行时指南
+
+每台设备运行一个 Host，和 Hub 配对一次。浏览器选定设备后，在新对话页选择运行时和工作目录。只有一种可用运行时时会自动选中。已创建的会话绑定原运行时，重进会话无需重新选择。浏览器按设备记住新对话的偏好。
+
+## 在本机试用 Pi
+
+在终端确认 `pi` 已能使用你的模型。解压 macOS 命令行包后，在解压目录运行以下命令。端口和配置目录独立于默认 Host。
+
+```sh
+PORT=18765 CAPRI_HOME="$PWD/capri-data" CAPRI_DEFAULT_RUNTIME=pi \
+CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
+```
+
+打开 `http://127.0.0.1:18765`，新建 Pi 对话。按 Ctrl+C 退出。单独的 `CAPRI_HOME` 隔离 Capri 的配对、偏好与历史索引，Pi 依然使用当前用户的原生配置、凭据和会话目录。若从源码运行，扩展路径改用 `"$PWD/extensions/pi-approval.ts"`，可执行命令改用 `go run ./cmd/capri-host`。
+
+接入已有 Hub 时，沿用原有配对流程。保持同一设备只有一个正在连接该 Hub 的 Host，每台设备使用不同的 `HOST_ID`。Hub 支持原有 wire v3，无需按运行时新增端口或改配对方式。独立部署 Web 前端时需要同步更新 FE 静态文件。不要将未配置访问令牌的 Host 直接暴露在公网。
+
+## 配置与选择
+
+可在 `CAPRI_HOME` 下的 `config.json` 中合并以下字段。默认目录是 `~/.capri-host`。修改后重启 Host。环境变量优先，省略未使用的字段。
+
+| 配置字段 | 环境变量 | 含义 |
+| --- | --- | --- |
+| `default_runtime` | `CAPRI_DEFAULT_RUNTIME` | `grok`、`pi`、`dsh` 或 `codex`。已有浏览器偏好优先。未设置时优先保留可用的 Grok，然后选 Pi |
+| `pi_bin` | `PI_BIN` | 默认自动寻找 `pi`。托盘环境找不到时指定绝对路径 |
+| `grok_bin` | `GROK_BIN` | 原有 Grok 路径 |
+| `pi_sessions_dir` | `CAPRI_PI_SESSIONS_DIR` | 可选。启动时发现这个绝对路径下的 Pi 原生 JSONL 历史，如 `~/.pi/agent/sessions` 展开后的路径 |
+| `pi_approval_extension` | `CAPRI_PI_APPROVAL_EXTENSION` | 可选。指定随附的 `pi-approval.ts` 绝对路径 |
+| `dsh_bin` | `CAPRI_DSH_BIN` | 实验功能。设置为 `dsh` 或可执行文件绝对路径后启用 |
+| `codex_bin` | `CAPRI_CODEX_BIN` | 实验功能。设置为 `codex` 或可执行文件绝对路径后启用 |
+
+```json
+{
+  "default_runtime": "pi",
+  "pi_bin": "pi",
+  "dsh_bin": "dsh",
+  "codex_bin": "codex"
+}
+```
+
+只在信任 Host 及其访问者时启用额外运行时和历史目录。配置原生历史目录会让有此 Host 访问权的用户看到相应对话。访客继续按指定主机和会话授权。
+
+## Pi 工具审批
+
+未配置扩展时，Pi 使用本机原有策略，通常直接执行工具。随附扩展通过 `tool_call` 逐次请求确认，显示工具、工作目录及主要参数。拒绝、取消和超时都不会批准本次调用。配置了该扩展但未收到就绪信号时，Host 拒绝启动这个 Pi 会话。该机制覆盖经过 Pi 工具钩子的调用。其他扩展自身执行的代码仍受操作系统账户权限约束，建议只在受信任的项目中使用。
+
+## 支持范围
+
+- 输入 `/` 打开共用命令菜单。已有会话会加载 Pi 的扩展、提示模板和技能（`/skill:名称`）。`/model` 和 `/effort` 使用 Pi 的目录和支持的推理档位。勾选「设为新对话默认」只影响当前浏览器中这台设备的 Pi 新会话。可在同一菜单恢复默认。扩展的 `editor` 保留多行预填和缩进。
+- 忙时 Enter 排队，Ctrl+L 引导一次。设置和队列上的「下条」切换后续输入偏好。Host 暂存普通待发消息，可编辑正文、删除、排序、立即发送，编辑保留附图。当前回合运行中立即发送会转为原生引导。已交给 Pi 的引导只能整体清空未送达部分。`/clear-queue` 清空队列；取消或失败暂停后续消息。未发队列只保存在 Host 内存中。
+- 在空输入框按 `!` 进入直接命令模式，空闲时通过 Pi 的 `bash` 执行，可中止并回放。此操作以 Host 用户身份运行，经过 Pi 的 `user_bash` 钩子；随附的 `tool_call` 审批扩展只覆盖模型工具。`@` 搜索所选工作区文件。Git 面板支持查看暂存、修改和未跟踪文件的差异，操作只读。
+- 工具使用现有工具卡。支持运行中输出、耗时、截断提示、图片放大、Edit 行号与增删统计、搜索和目录列表。过程中只广播限频预览，结束时保存结果。旧版已保存的工具记录无法补回当时丢弃的内容。
+- 点击底栏运行时名称进入会话信息。`/clone` 复制当前分支，`/fork` 选择历史提问并在新会话回填草稿，`/tree` 查看分支树并可从提问派生新会话。源会话保持原位置。`/compact [说明]` 手动压缩，`/rename 标题` 同步原生名称。`/export` 沿用已加载内容的 Markdown 导出。
+- 每个活跃 Pi 会话占用一个进程。Host 最多保留最近使用的 2 个空闲 Pi 进程，空闲满 2 分钟后也会回收。运行中、压缩中、等待应答、有排队消息或仍有未落盘历史的会话单独保留。回收后可直接查看历史，下次发送消息时按原会话恢复。浏览器断开不会停止任务。Host 退出会停止子进程，之后可恢复已保存的上下文，不能从中断的工具调用中间继续。
+- 使用本机 Pi 1.10.0 验证。需要支持 `--session-id`、`get_available_thinking_levels` 和 `agent_settled` 的版本。图片和思考等级还取决于当前模型。
+- DSH 使用 `dsh --profile acp`。Codex 使用 `codex app-server`，启用工作区写入和按需审批。两者各自复用一个进程，支持创建、恢复、发送、取消和基本模型控制。DSH 图片按握手能力判断。Codex 支持单问题交互、命令和文件变更审批，额外权限申请默认不授予。两者尚未用真实付费模型验证完整回合。
+- Pi 对话只保存在 Pi 的原生 JSONL 文件里。Host 用 Pi 返回的文件路径恢复本机创建的会话。配置 `pi_sessions_dir` 后，启动时还会发现该目录下的会话，包括由其他 Host 创建的 Pi 会话。终端追加的消息在下次读取空闲会话历史时可见。避免两个进程同时写同一份会话。
+- `CAPRI_HOME/sessions` 下的 Pi 索引保存会话 ID、工作目录、原生文件路径、模型和统计等元数据。已保存会话的标题从 Pi 文件恢复。生成期间，Host 在内存中暂存当前回合，供断线重连。重启后可回放 Pi 已写入的内容。旧版 `pi_*.jsonl` 副本仍留在原处，Host 回放时忽略它们。
+- 在 Capri 删除 Pi 会话会移除本机索引和旧副本，并隐藏对应的原生会话。原生文件由 Pi 管理。DSH、Codex 仅列出经此 Host 创建的会话，索引和归一化历史分别保存在 `CAPRI_HOME/sessions` 下的 JSON 和 JSONL 文件里。
+
+## 开发约定
+
+Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中继分配同一套序号。`internal/protocol` 定义驱动和宿主会话接口。Grok 适配器保留原生会话、队列与扩展。未找到 Grok 时，Host 直接使用可用驱动。接口、事件和兼容规则见 [Capri 会话与运行时协议](capri-protocol.md)。
+
+`GET /api/runtimes` 返回运行时列表和默认值。`POST /api/session` 接收 `runtimeId`、`cwd`，可附带 `runtimeModel` 和 `runtimeEffort`。创建响应直接返回 `sessionId`。发送和取消必须使用该 ID。`POST /api/runtime-models` 使用请求体传 `runtimeId`、`sessionId`。选择模型复用 `POST /api/set-model`。会话 ID 对 Hub 是不透明的。
+
+## Capri 会话协议
+
+直连和 Hub 中继共用 `acp-hub/wire/session` 的路径和数据结构。客户端从 `GET /api/runtimes` 或 hello 读取 `capabilities`，按 `sessionInfo`、`sessionStats`、`contextUsage`、`sessionUsage` 展示入口。点击输入框下的运行时名称可查看会话信息。支持的会话也可输入 `/session-info`、`/context`、`/usage`。
+
+| POST 路径 | 请求字段 | 成功响应中的数据 |
+| --- | --- | --- |
+| `/api/session-info` | `sessionId` | `session` 含标题、工作目录、状态、主机、模型、思考强度和已知窗口 |
+| `/api/session/info` | `sessionId` | `result` 含模型、API、轮数和 `context`。支持细分的 Agent 可附带分类和自动压缩阈值 |
+| `/api/session/usage` | `sessionId` | `result` 含累计用量、调用次数、费用和可用的 `modelUsage` |
+| `/api/session-stats` | `sessionId`、`cwd` | `stats` 含轮数、工具步数、耗时、吞吐和缓存命中率。`context` 为当前窗口快照 |
+| `/api/git-info` | `sessionId`、`cwd` | `branch`、`isWorktree`、`mainRepo` |
+| `/api/usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`，指定会话时需带 `cwd` | `result` 为主机、工作区或单会话按时间和模型的汇总，仅管理员可用 |
+
+### 接入新 Agent
+
+新增运行时优先复用已有的输入框、快捷键、队列和模型菜单。通过运行时能力声明支持的操作，只有现有交互无法表达的新功能才增加专用入口。
+
+1. 实现 `internal/protocol.Driver`、`Peer`，在 `Info()` 中声明可选能力。Host 从普通消息、工具开始和完成事件计算基础统计。模型控制实现 `Models`，支持离线模型目录时声明 `modelPreview` 并实现 `ModelPreviewer`。
+2. ACP 的 `usage_update` 或 RPC 的回复结束事件均可发出 `protocol.Event{Type: protocol.Usage, Context: window, Usage: call, Model: modelID}`。`Context` 是窗口快照，`Usage` 是单次调用增量 `*protocol.UsageDelta`，两者可独立提供。Host 负责会话归属、广播和回放。压缩后未知的已用量传 `Used: nil`，零占用传指向 0 的指针。
+3. 具备累计快照的 RPC 实现 `LiveStats.RefreshStats`，用快照覆盖对应总量。具备原生历史的驱动实现 `NativeStats.Statistics`，按会话、时间范围聚合。相同消费只取一个来源。Grok 私有方法由 Bridge 转接，旧响应信封继续兼容。
+
+### Pi 的数据口径
+
+Pi 的 `get_session_stats.contextUsage` 给出当前窗口占用。进程回收后使用已存窗口，旧记录可从当前分支最近一次有效回复和匹配的模型目录恢复。压缩后等待下一次有效回复。未提供窗口容量、分类或阈值时，相应比例和分项留空。
+
+累计消耗包含其他分支、工具、压缩和摘要。输入包含普通输入、缓存读和写，推理 token 已计入输出。费用取 Pi 的美元总额，目录估算标为 `≈`。历史按模型统计时缺失归属的用量记入 `unknown`。模型和工具耗时取原生 `durationMs`，Pi 吞吐按有耗时的回复输出量除以相应请求总耗时。首 token 延迟从 Host 接收新回合到首个文本或思考片段计时，旧记录缺少该时间时留空。

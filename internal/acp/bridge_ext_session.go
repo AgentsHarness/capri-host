@@ -6,6 +6,15 @@ import (
 
 // bridge_ext_session.go — 网关会话历史直通。公共 helper 见 bridge_ext.go。
 
+// Preserve the original Grok response, including vendor-specific fields.
+func (b *Bridge) SessionDetails(ctx context.Context, id string) (any, error) {
+	return b.XaiCall(ctx, "x.ai/session/info", map[string]any{WireSessionID: id})
+}
+
+func (b *Bridge) SessionUsage(ctx context.Context, id string) (any, error) {
+	return b.XaiCall(ctx, "x.ai/session/usage", map[string]any{WireSessionID: id})
+}
+
 // SessionLoadHistory calls x.ai/session/load_history — fetch one older
 // page of a gateway-backed conversation by client-owned cursor (grok-build
 // chat_conversation_history.rs: `beforeId` → `nextBeforeId`). Wire keys:

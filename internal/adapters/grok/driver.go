@@ -1,0 +1,105 @@
+// Package grok adapts the existing multi-session ACP process. The Bridge is
+// the sole publisher for its sessions, including replay filtering, queue
+// snapshots and terminal events. Its bus is shared with the Capri host.
+package grok
+
+import (
+	"context"
+	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/acp"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+type Driver struct {
+	*acp.Bridge
+}
+
+func (d *Driver) Info() capri.RuntimeInfo {
+	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
+		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true,
+			capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true, "grokExtensions": true,
+			capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}
+}
+
+func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, _ protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
+	if d.Bridge == nil {
+		return nil, protocol.OpenResult{}, protocol.ErrUnsupported
+	}
+	id := opts.NativeID
+	if id == "" {
+		var err error
+		id, err = d.CreateSession(ctx, capri.SessionConfig{Cwd: opts.Cwd, AdditionalDirectories: opts.AdditionalDirectories,
+			MCPServers: opts.MCPServers, Meta: opts.Meta})
+		if err != nil {
+			return nil, protocol.OpenResult{}, err
+		}
+	}
+	done := d.SessionDone(id)
+	if done == nil {
+		return nil, protocol.OpenResult{}, protocol.ErrNotFound
+	}
+	return &peer{driver: d, id: id, done: done}, protocol.OpenResult{NativeID: id}, nil
+}
+
+func (d *Driver) WorkspaceSummaries(ctx context.Context, limit *int) (any, error) {
+	if limit != nil {
+		return d.XaiCall(ctx, "x.ai/session_summaries/workspace_list_recent", map[string]any{"limit": *limit})
+	}
+	return d.XaiCall(ctx, "x.ai/session_summaries/workspace_list", map[string]any{})
+}
+
+type peer struct {
+	driver *Driver
+	id     string
+	done   <-chan struct{}
+}
+
+func (p *peer) Done() <-chan struct{} { return p.done }
+
+func (p *peer) Models(ctx context.Context) (capri.ModelCatalog, error) {
+	if err := ctx.Err(); err != nil {
+		return capri.ModelCatalog{}, err
+	}
+	catalog, ok := p.driver.ModelCatalog(p.id)
+	if !ok {
+		return capri.ModelCatalog{}, protocol.ErrNotFound
+	}
+	return catalog, nil
+}
+
+func (p *peer) SetModel(ctx context.Context, model, effort string) error {
+	_, err := p.driver.SetModel(ctx, p.id, model, effort, 0)
+	return err
+}
+
+func (p *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-p.done:
+		return protocol.ErrNotFound
+	default:
+	}
+	// PromptWithOpts blocks through completion. The bridge owns the long
+	// turn timeout, deduplication and publication of all errors and results.
+	go p.driver.PromptWithOpts(context.WithoutCancel(ctx), p.id, prompt.Blocks,
+		capri.PromptOpts{MessageID: prompt.MessageID, Meta: prompt.Meta})
+	return nil
+}
+
+func (p *peer) Cancel(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.driver.Cancel(p.id)
+	return nil
+}
+
+func (p *peer) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _ = p.driver.CloseSession(ctx, p.id)
+}

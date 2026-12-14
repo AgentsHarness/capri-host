@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 )
 
 type rpcResult struct {
@@ -24,12 +26,7 @@ type rpcResult struct {
 // Distinct from transport failures (timeout / write error / boot failure),
 // which mean the agent may be wedged: callers keep the process for
 // RPCError and only self-heal (kill + restore) on real transport failures.
-type RPCError struct {
-	Code int
-	Msg  string
-}
-
-func (e *RPCError) Error() string { return e.Msg }
+type RPCError = grokapi.RPCError
 
 func (b *Bridge) write(msg map[string]any) error {
 	b.mu.Lock()

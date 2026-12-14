@@ -13,7 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"time"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── Token 用量聚合（跨会话 · 时间窗口 · 按模型分组）───────────────────
@@ -57,37 +58,9 @@ import (
 // TokenUsageStat 是单个模型（或总计行）的 token 用量。字段与 agent 的
 // usage 对象一一对应；Turns 为统计到的回合终态事件数，CacheHitRate 为
 // 派生命中率（cachedRead / input）。
-type TokenUsageStat struct {
-	InputTokens         int64   `json:"inputTokens"`
-	OutputTokens        int64   `json:"outputTokens"`
-	TotalTokens         int64   `json:"totalTokens"`
-	CachedReadTokens    int64   `json:"cachedReadTokens"`
-	CacheCreationTokens int64   `json:"cacheCreationTokens"`
-	ReasoningTokens     int64   `json:"reasoningTokens"`
-	ModelCalls          int64   `json:"modelCalls"`
-	Turns               int64   `json:"turns"`
-	CacheHitRate        float64 `json:"cacheHitRate"`
-}
+type TokenUsageStat = session.Tokens
 
-// UsageReport 是一次用量聚合的结果。
-type UsageReport struct {
-	// From/To 归一化后的时间窗口（unix 秒）。
-	From     int64                     `json:"from,omitempty"`
-	To       int64                     `json:"to,omitempty"`
-	Sessions int                       `json:"sessions"`
-	Total    TokenUsageStat            `json:"total"`
-	ByModel  map[string]TokenUsageStat `json:"byModel,omitempty"`
-	// CoverageFrom/CoverageTo 是本次聚合实际覆盖到的数据区间（unix 秒），
-	// 即统计到的回合事件里最早/最晚的时刻。与 From/To 不同：窗口是「用户
-	// 要的范围」，覆盖是「数据实际存在到哪」，两者不一致时 FE 需要如实
-	// 标注，否则「全部」会被误读为真的有全部历史。
-	CoverageFrom int64 `json:"coverageFrom,omitempty"`
-	CoverageTo   int64 `json:"coverageTo,omitempty"`
-
-	// eventKeys 是本次计入的事件键（usageEventKey），仅扫描路径内部使用：
-	// 台账合并时据此跳过盘上已计入的同一条消费。不序列化。
-	eventKeys []string
-}
+type UsageReport = session.UsageReport
 
 // unknownModel 承接无 modelUsage 事件的键（以及 modelUsage 与顶层的差额）。
 const unknownModel = "unknown"
@@ -114,8 +87,8 @@ var (
 //   - 盘上 updates.jsonl：台账还没抄到的最临近回合（同步周期内的新事件）。
 //     台账已同步且未变动的文件直接利用内存台账聚合，大幅避免无谓重复扫盘。
 func (b *Bridge) UsageReport(ctx context.Context, cwd, sessionID string, from, to int64) (*UsageReport, error) {
-	from, to = normalizeUsageWindow(from, to)
-	rep := &UsageReport{From: from, To: to, ByModel: make(map[string]TokenUsageStat)}
+	rep := session.NewUsageReport(from, to)
+	from, to = rep.From, rep.To
 
 	paths, err := usageFiles(b.grokHome(), cwd, sessionID)
 	if err != nil {
@@ -145,29 +118,8 @@ func (b *Bridge) UsageReport(ctx context.Context, cwd, sessionID string, from, t
 	}
 	rep.Sessions = len(sessions)
 
-	finalizeUsageStats(rep)
+	rep.Finalize()
 	return rep, nil
-}
-
-// normalizeUsageWindow 把请求窗口归一化为 unix 秒：毫秒（>1e12）转秒，
-// to<=0 取当前时刻，from<0 置 0，from>to 交换（防呆）。
-func normalizeUsageWindow(from, to int64) (int64, int64) {
-	if from > 1_000_000_000_000 {
-		from /= 1000
-	}
-	if to > 1_000_000_000_000 {
-		to /= 1000
-	}
-	if from < 0 {
-		from = 0
-	}
-	if to <= 0 {
-		to = time.Now().Unix()
-	}
-	if from > to {
-		from, to = to, from
-	}
-	return from, to
 }
 
 // usageFiles 枚举待扫描的 updates.jsonl：
@@ -269,7 +221,7 @@ func scanUsageFiles(ctx context.Context, paths []string, rep *UsageReport, from,
 				if err != nil || lr.Total.Turns == 0 {
 					continue
 				}
-				mergeUsageReport(local.rep, lr)
+				local.rep.Merge(lr.UsageReport)
 				local.rep.Sessions++
 				// 会话 ID = 会话目录名（<cwd>/<sessionId>/updates.jsonl）。
 				local.sessions[filepath.Base(filepath.Dir(p))] = struct{}{}
@@ -294,7 +246,7 @@ func scanUsageFiles(ctx context.Context, paths []string, rep *UsageReport, from,
 	wg.Wait()
 
 	for _, l := range locals {
-		mergeUsageReport(rep, l.rep)
+		rep.Merge(l.rep)
 		if sessions != nil {
 			for id := range l.sessions {
 				sessions[id] = struct{}{}
@@ -308,47 +260,13 @@ func scanUsageFiles(ctx context.Context, paths []string, rep *UsageReport, from,
 	}
 }
 
-// mergeUsageReport 把 src 的累计合并进 dst（worker 汇总 / 并行合并）。
-func mergeUsageReport(dst, src *UsageReport) {
-	dst.Sessions += src.Sessions
-	addStat(&dst.Total, src.Total)
-	for model, st := range src.ByModel {
-		addStatToModel(dst, model, st)
-	}
-	if src.CoverageFrom != 0 && (dst.CoverageFrom == 0 || src.CoverageFrom < dst.CoverageFrom) {
-		dst.CoverageFrom = src.CoverageFrom
-	}
-	if src.CoverageTo > dst.CoverageTo {
-		dst.CoverageTo = src.CoverageTo
-	}
-}
-
-// addStat 把一个统计行累加进 dst。
-func addStat(dst *TokenUsageStat, src TokenUsageStat) {
-	dst.InputTokens += src.InputTokens
-	dst.OutputTokens += src.OutputTokens
-	dst.TotalTokens += src.TotalTokens
-	dst.CachedReadTokens += src.CachedReadTokens
-	dst.CacheCreationTokens += src.CacheCreationTokens
-	dst.ReasoningTokens += src.ReasoningTokens
-	dst.ModelCalls += src.ModelCalls
-	dst.Turns += src.Turns
-}
-
-// addStatToModel 累加进 ByModel[model]（map 索引不可取地址，先取后写）。
-func addStatToModel(rep *UsageReport, model string, src TokenUsageStat) {
-	st := rep.ByModel[model]
-	addStat(&st, src)
-	rep.ByModel[model] = st
-}
-
 // scanUsageFile 扫描单个 updates.jsonl，返回该文件的独立聚合（调用方
 // 合并）。流式逐行处理：bufio.Scanner + tag 子串预过滤，仅候选行做
 // JSON 解析。rewind_marker 行不匹配 usage tag，流式直接跳过——rewind
 // 死分支的回合照常计入（真实消耗过的 token，见文件头口径）。仅超长行
 // （>64MB，实际几乎不可能）放弃流式结果，降级到 ReadFile 全扫路径。
 // 文件缺失/损坏返回 err（调用方跳过，保持健壮）。
-func scanUsageFile(path string, from, to int64) (*UsageReport, error) {
+func scanUsageFile(path string, from, to int64) (*usageAccumulator, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -369,12 +287,12 @@ func scanUsageFile(path string, from, to int64) (*UsageReport, error) {
 		return scanUsageFileReadAll(path, from, to)
 	}
 	acc.finish()
-	return local, nil
+	return acc, nil
 }
 
 // scanUsageFileReadAll 超长行降级路径：ReadFile 后逐行聚合（无 rewind
 // 过滤——全计语义，与流式路径结果一致）。
-func scanUsageFileReadAll(path string, from, to int64) (*UsageReport, error) {
+func scanUsageFileReadAll(path string, from, to int64) (*usageAccumulator, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -385,7 +303,7 @@ func scanUsageFileReadAll(path string, from, to int64) (*UsageReport, error) {
 		acc.line([]byte(line))
 	}
 	acc.finish()
-	return local, nil
+	return acc, nil
 }
 
 // storedUsageEnvelope 是 updates.jsonl 存储信封里本模块需要的字段。
@@ -420,7 +338,8 @@ func parseStoredUsageEvent(l []byte) (*storedUsageEnvelope, map[string]any, bool
 
 // usageAccumulator 是单个文件的逐行聚合器（worker 本地，无锁）。
 type usageAccumulator struct {
-	rep       *UsageReport
+	*UsageReport
+	eventKeys []string
 	sessionID string
 	from      int64
 	to        int64
@@ -435,10 +354,10 @@ type usageAccumulator struct {
 
 func newUsageAccumulator(rep *UsageReport, path string, from, to int64) *usageAccumulator {
 	return &usageAccumulator{
-		rep:       rep,
-		sessionID: filepath.Base(filepath.Dir(path)),
-		from:      from,
-		to:        to,
+		UsageReport: rep,
+		sessionID:   filepath.Base(filepath.Dir(path)),
+		from:        from,
+		to:          to,
 	}
 }
 
@@ -454,7 +373,7 @@ func (a *usageAccumulator) line(l []byte) bool {
 	if env.Timestamp < a.from || env.Timestamp > a.to {
 		return false
 	}
-	a.rep.eventKeys = append(a.rep.eventKeys,
+	a.eventKeys = append(a.eventKeys,
 		usageEventKey(a.sessionID, updateString(env, "prompt_id"), ordinal))
 	if !a.haveCov {
 		a.haveCov, a.covFrom, a.covTo = true, env.Timestamp, env.Timestamp
@@ -466,7 +385,7 @@ func (a *usageAccumulator) line(l []byte) bool {
 			a.covTo = env.Timestamp
 		}
 	}
-	accumulateUsage(a.rep, usage)
+	accumulateUsage(a.UsageReport, usage)
 	return true
 }
 
@@ -475,11 +394,11 @@ func (a *usageAccumulator) finish() {
 	if !a.haveCov {
 		return
 	}
-	if a.rep.CoverageFrom == 0 || a.covFrom < a.rep.CoverageFrom {
-		a.rep.CoverageFrom = a.covFrom
+	if a.CoverageFrom == 0 || a.covFrom < a.CoverageFrom {
+		a.CoverageFrom = a.covFrom
 	}
-	if a.covTo > a.rep.CoverageTo {
-		a.rep.CoverageTo = a.covTo
+	if a.covTo > a.CoverageTo {
+		a.CoverageTo = a.covTo
 	}
 }
 
@@ -576,26 +495,4 @@ func usageCostTicks(u map[string]any) (ticks int64, partial bool) {
 		partial = v
 	}
 	return ticks, partial
-}
-
-// finalizeUsageStats 为总计与每个模型条目计算派生命中率。
-func finalizeUsageStats(rep *UsageReport) {
-	finalizeUsageStat(&rep.Total)
-	for model := range rep.ByModel {
-		st := rep.ByModel[model]
-		finalizeUsageStat(&st)
-		rep.ByModel[model] = st
-	}
-}
-
-// finalizeUsageStat 计算命中率 = cachedReadTokens / inputTokens（钳制
-// [0,1]；无输入时为 0）。
-func finalizeUsageStat(s *TokenUsageStat) {
-	if s.InputTokens > 0 {
-		rate := float64(s.CachedReadTokens) / float64(s.InputTokens)
-		if rate > 1 {
-			rate = 1
-		}
-		s.CacheHitRate = rate
-	}
 }

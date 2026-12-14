@@ -1,4 +1,4 @@
-package acp
+package buildinfo
 
 import (
 	"runtime/debug"

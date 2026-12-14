@@ -1,10 +1,17 @@
 package server
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/AgentsHarness/capri-host/internal/config"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/runtime"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // http_ext_queue_test.go — 队列端点测试（通知发送与参数校验）。
@@ -124,5 +131,58 @@ func TestQueueEndpointsValidation(t *testing.T) {
 	rec = postJSON(t, s3, "/api/queue/clear", `{"sessionId":"sess-B"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("no-session-with-explicit-sid status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+}
+
+type queueHTTPDriver struct{ minimalDriver }
+type queueHTTPPeer struct{ *minimalPeer }
+
+func (queueHTTPDriver) Open(_ context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
+	return &queueHTTPPeer{&minimalPeer{sink: sink, done: make(chan struct{})}}, protocol.OpenResult{NativeID: opts.ID}, nil
+}
+func (*queueHTTPPeer) Start(context.Context, protocol.Prompt) error         { return nil }
+func (*queueHTTPPeer) Steer(context.Context, protocol.Prompt) (bool, error) { return true, nil }
+func (*queueHTTPPeer) ClearQueue(context.Context) (int, error)              { return 0, nil }
+
+func TestManagedQueueHTTPWithoutGrok(t *testing.T) {
+	dir := t.TempDir()
+	host := runtime.New(runtime.Config{Dir: dir}, queueHTTPDriver{})
+	defer host.Shutdown()
+	s := New(config.Config{}, host)
+	sid := createActiveSessionIn(t, s, dir, "example")
+	for _, pid := range []string{"active", "first", "second", "third"} {
+		if _, _, err := host.PromptWithOpts(t.Context(), sid, []capri.ContentBlock{{"type": "text", "text": "same"}}, capri.PromptOpts{Meta: map[string]any{"promptId": pid}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(path, fields string, want int) {
+		t.Helper()
+		rec := postJSON(t, s, "/api/queue/"+path, fmt.Sprintf(`{"sessionId":%q%s}`, sid, fields))
+		if rec.Code != want {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	request("edit", `,"id":"second","newText":"new"`, 200)
+	request("edit", `,"id":"second","newText":"stale","expectedVersion":1`, 409)
+	request("reorder", `,"ids":["second","first","third"]`, 200)
+	request("remove", `,"id":"third","expectedVersion":1`, 200)
+	request("interject", `,"id":"second","expectedVersion":1`, 409)
+	request("interject", `,"id":"second","expectedVersion":2`, 200)
+	request("edit", `,"id":"second","newText":"unsupported"`, 422)
+	request("hold-edit", `,"id":"first"`, 422)
+	request("release-edit", `,"id":"first"`, 422)
+	request("remove", `,"id":"third"`, 409)
+	state := host.QueueStatus(sid)
+	rows := state["entries"].([]any)
+	if len(rows) != 2 || rows[0].(map[string]any)["text"] != "new" || rows[0].(map[string]any)["behavior"] != capri.Steer {
+		t.Fatal(state)
+	}
+	if rec := postJSON(t, s, "/api/queue/clear", `{}`); rec.Code != 400 {
+		t.Fatal(rec.Code)
+	}
+	request("clear", "", 200)
+	state = host.QueueStatus(sid)
+	if len(state["entries"].([]any)) != 0 || state["runningPromptId"] != "active" {
+		t.Fatal(state)
 	}
 }

@@ -11,14 +11,19 @@ import (
 // process and makes it the active session. Other sessions keep running —
 // this is what powers the parallel dashboard.
 func (b *Bridge) NewSession(ctx context.Context, sc SessionConfig) error {
+	_, err := b.CreateSession(ctx, sc)
+	return err
+}
+
+func (b *Bridge) CreateSession(ctx context.Context, sc SessionConfig) (string, error) {
 	if err := b.ensureBooted(ctx); err != nil {
-		return err
+		return "", err
 	}
 	return b.createSession(ctx, sc)
 }
 
 // createSession calls session/new and registers the session in the roster.
-func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) error {
+func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) (string, error) {
 	cwd := sc.Cwd
 	if cwd == "" {
 		cwd = mustCwd()
@@ -47,7 +52,7 @@ func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) error {
 		// 假设 agent 可靠：创建失败直接报错，不杀进程、不自愈。
 		b.setBootError(err.Error())
 		b.Broadcast(Event{kType: kError, "message": err.Error()})
-		return err
+		return "", err
 	}
 
 	sid, _ := sessRes[kSessionID].(string)
@@ -57,7 +62,7 @@ func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) error {
 		err := errors.New("session/new 未返回 sessionId")
 		b.setBootError(err.Error())
 		b.Broadcast(Event{kType: kError, "message": err.Error()})
-		return err
+		return "", err
 	}
 
 	now := time.Now().UnixMilli()
@@ -109,7 +114,7 @@ func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) error {
 	}
 	b.Broadcast(ev)
 	b.broadcastRosterChange()
-	return nil
+	return sid, nil
 }
 
 func (b *Bridge) authenticate(ctx context.Context, init map[string]any) error {
@@ -195,6 +200,21 @@ func (b *Bridge) HasSession(sessionID string) bool {
 	defer b.mu.Unlock()
 	_, ok := b.sessions[sessionID]
 	return ok
+}
+
+// SessionDone identifies one attachment even when the next process resumes
+// the same ID. Idle unload preserves the attachment and its roster entry.
+func (b *Bridge) SessionDone(id string) <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[id]
+	if s == nil {
+		return nil
+	}
+	if s.done == nil {
+		s.done = make(chan struct{})
+	}
+	return s.done
 }
 
 // LoadSession switches the active session to a historical one (session/load),
@@ -637,6 +657,9 @@ func (b *Bridge) CloseSession(ctx context.Context, sessionID string) (map[string
 // live tool resolver and gen-rate bucket, plus the active-session /
 // last-session pointers when they pointed at it. The caller holds b.mu.
 func (b *Bridge) forgetSessionLocked(sessionID string) {
+	if s := b.sessions[sessionID]; s != nil && s.done != nil {
+		close(s.done)
+	}
 	delete(b.sessions, sessionID)
 	if b.turns != nil {
 		delete(b.turns, sessionID)

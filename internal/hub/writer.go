@@ -40,16 +40,17 @@ type writer struct {
 
 	wake chan struct{}
 	// progress is signalled after a complete events frame was written; the
-	// session resets its RTO on it.
+	// session checks the ack deadline on it.
 	progress chan struct{}
 	// done closes when run returned, so the session can wait for the writer
 	// before the next session starts touching the shared answer log.
 	done chan struct{}
-	// retransmit asks for one replay of the oldest unacked batch.
-	retransmit atomic.Bool
+	// WebSocket response repair. QUIC has its own relay lane.
+	repair atomic.Bool
 
 	ctrlMu sync.Mutex
 	ctrl   []byte
+	probes [][]byte
 
 	// relayTurn alternates relay answers with events so neither starves. It is
 	// only used on the synchronous (WebSocket) relay path.
@@ -112,48 +113,23 @@ func (w *writer) step() bool {
 	if w.flushControl() {
 		return true
 	}
-	if w.retransmit.Swap(false) {
-		did := false
-		// One events batch and one relay chunk: a repair must never turn
-		// into a burst of the whole unacked tail.
-		if w.sendRetransmit() {
-			did = true
-		}
-		if w.relay != nil {
-			// The lane owns relay writes on this transport; it retries the
-			// oldest unacked chunk on its own goroutine.
-			if !w.failed.Load() {
-				w.relay.requestRepair()
-			}
-		} else if !w.failed.Load() && w.sendRelayRepair() {
-			did = true
-		}
-		if did {
-			return true
-		}
-	}
 	if w.relay != nil {
-		// Relay writes run on the lane; this loop only streams events (and
-		// control), so a chunk write never holds up either plane.
-		if w.eventsPending() {
-			w.relayTurn = true
-			return w.sendEvents()
+		return w.eventsPending() && w.sendEvents()
+	}
+	out := w.s.c.relayOutbox
+	if w.repair.Swap(false) {
+		if r, ok := out.reserveRepair(); ok {
+			return w.sendRelay(r)
 		}
-		return false
 	}
-	relay, hasRelay := w.s.c.relayOutbox.next()
-	events := w.eventsPending()
-	if hasRelay && (w.relayTurn || !events) {
-		return w.sendRelay(relay)
-	}
-	if events {
+	if !w.relayTurn && w.eventsPending() {
 		w.relayTurn = true
 		return w.sendEvents()
 	}
-	if hasRelay {
-		return w.sendRelay(relay)
+	if r, ok := out.reserveNext(); ok {
+		return w.sendRelay(r)
 	}
-	return false
+	return w.eventsPending() && w.sendEvents()
 }
 
 func (w *writer) eventsPending() bool {
@@ -188,69 +164,17 @@ func (w *writer) sendEvents() bool {
 	return true
 }
 
-// sendRetransmit replays exactly one batch from the ack watermark. The next
-// RTO starts at the same place until the hub acks that batch, so a lost batch
-// is retried on its own instead of burying the link under the whole log. The
-// send cursor only moves forward: an entry written here need not be sent again
-// by the normal path.
-func (w *writer) sendRetransmit() bool {
-	if w.s.up.isPaused() {
-		return false
-	}
-	entries := w.s.up.entriesAfter(w.s.up.acked())
-	if len(entries) == 0 {
-		return false
-	}
-	payload, _, last, err := w.buildEvents(entries)
-	if err != nil {
-		w.fail(wire.CloseUnreadable, err)
-		return true
-	}
-	if err := w.writeFrame(payload); err != nil {
-		log.Printf("[hub-client] 上行重传失败: %v", err)
-		w.fail(reasonOfError(err), err)
-		return true
-	}
-	if cur := w.sent.Load(); last > cur {
-		w.sent.Store(last)
-	}
-	select {
-	case w.progress <- struct{}{}:
-	default:
-	}
-	return true
-}
-
-// sendRelay writes one queued answer chunk. A transport with a relay plane
-// (QUIC request streams) keeps that framing untouched; WebSocket multiplexes
-// the chunk on the one socket as a normal frame.
+// WebSocket multiplexes relay chunks on the same stream as events.
 func (w *writer) sendRelay(r relaySend) bool {
 	w.relayTurn = false
-	w.busy.Store(true)
-	var err error
-	if rs, ok := w.tr.(relaySender); ok {
-		err = rs.SendRelay(r.reqID, r.payload, r.final)
-	} else {
-		err = w.writeFrame(r.payload)
-	}
-	w.busy.Store(false)
-	if err != nil {
-		log.Printf("[hub-client] 中转响应写入失败 reqId=%s: %v", r.reqID, err)
+	out := w.s.c.relayOutbox
+	if err := w.writeFrame(r.payload); err != nil {
+		out.releaseSend(r.reqID, r.seq)
 		w.fail(reasonOfError(err), err)
 		return true
 	}
-	w.s.c.relayOutbox.markSent(r.reqID, r.seq)
+	out.completeSend(r.reqID, r.seq)
 	return true
-}
-
-// sendRelayRepair resends the oldest unacked chunk of the oldest answer. It is
-// the RTO path, so it never replays a whole answer.
-func (w *writer) sendRelayRepair() bool {
-	r, ok := w.s.c.relayOutbox.repair()
-	if !ok {
-		return false
-	}
-	return w.sendRelay(r)
 }
 
 // writeFrame sends one complete logical frame: text when it is small and
@@ -331,8 +255,14 @@ func (w *writer) buildEvents(entries []wire.Entry) ([]byte, int, uint64, error) 
 // but the transport's own write.
 func (w *writer) flushControl() bool {
 	w.ctrlMu.Lock()
-	payload := w.ctrl
-	w.ctrl = nil
+	var payload []byte
+	if len(w.probes) > 0 {
+		payload = w.probes[0]
+		w.probes = w.probes[1:]
+	} else {
+		payload = w.ctrl
+		w.ctrl = nil
+	}
 	w.ctrlMu.Unlock()
 	if payload == nil {
 		return false
@@ -353,6 +283,19 @@ func (w *writer) postControl(payload []byte) {
 	w.pump()
 }
 
+// Probes and their echoes carry a specific nonce and cannot coalesce.
+func (w *writer) postProbe(payload []byte) {
+	w.ctrlMu.Lock()
+	if len(w.probes) >= 16 {
+		w.ctrlMu.Unlock()
+		w.fail(wire.CloseOverflow, fmt.Errorf("probe queue full"))
+		return
+	}
+	w.probes = append(w.probes, payload)
+	w.ctrlMu.Unlock()
+	w.pump()
+}
+
 // pump wakes the writer after new work was queued, and the relay lane when
 // this transport writes relay chunks off the writer.
 func (w *writer) pump() {
@@ -365,9 +308,12 @@ func (w *writer) pump() {
 	}
 }
 
-// requestRetransmit asks the writer to replay the oldest unacked batch.
-func (w *writer) requestRetransmit() {
-	w.retransmit.Store(true)
+func (w *writer) requestRelayRepair() {
+	if w.relay != nil {
+		w.relay.requestRepair()
+		return
+	}
+	w.repair.Store(true)
 	w.pump()
 }
 

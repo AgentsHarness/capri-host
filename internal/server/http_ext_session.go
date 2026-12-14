@@ -1,9 +1,10 @@
 package server
 
 import (
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 	"net/http"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 )
 
 // http_ext_session.go — 会话扩展端点：生命周期/元信息/历史摘要、插话（btw/interject/feedback）、子代理查询。
@@ -15,11 +16,7 @@ import (
 // (client-supplied seeds) is forwarded as the session/resume params `_meta`
 // (the session-load analog), omitted when absent.
 func (s *Server) handleSessionResume(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string         `json:"sessionId"`
-		Cwd       string         `json:"cwd"`
-		Meta      map[string]any `json:"meta,omitempty"`
-	}
+	var body capri.LoadRequest
 	if !readBody(w, r, &body) {
 		return
 	}
@@ -38,9 +35,7 @@ func (s *Server) handleSessionResume(w http.ResponseWriter, r *http.Request) {
 // handleSessionClose — POST /api/session-close {sessionId?} → CloseSession。
 // sessionId 缺省为活动会话。
 func (s *Server) handleSessionClose(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-	}
+	var body capri.Target
 	if !readBody(w, r, &body) {
 		return
 	}
@@ -53,26 +48,6 @@ func (s *Server) handleSessionClose(w http.ResponseWriter, r *http.Request) {
 }
 
 // ── 会话 / 历史 / 子代理 ───────────────────────────────────────────────
-
-func (s *Server) handleSessionInfoExt(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	s.xaiCall(w, r, "x.ai/session/info", sessionKey(acp.WireSessionID, body.SessionID))
-}
-
-func (s *Server) handleSessionUsage(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	s.xaiCall(w, r, "x.ai/session/usage", sessionKey(acp.WireSessionID, body.SessionID))
-}
 
 // handleSessionSearch — {query, cwd?, limit?, offset?, includeContent?}
 // （camelCase，与 grok 侧 session_search.rs 一致）。
@@ -145,7 +120,7 @@ func (s *Server) handleBtw(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 question"})
 		return
 	}
-	params := sessionKey(acp.WireSessionID, body.SessionID)
+	params := sessionKey(grokapi.WireSessionID, body.SessionID)
 	params["question"] = body.Question
 	s.xaiCall(w, r, "x.ai/btw", params)
 }
@@ -162,7 +137,7 @@ func (s *Server) handleInterject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 text"})
 		return
 	}
-	params := sessionKey(acp.WireSessionID, body.SessionID)
+	params := sessionKey(grokapi.WireSessionID, body.SessionID)
 	params["text"] = body.Text
 	s.xaiCall(w, r, "x.ai/interject", params)
 }
@@ -203,7 +178,7 @@ func (s *Server) handleSubagentListRunning(w http.ResponseWriter, r *http.Reques
 	if !readBody(w, r, &body) {
 		return
 	}
-	s.xaiCall(w, r, "x.ai/subagent/list_running", sessionKey(acp.WireSessionID, body.SessionID))
+	s.xaiCall(w, r, "x.ai/subagent/list_running", sessionKey(grokapi.WireSessionID, body.SessionID))
 }
 
 // handleSessionShare — {sessionId?}；wire snake_case（session_id），空则填活动会话。
@@ -214,7 +189,7 @@ func (s *Server) handleSessionShare(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	s.xaiCall(w, r, "x.ai/share_session", sessionKey(acp.WireSessionIDS, body.SessionID))
+	s.xaiCall(w, r, "x.ai/share_session", sessionKey(grokapi.WireSessionIDS, body.SessionID))
 }
 
 // handleFeedback — {text}；wire 为 ClientFeedbackInput snake_case
@@ -385,7 +360,7 @@ func (s *Server) handleSessionLoadHistory(w http.ResponseWriter, r *http.Request
 	if !readBody(w, r, &body) {
 		return
 	}
-	res, err := s.bridge.SessionLoadHistory(r.Context(), body.BeforeID)
+	res, err := s.grok.SessionLoadHistory(r.Context(), body.BeforeID)
 	if err != nil {
 		writeAgentError(w, "x.ai/session/load_history", err)
 		return
@@ -468,12 +443,8 @@ func (s *Server) handleSubagentGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerExtSessionRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtSessionRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/session-resume", s.handleSessionResume)
-	mux.HandleFunc("POST /api/session-close", s.handleSessionClose)
+func (s *Server) registerExtSessionRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/session-load-history", s.handleSessionLoadHistory)
-	mux.HandleFunc("POST /api/session/info", s.handleSessionInfoExt)
-	mux.HandleFunc("POST /api/session/usage", s.handleSessionUsage)
 	mux.HandleFunc("POST /api/session/search", s.handleSessionSearch)
 	mux.HandleFunc("POST /api/sessions/list", s.handleSessionsList)
 	mux.HandleFunc("POST /api/prompt-history", s.handlePromptHistory)
@@ -492,7 +463,5 @@ func (s *Server) registerExtSessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/session-resolve-worktree-resume", s.handleSessionResolveWorktreeResume)
 	mux.HandleFunc("POST /api/session-rehydrate", s.handleSessionRehydrate)
 	mux.HandleFunc("POST /api/session-summaries/session-list", s.handleSessionSummariesSessionList)
-	mux.HandleFunc("POST /api/session-summaries/workspace-list", s.handleSessionSummariesWorkspaceList)
-	mux.HandleFunc("POST /api/session-summaries/workspace-list-recent", s.handleSessionSummariesWorkspaceListRecent)
 	mux.HandleFunc("POST /api/subagent/get", s.handleSubagentGet)
 }

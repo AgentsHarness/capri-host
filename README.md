@@ -5,7 +5,7 @@
 <h1 align="center">Capri Host</h1>
 
 <p align="center">
-  <strong>连接你的 Grok Agent</strong><br />
+  <strong>连接这台设备上的编程 Agent</strong><br />
   <em>Capricorn · AgentsHarness 的第一颗星座</em>
 </p>
 
@@ -20,13 +20,15 @@
 
 [AgentsHarness](https://github.com/AgentsHarness) 让你随时随地远程使用 Agents。
 
-**Capri**（Capricorn）是 [Grok Build](https://x.ai/cli) 的具体适配项目，我们基于 ACP 协议，搭配 capri-fe、capri-hub 实现远程 Agent 控制。
+**Capri** 支持在同一台设备上同时使用 Pi 和 Grok Build。另有显式启用的 DeepSeek Harness、Codex 实验适配。新建对话时选择运行时，历史会话按原来的运行时恢复。配置和已知限制见 [多运行时指南](docs/runtimes.md)。
+
+接入 Agent 或开发客户端请阅读 [Capri 会话与运行时协议](docs/capri-protocol.md)。
 
 一个进程、一个端口，同时提供 **Web 界面** 和接口。macOS 上还提供一个菜单栏应用，负责 Host 启停、日志和设置入口，配置本身在网页设置页完成。
 
 ```
-浏览器  ──本机──▶  Capri-host :8765  ──▶  grok
-浏览器  ──远程──▶  capri-hub        ──▶  Capri-host × N  ──▶  grok
+浏览器  ──本机──▶  Capri-host :8765  ──▶  Pi / Grok / DSH / Codex
+浏览器  ──远程──▶  capri-hub        ──▶  Capri-host × N  ──▶  各自的运行时
 ```
 
 ## 截图
@@ -35,7 +37,7 @@
 
 ## 快速开始
 
-1、安装并登录 [`Grok Build`](https://x.ai/cli)（或设置 `XAI_API_KEY`）。
+1、安装 Pi 并配置模型，或安装并登录 [Grok Build](https://x.ai/cli)。只使用 Pi 的设备可直接启动 Host。Pi 默认以当前系统用户的权限执行工具，远程使用前请阅读[工具审批](docs/runtimes.md)。
 
 2、从 [Releases](https://github.com/AgentsHarness/capri-host/releases) 里选一种装上。
 

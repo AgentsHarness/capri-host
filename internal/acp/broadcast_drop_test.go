@@ -56,19 +56,3 @@ func TestBroadcastGradedDrop(t *testing.T) {
 		}
 	}
 }
-
-func TestDroppableEventType(t *testing.T) {
-	for _, s := range []string{"chunk", "thought", "user_chunk", "gen_rate", "log"} {
-		if !droppableEventType(s) {
-			t.Errorf("%q should be droppable", s)
-		}
-	}
-	for _, s := range []string{"done", "turn_completed", "client_request", "error", "sessions_changed"} {
-		if droppableEventType(s) {
-			t.Errorf("%q must be critical", s)
-		}
-	}
-	if droppableEventType(42) || droppableEventType(nil) {
-		t.Error("non-string types must be critical")
-	}
-}

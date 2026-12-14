@@ -3,6 +3,8 @@ package acp
 import (
 	"fmt"
 	"unicode/utf8"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ─────────────────────────────────────────────────────────────────────
@@ -26,9 +28,9 @@ import (
 // ─────────────────────────────────────────────────────────────────────
 
 const (
-	DetailFull = "full"
-	DetailLite = "lite"
-	DetailMeta = "meta"
+	DetailFull = session.DetailFull
+	DetailLite = session.DetailLite
+	DetailMeta = session.DetailMeta
 )
 
 const (
@@ -143,6 +145,7 @@ var liteRawInputKeep = map[string]bool{
 // liteParamsMetaKeep：FE 回放真读的 params._meta 键。
 var liteParamsMetaKeep = map[string]bool{
 	"agentTimestampMs": true,
+	"promptId":         true,
 	"turnStartMs":      true,
 	"streamStartMs":    true,
 	"totalTokens":      true,
@@ -177,7 +180,8 @@ func (a *liteAcc) note(_ string, removed int) {
 	}
 }
 
-func applyUpdatesDetail(page *UpdatesPage, o SessionUpdatesOpts) {
+// ApplyUpdatesDetail projects normalized, request-local timeline envelopes in place.
+func ApplyUpdatesDetail(page *UpdatesPage, o SessionUpdatesOpts) {
 	switch o.Detail {
 	case DetailLite:
 		page.Projected = DetailLite

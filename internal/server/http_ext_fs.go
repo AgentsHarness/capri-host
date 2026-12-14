@@ -187,7 +187,7 @@ func (s *Server) handleSearchFuzzyClose(w http.ResponseWriter, r *http.Request) 
 }
 
 // registerExtFSRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtFSRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtFSRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/fs/list", s.handleFSList)
 	mux.HandleFunc("POST /api/fs/read-file", s.handleFSReadFile)
 	mux.HandleFunc("POST /api/fs/exists", s.handleFSExists)

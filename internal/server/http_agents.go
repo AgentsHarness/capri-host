@@ -113,7 +113,7 @@ func (s *Server) handleAgentsDefault(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	if err := s.bridge.SetConfigAgentName(strings.TrimSpace(body.Name)); err != nil {
+	if err := s.grok.SetConfigAgentName(strings.TrimSpace(body.Name)); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -132,7 +132,7 @@ func (s *Server) handleAgentsToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 enabled"})
 		return
 	}
-	if err := s.bridge.SetSubagentToggle(strings.TrimSpace(body.Name), *body.Enabled); err != nil {
+	if err := s.grok.SetSubagentToggle(strings.TrimSpace(body.Name), *body.Enabled); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -191,7 +191,7 @@ func (s *Server) handlePersonasDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-func (s *Server) registerAgentRoutes(mux *http.ServeMux) {
+func (s *Server) registerAgentRoutes(mux extensionRoutes) {
 	mux.HandleFunc("GET /api/agents", s.handleAgentsList)
 	mux.HandleFunc("POST /api/agents/default", s.handleAgentsDefault)
 	mux.HandleFunc("POST /api/agents/toggle", s.handleAgentsToggle)
@@ -201,7 +201,7 @@ func (s *Server) registerAgentRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) grokDir() (string, error) {
-	path, err := s.bridge.ConfigTOMLPath()
+	path, err := s.grok.ConfigTOMLPath()
 	if err != nil {
 		return "", err
 	}

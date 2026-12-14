@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── 单会话聚合统计（composer 状态条数据源）────────────────────────────
@@ -48,20 +50,8 @@ import (
 
 // SessionStats 是一次单会话聚合的结果（字段全 optional 语义：老数据
 // 缺 _meta 时 toolDurationMs / firstTokenAvgMs 省略，前端显示 '—'）。
-type SessionStats struct {
-	Turns            int64   `json:"turns"`
-	Steps            int64   `json:"steps"`
-	LLMDurationMs    int64   `json:"llmDurationMs"`
-	ToolDurationMs   int64   `json:"toolDurationMs,omitempty"`
-	FirstTokenAvgMs  int64   `json:"firstTokenAvgMs,omitempty"`
-	TokensPerSec     float64 `json:"tokensPerSec,omitempty"`
-	CacheHitRate     float64 `json:"cacheHitRate"`
-	InputTokens      int64   `json:"inputTokens"`
-	OutputTokens     int64   `json:"outputTokens"`
-	TotalTokens      int64   `json:"totalTokens"`
-	CachedReadTokens int64   `json:"cachedReadTokens"`
-	ModelCalls       int64   `json:"modelCalls"`
-}
+type SessionStats = session.Stats
+type ContextUsage = session.ContextUsage
 
 // stats 是扫描过程中的累计器。
 type sessionStatsAccumulator struct {

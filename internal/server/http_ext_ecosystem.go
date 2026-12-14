@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
 )
 
 // http_ext_ecosystem.go — skills / plugins / hooks / marketplace / workflows / commands 扩展生态端点。
@@ -109,7 +109,7 @@ func (s *Server) handlePluginsList(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	s.xaiCall(w, r, "x.ai/plugins/list", sessionKey(acp.WireSessionID, body.SessionID))
+	s.xaiCall(w, r, "x.ai/plugins/list", sessionKey(grokapi.WireSessionID, body.SessionID))
 }
 
 // handlePluginsAction — {sessionId?, action}；action 为 grok 侧 tagged 对象
@@ -126,7 +126,7 @@ func (s *Server) handlePluginsAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 action"})
 		return
 	}
-	params := sessionKey(acp.WireSessionID, body.SessionID)
+	params := sessionKey(grokapi.WireSessionID, body.SessionID)
 	params["action"] = body.Action
 	s.xaiCall(w, r, "x.ai/plugins/action", params)
 }
@@ -142,7 +142,7 @@ func (s *Server) handleHooksList(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	s.xaiCall(w, r, "x.ai/hooks/list", sessionKey(acp.WireSessionID, body.SessionID))
+	s.xaiCall(w, r, "x.ai/hooks/list", sessionKey(grokapi.WireSessionID, body.SessionID))
 }
 
 func (s *Server) handleHooksAction(w http.ResponseWriter, r *http.Request) {
@@ -157,7 +157,7 @@ func (s *Server) handleHooksAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 action"})
 		return
 	}
-	params := sessionKey(acp.WireSessionID, body.SessionID)
+	params := sessionKey(grokapi.WireSessionID, body.SessionID)
 	params["action"] = body.Action
 	s.xaiCall(w, r, "x.ai/hooks/action", params)
 }
@@ -189,7 +189,7 @@ func (s *Server) handleWorkflowsList(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	s.xaiCall(w, r, "x.ai/workflows/list", sessionKey(acp.WireSessionID, body.SessionID))
+	s.xaiCall(w, r, "x.ai/workflows/list", sessionKey(grokapi.WireSessionID, body.SessionID))
 }
 
 func (s *Server) handleCommandsList(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +199,7 @@ func (s *Server) handleCommandsList(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	s.xaiCall(w, r, "x.ai/commands/list", sessionKey(acp.WireSessionID, body.SessionID))
+	s.xaiCall(w, r, "x.ai/commands/list", sessionKey(grokapi.WireSessionID, body.SessionID))
 }
 
 // ── 技能（x.ai/skills/reset、config）──────────────────────────────────
@@ -261,7 +261,7 @@ func (s *Server) handlePluginsNotifyUpdates(w http.ResponseWriter, r *http.Reque
 }
 
 // registerExtEcosystemRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtEcosystemRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtEcosystemRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/skills/list", s.handleSkillsList)
 	mux.HandleFunc("POST /api/skills/toggle", s.handleSkillsToggle)
 	mux.HandleFunc("POST /api/skills/add", s.handleSkillsAdd)

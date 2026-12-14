@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/AgentsHarness/capri-host/internal/procattr"
 	"log"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/gitinfo"
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 func (b *Bridge) onAgentMessage(msg map[string]any) {
@@ -308,69 +307,9 @@ func (b *Bridge) applyCurrentModeUpdateLocked(sid string, update map[string]any)
 
 // ── session history (x.ai/session/updates) ───────────────────────
 
-// UpdatesPage is one page of a session's stored updates (message history).
-// Each element of Updates is the full JSONL storage envelope
-// {timestamp, method, params}, as returned by the x.ai/session/updates
-// extension.
-//
-// PromptStarts is the agent-side index of every user-message turn start
-// (line offsets in updates.jsonl). Present on turnIndex responses; the
-// FE uses it for per-turn history paging (load one previous user turn).
-// Empty/nil when the agent omitted it (offset/limit pages, older agents).
-type UpdatesPage struct {
-	Updates      []any `json:"updates"`
-	TotalCount   int   `json:"totalCount"`
-	HasMore      bool  `json:"hasMore"`
-	PromptStarts []int `json:"promptStarts,omitempty"`
-	// PromptPreviews 与 PromptStarts 平行：每个存活轮次的首行预览（轮次
-	// 目录用）。只在本地归一化路径可用（透传路径无该键 → FE 回退为「已
-	// 加载轮才有预览」）。见 session_history.go turnIndexesOf。
-	PromptPreviews []string `json:"promptPreviews,omitempty"`
-	// Btw：/btw 侧问回放记录（btw_history.jsonl；只在本地归一化路径可用，
-	// agent 透传路径不带）。不占 msgSeq 空间，分页游标不受影响。
-	Btw []SessionBtw `json:"btw,omitempty"`
-	// Projected / OmittedBytes 是 lite 投影的能力回显（契约 [B]，见
-	// lite.go）：只在投影真正生效时非空，由 handler 决定回不回相应键。
-	// json:"-"：本页从不整体序列化（handler 现拼响应），不给任何出口
-	// 多出键的机会。
-	Projected    string `json:"-"`
-	OmittedBytes int64  `json:"-"`
-}
-
-// SessionBtw 是一条 /btw 侧问的回放记录，由 host 从 agent 落盘的
-// btw_history.jsonl（xai-grok-shell persistence::BtwEntry，camelCase）读出。
-// AfterMsgSeq 是时间线插入锚点：askedAt 之前最近一条信封的 msgSeq；-1 =
-// 早于全部信封（置顶）。FE 按「msgSeq ≤ 锚点的最后一条之后」拼接。
-type SessionBtw struct {
-	BtwSessionId string `json:"btwSessionId"`
-	AskedAt      int64  `json:"askedAt"` // epoch ms
-	Question     string `json:"question"`
-	Answer       string `json:"answer,omitempty"`
-	Err          string `json:"error,omitempty"`
-	Success      bool   `json:"success"`
-	Model        string `json:"model,omitempty"`
-	AfterMsgSeq  int    `json:"afterMsgSeq"`
-}
-
-// SessionUpdatesOpts carries the optional x.ai/session/updates request
-// fields (extensions/session_updates.rs Request, camelCase): offset/limit
-// keep the existing pagination, stream delivers the updates as chunked
-// notifications (agent replies {totalCount, chunkCount, …}), chunkSize
-// sets the updates per chunk (default 64), turnIndex tails by user-message
-// turn count. Zero values are omitted — the wire shape for the existing
-// callers is unchanged.
-type SessionUpdatesOpts struct {
-	Offset    *int64
-	Limit     *int
-	Stream    bool
-	ChunkSize *int
-	TurnIndex *int
-	// Detail 是 host 侧响应投影档位（见 lite.go）："lite" 是首屏时间线
-	// （合成工具信封、thought 占位、丢掉正文），"meta" 连信封都不回，
-	// "full"/缺省/未知值 = 今天的逐字节原样行为。它不上 agent 的 wire
-	// （agent 不认识该字段），只在 Bridge.SessionUpdates 出口生效。
-	Detail string
-}
+type UpdatesPage = session.UpdatesPage
+type SessionBtw = session.SessionBtw
+type SessionUpdatesOpts = session.SessionUpdatesOpts
 
 // SessionUpdates fetches a session's stored updates (message history). Each
 // element of the result is the full storage envelope {timestamp, method,
@@ -396,7 +335,7 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 	if !o.Stream {
 		page, err := b.localUpdatesPage(sessionID, cwd, o)
 		if err == nil {
-			applyUpdatesDetail(&page, o)
+			ApplyUpdatesDetail(&page, o)
 			log.Printf("[Capri-host] session updates served locally (msgSeq total=%d promptStarts=%d)", page.TotalCount, len(page.PromptStarts))
 			return page, nil
 		}
@@ -462,7 +401,7 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 	// 信封不走这个响应（以 session_updates_chunk 推流），没有可裁的页，
 	// 因此不回显 projected —— FE 按 host 不支持 lite 处理。
 	if !o.Stream {
-		applyUpdatesDetail(&page, o)
+		ApplyUpdatesDetail(&page, o)
 	}
 	return page, nil
 }
@@ -501,7 +440,7 @@ func (b *Bridge) GitInfo(ctx context.Context, sessionID, cwd string) (map[string
 	// may not have emitted git_head_changed yet.
 	isWorktree, mainRepo := b.stashedWorktree(sessionID, cwd)
 	if !isWorktree && mainRepo == "" {
-		isWorktree, mainRepo = probeWorktree(cwd)
+		isWorktree, mainRepo = gitinfo.ProbeWorktree(cwd)
 	}
 	out["isWorktree"] = isWorktree
 	out["mainRepo"] = mainRepo
@@ -525,97 +464,4 @@ func (b *Bridge) stashedWorktree(sessionID, cwd string) (bool, string) {
 		return false, ""
 	}
 	return s.gitWorktree, s.gitMainRepo
-}
-
-// probeWorktree reports whether cwd lives in a grok worktree and, if so,
-// the main repo path (shortened to ~/… under $HOME). Mirrors the TUI's
-// get_worktree_info minus the worktree metadata DB (a Go-side read of the
-// Rust DB format is deferred): the standalone-clone marker is checked first
-// (priority, matching the TUI), then the linked-worktree check
-// (git-dir != common-dir ⇒ worktree).
-func probeWorktree(cwd string) (bool, string) {
-	if main, ok := grokMarkerMainRepo(cwd); ok {
-		return true, shortenHome(main)
-	}
-	// rev-parse 的这两个输出可能一个是绝对路径、一个是相对 cwd 的（在主仓库的
-	// 子目录里查询时 git 就是这么给的），直接比字符串会把「主仓库的子目录」误判
-	// 成 linked worktree——先各自规范化成绝对路径再比。
-	gitDir := absFromCwd(cwd, runGit(cwd, "rev-parse", "--git-dir"))
-	commonDir := absFromCwd(cwd, runGit(cwd, "rev-parse", "--git-common-dir"))
-	if gitDir == "" || commonDir == "" || gitDir == commonDir {
-		return false, ""
-	}
-	return true, shortenHome(filepath.Dir(commonDir))
-}
-
-// absFromCwd normalizes a path printed by git (which may be relative to the
-// query cwd) into an absolute, symlink-resolved path so two of them can be
-// compared. macOS resolves /var → /private/var, so without EvalSymlinks the
-// absolute form and the cwd-relative form of the same `.git` still differ.
-func absFromCwd(cwd, p string) string {
-	if p == "" {
-		return ""
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(cwd, p)
-	}
-	p = filepath.Clean(p)
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	return p
-}
-
-// grokMarkerMainRepo walks up from cwd looking for a `.git` directory that
-// carries the standalone-clone back-pointer `grok-worktree-source` (written
-// by the fast-worktree copy; the content is the source repo root). The scan
-// stops at the first existing `.git` — a nested independent repo must not
-// inherit its parent's marker (matches the TUI's ancestor walk).
-func grokMarkerMainRepo(cwd string) (string, bool) {
-	dir := filepath.Clean(cwd)
-	for {
-		if contents, err := os.ReadFile(filepath.Join(dir, ".git", "grok-worktree-source")); err == nil {
-			if trimmed := strings.TrimSpace(string(contents)); trimmed != "" {
-				return trimmed, true
-			}
-		}
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return "", false
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", false
-		}
-		dir = parent
-	}
-}
-
-// shortenHome tilde-collapses a path under $HOME to `~/…`, with a
-// component-prefix guard (`/Users/dev` must not match `/Users/dev2`).
-// Paths outside $HOME are returned verbatim.
-func shortenHome(path string) string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return path
-	}
-	rel, err := filepath.Rel(home, path)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "~/" + rel
-	}
-	return path
-}
-
-// runGit executes git plumbing in cwd and returns trimmed stdout ("" on
-// failure — non-repo, detached plumbing errors, etc.).
-func runGit(cwd string, args ...string) string {
-	cmd := exec.Command("git", append([]string{"-C", cwd}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
-	// Output is captured, so no window is needed — and this runs often enough
-	// that an unsuppressed console would flash repeatedly under the GUI build.
-	procattr.HideConsole(cmd)
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }

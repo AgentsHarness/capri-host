@@ -1,6 +1,10 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
 
 // ── Token 用量聚合报告（宿主侧统计，非 x.ai 直通）─────────────────────
 //
@@ -13,17 +17,15 @@ import "net/http"
 // sessions, total, byModel}}。
 
 func (s *Server) handleUsageReport(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Cwd       string `json:"cwd,omitempty"`
-		SessionID string `json:"sessionId,omitempty"`
-		From      int64  `json:"from,omitempty"`
-		To        int64  `json:"to,omitempty"`
-	}
+	var body capri.ReportRequest
 	if !readBody(w, r, &body) {
 		return
 	}
 	rep, err := s.bridge.UsageReport(r.Context(), body.Cwd, body.SessionID, body.From, body.To)
 	if err != nil {
+		if writeProtocolError(w, err) {
+			return
+		}
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -32,5 +34,5 @@ func (s *Server) handleUsageReport(w http.ResponseWriter, r *http.Request) {
 
 // registerUsageRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerUsageRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/usage-report", s.handleUsageReport)
+	mux.HandleFunc("POST "+capri.ReportPath, s.handleUsageReport)
 }

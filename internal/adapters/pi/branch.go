@@ -1,0 +1,195 @@
+package pi
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+)
+
+// Even opening a Pi session can migrate entries or append missing settings.
+// Run branch operations on a private snapshot, never the live peer or file.
+func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, action, entryID string) (protocol.BranchResult, error) {
+	var out protocol.BranchResult
+	command := object{}
+	switch action {
+	case "list":
+		command["type"] = "get_fork_messages"
+	case "tree":
+		command["type"] = "get_tree"
+	case "clone":
+		command["type"] = "clone"
+	case "fork":
+		command["type"], command["entryId"] = "fork", entryID
+	default:
+		return out, protocol.ErrInvalid
+	}
+	if source.Limit == 0 && source.File != "" {
+		info, err := os.Stat(source.File)
+		if err == nil {
+			source.Limit = info.Size()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return out, err
+		}
+	}
+	if source.Limit == 0 {
+		switch action {
+		case "list":
+			out.Data = object{"messages": []any{}}
+		case "tree":
+			out.Data = object{"tree": []any{}, "leafId": nil}
+		default:
+			return out, fmt.Errorf("%w，请先保存一轮对话", protocol.ErrConflict)
+		}
+		return out, nil
+	}
+	dir, err := os.MkdirTemp("", "capri-pi-branch-*")
+	if err != nil {
+		return out, err
+	}
+	defer os.RemoveAll(dir)
+	snapshot := filepath.Join(dir, "source.jsonl")
+	if err := copySnapshot(source, snapshot); err != nil {
+		return out, err
+	}
+	args := []string{"--mode", "rpc", "--session", snapshot, "--session-dir", dir,
+		"--offline", "--no-tools", "--no-extensions", "--no-context-files", "--no-mcp", "--no-approve"}
+	client, err := stdio.Spawn(driver.Bin, source.Cwd, driver.Env, args, func(*stdio.Client, object) {})
+	if err != nil {
+		return out, err
+	}
+	defer client.Close()
+	state, err := client.Call(ctx, object{"type": "get_state"})
+	if err != nil {
+		return out, err
+	}
+	if state["sessionId"] != source.NativeID || state["sessionFile"] != snapshot {
+		return out, protocol.ErrConflict
+	}
+	result, err := client.Call(ctx, command)
+	if err != nil {
+		if action == "fork" && strings.Contains(err.Error(), "Invalid entry ID for forking") {
+			return out, fmt.Errorf("%w，分支起点不是有效的用户消息", protocol.ErrInvalid)
+		}
+		return out, err
+	}
+	if action == "list" || action == "tree" {
+		out.Data = result
+		return out, nil
+	}
+	if result["cancelled"] != false {
+		return out, fmt.Errorf("%w，Pi 已取消分支操作", protocol.ErrConflict)
+	}
+	state, err = client.Call(ctx, object{"type": "get_state"})
+	if err != nil {
+		return out, err
+	}
+	id, file := stdio.Text(state["sessionId"]), stdio.Text(state["sessionFile"])
+	if id == "" || id == source.NativeID || file == snapshot || filepath.Dir(file) != dir || filepath.Ext(file) != ".jsonl" {
+		return out, protocol.ErrConflict
+	}
+	nativeCwd, err := filepath.EvalSymlinks(source.Cwd)
+	if err != nil {
+		return out, err
+	}
+	child := protocol.DiscoveredSession{HistorySource: protocol.HistorySource{ID: sessionID(nativeCwd, id), NativeID: id,
+		Cwd: nativeCwd, File: filepath.Join(filepath.Dir(source.File), filepath.Base(file))}, Title: stdio.Text(state["sessionName"])}
+	child.Limit, err = saveBranch(ctx, client, file, source.File, child.HistorySource)
+	if err != nil {
+		return out, err
+	}
+	// Discovery hashes the native header; the host keeps its original workspace alias.
+	child.Cwd = source.Cwd
+	out.Session = &child
+	if action == "fork" {
+		out.Data = object{"text": stdio.Text(result["text"])}
+	}
+	return out, nil
+}
+
+func copySnapshot(source protocol.HistorySource, path string) error {
+	in, err := os.Open(source.File)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	reader := bufio.NewReaderSize(io.LimitReader(in, source.Limit), 512<<10)
+	first, err := reader.ReadSlice('\n')
+	var header object
+	if err != nil || json.Unmarshal(first, &header) != nil || header["type"] != "session" || header["id"] != source.NativeID || !sameWorkspace(header["cwd"], source.Cwd) {
+		return errors.New("Pi 会话头与索引不匹配")
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err = file.Write(first); err == nil {
+		_, err = io.CopyN(file, reader, source.Limit-int64(len(first)))
+	}
+	return errors.Join(err, file.Close())
+}
+
+// Restore the real parent link instead of retaining the temporary snapshot.
+// Pi defers creating a file until the first conversation message, so a fork
+// before the first prompt must retain the in-memory settings via get_entries.
+func saveBranch(ctx context.Context, client *stdio.Client, path, parent string, child protocol.HistorySource) (size int64, err error) {
+	var entries io.Reader
+	var header object
+	in, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		data, err := client.Call(ctx, object{"type": "get_entries"})
+		if err != nil {
+			return 0, err
+		}
+		raw, ok := data["entries"].([]any)
+		if !ok {
+			return 0, protocol.ErrConflict
+		}
+		header = object{"type": "session", "version": 3, "id": child.NativeID, "cwd": child.Cwd, "timestamp": time.Now().UTC().Format(time.RFC3339Nano)}
+		var lines strings.Builder
+		encoder := json.NewEncoder(&lines)
+		for _, entry := range raw {
+			if err := encoder.Encode(entry); err != nil {
+				return 0, err
+			}
+		}
+		entries = strings.NewReader(lines.String())
+	} else if err != nil {
+		return 0, err
+	} else {
+		defer in.Close()
+		reader := bufio.NewReaderSize(in, 512<<10)
+		line, err := reader.ReadSlice('\n')
+		if err != nil || json.Unmarshal(line, &header) != nil || header["type"] != "session" || header["id"] != child.NativeID || !sameWorkspace(header["cwd"], child.Cwd) {
+			return 0, protocol.ErrConflict
+		}
+		entries = reader
+	}
+	header["parentSession"], header["cwd"] = parent, child.Cwd
+	out, err := os.OpenFile(child.File, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		err = errors.Join(err, out.Close())
+		if err != nil {
+			os.Remove(child.File)
+		}
+	}()
+	if err := json.NewEncoder(out).Encode(header); err != nil {
+		return 0, err
+	}
+	if _, err := io.Copy(out, entries); err != nil {
+		return 0, err
+	}
+	return out.Seek(0, io.SeekCurrent)
+}

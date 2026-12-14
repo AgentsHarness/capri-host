@@ -157,13 +157,13 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(patch) > 0 {
-		if err := s.bridge.SetUiSettings(patch); err != nil {
+		if err := s.grok.SetUiSettings(patch); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 	}
 	if len(toolsetPatch) > 0 {
-		if err := s.bridge.SetToolsetSettings(toolsetPatch); err != nil {
+		if err := s.grok.SetToolsetSettings(toolsetPatch); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -174,8 +174,8 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) settingsTOMLPath() string {
-	if s.bridge != nil {
-		if p, err := s.bridge.ConfigTOMLPath(); err == nil && p != "" {
+	if s.grok != nil {
+		if p, err := s.grok.ConfigTOMLPath(); err == nil && p != "" {
 			return p
 		}
 	}

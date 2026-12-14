@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
 	"github.com/AgentsHarness/capri-hub/wire"
+	"github.com/AgentsHarness/capri-hub/wire/events"
 )
 
 // errOutboxOverflow means the critical entries alone no longer fit the uplink
@@ -201,7 +201,7 @@ func (o *outbox) enforceLocked() error {
 		if json.Unmarshal(e.Payload, &head) != nil {
 			continue
 		}
-		if !acp.IsDroppableEventType(head.Type) {
+		if !events.Droppable(head.Type) {
 			continue
 		}
 		if _, err := o.snd.ElideFrom(i, e.Seq, wire.TrimmedEvent(head.SessionID, e.Seq)); err != nil {

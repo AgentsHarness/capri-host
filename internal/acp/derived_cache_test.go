@@ -238,7 +238,7 @@ func TestBusyFlipBroadcastsRow(t *testing.T) {
 	b.sessions["s1"] = &SessionState{SessionID: "s1", Cwd: "/ws"}
 	b.mu.Unlock()
 
-	ch, unsub := b.bus.subscribe()
+	ch, unsub := b.bus.Subscribe()
 	defer unsub()
 
 	// 一条能证明在跑回合的 update → Busy 翻转 → 必须带行。

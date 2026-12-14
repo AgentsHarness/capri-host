@@ -40,7 +40,7 @@ func (s *Server) handleSetDefaultModel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 modelId"})
 		return
 	}
-	if err := s.bridge.DismissModelDefaultCampaigns(r.Context()); err != nil {
+	if err := s.grok.DismissModelDefaultCampaigns(r.Context()); err != nil {
 		log.Printf("[Capri-host] campaign dismiss 失败（配置仍会写入，活动可能继续覆盖默认模型）: %v", err)
 	}
 	if body.SessionID != "" {
@@ -53,7 +53,7 @@ func (s *Server) handleSetDefaultModel(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[Capri-host] %s", warning)
 		}
 	}
-	if err := s.bridge.SetDefaultModelConfig(body.ModelID, body.ReasoningEffort); err != nil {
+	if err := s.grok.SetDefaultModelConfig(body.ModelID, body.ReasoningEffort); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -62,7 +62,7 @@ func (s *Server) handleSetDefaultModel(w http.ResponseWriter, r *http.Request) {
 
 // handleCustomModels lists every `[model.<id>]` entry from config.toml.
 func (s *Server) handleCustomModels(w http.ResponseWriter, r *http.Request) {
-	models, err := s.bridge.ListCustomModels()
+	models, err := s.grok.ListCustomModels()
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -83,7 +83,7 @@ func (s *Server) handleCustomModelUpsert(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 id"})
 		return
 	}
-	if err := s.bridge.UpsertCustomModel(body.ID, body.Values); err != nil {
+	if err := s.grok.UpsertCustomModel(body.ID, body.Values); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -102,7 +102,7 @@ func (s *Server) handleCustomModelDelete(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 id"})
 		return
 	}
-	cleared, err := s.bridge.DeleteCustomModel(body.ID)
+	cleared, err := s.grok.DeleteCustomModel(body.ID)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -115,7 +115,7 @@ func (s *Server) handleCustomModelDelete(w http.ResponseWriter, r *http.Request)
 // happened — a reload failure only means the new model/default appears on
 // the next reload/restart, so it is logged rather than failing the request.
 func (s *Server) reloadModels(r *http.Request) bool {
-	if err := s.bridge.ReloadModels(r.Context()); err != nil {
+	if err := s.grok.ReloadModels(r.Context()); err != nil {
 		log.Printf("[Capri-host] 模型目录重载失败（配置已写入，将在下次重载/重启生效）: %v", err)
 		return false
 	}
@@ -125,7 +125,7 @@ func (s *Server) reloadModels(r *http.Request) bool {
 // handleModelFilters — POST /api/model-filters → `[models]` 的两个目录过滤
 // 名单（hidden_models / disabled_models），FE「目录过滤」区的回填来源。
 func (s *Server) handleModelFilters(w http.ResponseWriter, r *http.Request) {
-	filters, err := s.bridge.ListModelFilters()
+	filters, err := s.grok.ListModelFilters()
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -151,7 +151,7 @@ func (s *Server) handleSetModelFilters(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 hidden 或 disabled"})
 		return
 	}
-	cur, err := s.bridge.ListModelFilters()
+	cur, err := s.grok.ListModelFilters()
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -163,7 +163,7 @@ func (s *Server) handleSetModelFilters(w http.ResponseWriter, r *http.Request) {
 	if body.Disabled != nil {
 		next.Disabled = *body.Disabled
 	}
-	if err := s.bridge.SetModelFilters(next); err != nil {
+	if err := s.grok.SetModelFilters(next); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -176,7 +176,7 @@ func (s *Server) handleModelsList(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerModelRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerModelRoutes(mux *http.ServeMux) {
+func (s *Server) registerModelRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/models/list", s.handleModelsList)
 	mux.HandleFunc("POST /api/models", s.handleModelsList)
 	mux.HandleFunc("POST /api/set-default-model", s.handleSetDefaultModel)

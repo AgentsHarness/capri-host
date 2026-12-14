@@ -1,0 +1,121 @@
+package rpc
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+// The child speaks the two native protocols over real pipes. Unexpected
+// methods fail immediately, including creating a fresh thread on recovery.
+func TestMain(m *testing.M) {
+	if kind := os.Getenv("CAPRI_TEST_RPC_CHILD"); kind != "" {
+		serveRPC(kind, os.Getenv("CAPRI_TEST_RPC_RESUME") == "1")
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func serveRPC(kind string, resume bool) {
+	const native = "same-native-id"
+	out := json.NewEncoder(os.Stdout)
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var frame object
+		if json.Unmarshal(scanner.Bytes(), &frame) != nil {
+			return
+		}
+		params, _ := frame["params"].(object)
+		result := object{}
+		switch frame["method"] {
+		case "initialize":
+			result["protocolVersion"] = 1
+		case "initialized":
+			continue
+		case "thread/start", "thread/resume":
+			if kind != "codex" || resume != (frame["method"] == "thread/resume") || resume && params["threadId"] != native {
+				return
+			}
+			result = object{"thread": object{"id": native}, "model": "alpha", "reasoningEffort": "high"}
+		case "session/new", "session/resume":
+			if kind != "dsh" || resume != (frame["method"] == "session/resume") || resume && params["sessionId"] != native {
+				return
+			}
+			result = object{"sessionId": native, "configOptions": []any{object{"id": "model", "currentValue": "alpha"}}}
+		case "turn/start":
+			if params["threadId"] != native || params["model"] != "alpha" {
+				return
+			}
+			result = object{"turn": object{"id": "turn-native"}}
+			out.Encode(object{"method": "item/agentMessage/delta", "params": object{"threadId": native, "delta": "hello"}})
+			out.Encode(object{"method": "turn/completed", "params": object{"threadId": native, "turn": object{"id": "turn-native", "status": "completed"}}})
+		case "session/prompt":
+			if params["sessionId"] != native {
+				return
+			}
+			update := object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "hello"}}
+			out.Encode(object{"method": "session/update", "params": object{"sessionId": native, "update": update}})
+			result["stopReason"] = "end_turn"
+		default:
+			return
+		}
+		if out.Encode(object{"jsonrpc": "2.0", "id": frame["id"], "result": result}) != nil {
+			return
+		}
+	}
+}
+
+func TestNativeRPCResumeAndTurn(t *testing.T) {
+	for _, kind := range []string{"codex", "dsh"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			bin, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			driver := &Driver{Kind: kind, Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=" + kind}}
+			events := make(chan protocol.Event, 4)
+			sink := protocol.Sink{Emit: func(event protocol.Event) { events <- event }}
+			opts := protocol.OpenOptions{ID: "capri-id", Cwd: t.TempDir()}
+			first, opened, err := driver.Open(ctx, opts, sink)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first.Close()
+			if opened.NativeID != "same-native-id" || opened.Model != "alpha" {
+				t.Fatal(opened)
+			}
+			driver.Env = append(driver.Env, "CAPRI_TEST_RPC_RESUME=1")
+			opts.NativeID, opts.Model, opts.Effort = opened.NativeID, opened.Model, opened.Effort
+			second, restored, err := driver.Open(ctx, opts, sink)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer second.Close()
+			if restored != opened {
+				t.Fatalf("resume changed identity or model: %+v", restored)
+			}
+			prompt := protocol.Prompt{ID: "capri-turn", Blocks: []capri.ContentBlock{{"type": "text", "text": "hello"}}}
+			if err := second.Start(ctx, prompt); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []protocol.Kind{protocol.Text, protocol.Done} {
+				select {
+				case got := <-events:
+					if got.Type != want || want == protocol.Text && got.Text != "hello" {
+						t.Fatalf("expected %s, got %+v", want, got)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+		})
+	}
+}

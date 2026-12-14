@@ -3,13 +3,14 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"github.com/AgentsHarness/capri-host/internal/acp"
-	"github.com/AgentsHarness/capri-hub/wire"
 	"log"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/AgentsHarness/capri-hub/wire"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── event forwarding (bridge → uplink log) ────────────────────────────
@@ -20,7 +21,7 @@ import (
 func (c *Client) forwardLoop(ctx context.Context, bridge bridgeSource) {
 	ch, unsub := bridge.Subscribe()
 	defer unsub()
-	batch := make([]acp.Event, 0, 32)
+	batch := make([]capri.Event, 0, 32)
 	flush := func() {
 		if len(batch) == 0 {
 			return
@@ -31,7 +32,7 @@ func (c *Client) forwardLoop(ctx context.Context, bridge bridgeSource) {
 		// seq1 "abc". Batching (50ms / 32) still packs multiple events into
 		// one frame — that is not text merge.
 		evs := batch
-		batch = make([]acp.Event, 0, 32)
+		batch = make([]capri.Event, 0, 32)
 		// Trim BEFORE the log so a later replay sends the same placeholders
 		// instead of resurrecting payloads for sessions nobody is watching.
 		c.trimUnwatched(evs)
@@ -89,15 +90,15 @@ func (c *Client) forwardLoop(ctx context.Context, bridge bridgeSource) {
 	}
 }
 
-func cloneEvent(ev acp.Event) acp.Event {
-	out := make(acp.Event, len(ev))
+func cloneEvent(ev capri.Event) capri.Event {
+	out := make(capri.Event, len(ev))
 	for k, v := range ev {
 		out[k] = v
 	}
 	return out
 }
 
-func stripFullUpdate(ev acp.Event) {
+func stripFullUpdate(ev capri.Event) {
 	delete(ev, "fullUpdate")
 }
 

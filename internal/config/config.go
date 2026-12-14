@@ -17,8 +17,14 @@ const DefaultBindAddr = "127.0.0.1"
 type Config struct {
 	Port int
 	// BindAddr 是 HTTP 监听地址（BIND / HOST_BIND）。空 = DefaultBindAddr。
-	BindAddr string
-	GrokBin  string
+	BindAddr            string
+	GrokBin             string
+	PiBin               string
+	PiSessionsDir       string
+	PiApprovalExtension string
+	DefaultRuntime      string
+	CodexBin            string
+	DSHBin              string
 	// Hub relay mode: set HUB_URL to pair with capri-hub and serve
 	// requests through it (hub is the browser-facing endpoint).
 	HubURL      string
@@ -124,26 +130,32 @@ func merge(file File) Config {
 		bin = v
 	}
 	return Config{
-		Port:           port,
-		BindAddr:       bindAddr(file.Bind),
-		GrokBin:        resolveGrokBin(bin),
-		HubURL:         envOr("HUB_URL", strings.TrimSpace(file.HubURL)),
-		HubPairCode:    envOr("HUB_PAIR_CODE", strings.TrimSpace(file.HubPairCode)),
-		HostToken:      os.Getenv("HOST_TOKEN"),
-		HostID:         envOr("HOST_ID", strOr(strings.TrimSpace(file.HostID), DefaultHostID)),
-		HostName:       envOr("HOST_NAME", strOr(strings.TrimSpace(file.HostName), DefaultHostName)),
-		HubQUICPin:     strings.TrimSpace(envOr("HUB_QUIC_PIN", strings.TrimSpace(file.HubQUICPin))),
-		HubQUICHost:    strings.TrimSpace(envOr("HUB_QUIC_HOST", strings.TrimSpace(file.HubQUICHost))),
-		HubQUICDisable: envFlag("HUB_QUIC_DISABLE", file.HubQUICDisable),
-		AccessToken:    firstNonEmpty(os.Getenv("FE_TOKEN"), os.Getenv("ACCESS_TOKEN"), strings.TrimSpace(file.FEToken)),
-		ResidentCap:    envResidentCap(),
-		UsageLedger:    strings.TrimSpace(os.Getenv("USAGE_LEDGER")),
-		IdemFile:       envOr("RELAY_IDEMPOTENCY_FILE", filepath.Join(Dir(), "relay-idempotency.jsonl")),
-		Proxy:          proxyURL(os.Getenv("PROXY"), file.Proxy),
-		NoProxy:        envOr("NO_PROXY", strings.TrimSpace(file.NoProxy)),
-		AgentEnvVars:   file.AgentEnv,
-		AgentProxy:     boolPtr(envFlag("AGENT_PROXY", file.ShouldAgentProxy())),
-		HubProxy:       boolPtr(envFlag("HUB_PROXY", file.ShouldHubProxy())),
+		Port:                port,
+		BindAddr:            bindAddr(file.Bind),
+		GrokBin:             resolveGrokBin(bin),
+		PiBin:               envOr("PI_BIN", strOr(strings.TrimSpace(file.PiBin), "pi")),
+		PiSessionsDir:       envOr("CAPRI_PI_SESSIONS_DIR", strings.TrimSpace(file.PiSessionsDir)),
+		PiApprovalExtension: envOr("CAPRI_PI_APPROVAL_EXTENSION", strings.TrimSpace(file.PiApprovalExtension)),
+		DefaultRuntime:      envOr("CAPRI_DEFAULT_RUNTIME", strings.TrimSpace(file.DefaultRuntime)),
+		CodexBin:            envOr("CAPRI_CODEX_BIN", strings.TrimSpace(file.CodexBin)),
+		DSHBin:              envOr("CAPRI_DSH_BIN", strings.TrimSpace(file.DSHBin)),
+		HubURL:              envOr("HUB_URL", strings.TrimSpace(file.HubURL)),
+		HubPairCode:         envOr("HUB_PAIR_CODE", strings.TrimSpace(file.HubPairCode)),
+		HostToken:           os.Getenv("HOST_TOKEN"),
+		HostID:              envOr("HOST_ID", strOr(strings.TrimSpace(file.HostID), DefaultHostID)),
+		HostName:            envOr("HOST_NAME", strOr(strings.TrimSpace(file.HostName), DefaultHostName)),
+		HubQUICPin:          strings.TrimSpace(envOr("HUB_QUIC_PIN", strings.TrimSpace(file.HubQUICPin))),
+		HubQUICHost:         strings.TrimSpace(envOr("HUB_QUIC_HOST", strings.TrimSpace(file.HubQUICHost))),
+		HubQUICDisable:      envFlag("HUB_QUIC_DISABLE", file.HubQUICDisable),
+		AccessToken:         firstNonEmpty(os.Getenv("FE_TOKEN"), os.Getenv("ACCESS_TOKEN"), strings.TrimSpace(file.FEToken)),
+		ResidentCap:         envResidentCap(),
+		UsageLedger:         strings.TrimSpace(os.Getenv("USAGE_LEDGER")),
+		IdemFile:            envOr("RELAY_IDEMPOTENCY_FILE", filepath.Join(Dir(), "relay-idempotency.jsonl")),
+		Proxy:               proxyURL(os.Getenv("PROXY"), file.Proxy),
+		NoProxy:             envOr("NO_PROXY", strings.TrimSpace(file.NoProxy)),
+		AgentEnvVars:        file.AgentEnv,
+		AgentProxy:          boolPtr(envFlag("AGENT_PROXY", file.ShouldAgentProxy())),
+		HubProxy:            boolPtr(envFlag("HUB_PROXY", file.ShouldHubProxy())),
 	}
 }
 

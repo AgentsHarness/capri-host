@@ -1,4 +1,4 @@
-package acp
+package eventbus
 
 import (
 	"fmt"
@@ -11,7 +11,7 @@ import (
 // watermark and the FE's ordered delivery both read as "lost event". The body
 // is replaced, the number is not.
 func TestSlowSubscriberGetsPlaceholderNotHole(t *testing.T) {
-	b := NewBridge(GrokConfig{})
+	b := NewEventBus()
 	ch, unsub := b.Subscribe()
 	defer unsub()
 
@@ -22,7 +22,7 @@ func TestSlowSubscriberGetsPlaceholderNotHole(t *testing.T) {
 	}
 	const dropped = 8
 	for i := 0; i < dropped; i++ {
-		b.Broadcast(Event{"type": "chunk", "text": "body nobody will see", "sessionId": "s1"})
+		b.Publish(Event{"type": "chunk", "text": "body nobody will see", "sessionId": "s1"})
 	}
 
 	// The invariant is the SEQUENCE, not which bodies survived: every seq the
@@ -73,7 +73,7 @@ func TestTrimPlaceholderKeepsSeqAndSession(t *testing.T) {
 // The placeholder is a COPY: other subscribers and the hub-client batch hold
 // the same Event map, and rewriting it in place would delete their payload.
 func TestPlaceholderDoesNotMutateSharedEvent(t *testing.T) {
-	b := NewBridge(GrokConfig{})
+	b := NewEventBus()
 	slow, slowUnsub := b.Subscribe()
 	defer slowUnsub()
 	_, fastUnsub := b.Subscribe()
@@ -83,7 +83,7 @@ func TestPlaceholderDoesNotMutateSharedEvent(t *testing.T) {
 		slow <- Event{"type": "filler"}
 	}
 	ev := Event{"type": "chunk", "text": "shared body", "sessionId": "s1"}
-	b.Broadcast(ev)
+	b.Publish(ev)
 
 	// The publisher's own map is untouched, so the hub batch still carries
 	// the body.
@@ -94,14 +94,14 @@ func TestPlaceholderDoesNotMutateSharedEvent(t *testing.T) {
 
 // Critical events are never replaced by placeholders, however full the queue.
 func TestCriticalNeverBecomesPlaceholder(t *testing.T) {
-	b := NewBridge(GrokConfig{})
+	b := NewEventBus()
 	ch, unsub := b.Subscribe()
 	defer unsub()
 
 	for i := 0; i < cap(ch); i++ {
 		ch <- Event{"type": "filler"}
 	}
-	b.Broadcast(Event{"type": "done", "stopReason": "end_turn"})
+	b.Publish(Event{"type": "done", "stopReason": "end_turn"})
 
 	deadline := time.After(5 * time.Second)
 	for {
@@ -122,7 +122,7 @@ func TestCriticalNeverBecomesPlaceholder(t *testing.T) {
 // The ring-full path (droppable backlog at subQueueCap) must also keep the
 // number: the publish path assigned it before the drop decision.
 func TestDroppableBacklogCapKeepsSeq(t *testing.T) {
-	b := NewBridge(GrokConfig{})
+	b := NewEventBus()
 	ch, unsub := b.Subscribe()
 	defer unsub()
 
@@ -132,7 +132,7 @@ func TestDroppableBacklogCapKeepsSeq(t *testing.T) {
 	}
 	const n = subQueueCap + 16
 	for i := 0; i < n; i++ {
-		b.Broadcast(Event{"type": "chunk", "text": fmt.Sprintf("c%d", i)})
+		b.Publish(Event{"type": "chunk", "text": fmt.Sprintf("c%d", i)})
 	}
 
 	var lastSeq uint64

@@ -1,0 +1,147 @@
+// Package protocol is the in-process Capri runtime SPI. It has no dependency
+// on the HTTP server, a particular agent, or the Host's storage layout.
+package protocol
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+var (
+	ErrNotFound    = errors.New("会话不存在")
+	ErrUnsupported = errors.New("当前运行时不支持此操作")
+	ErrBusy        = errors.New("请先停止当前回合")
+	ErrConflict    = errors.New("会话状态冲突")
+	ErrInvalid     = errors.New("参数无效")
+)
+
+// NativeID is empty for creation. A missing required file must fail recovery.
+type OpenOptions struct {
+	ID, Cwd, NativeID, File string
+	RequireFile             bool
+	Model, Effort           string
+	// Optional session seeds for agents that support native session creation.
+	AdditionalDirectories []string
+	MCPServers            []map[string]any
+	Meta                  map[string]any
+}
+
+// OpenResult contains the native identity and state actually negotiated.
+type OpenResult struct {
+	NativeID, File     string
+	Model, Effort, API string
+	WindowSize         int64
+}
+
+type Prompt struct {
+	ID        string
+	Blocks    []capri.ContentBlock
+	Behavior  string
+	MessageID string
+	Meta      map[string]any
+}
+
+// A driver may emit during Open. The sink belongs to this connection only.
+type Driver interface {
+	Info() capri.RuntimeInfo
+	Open(context.Context, OpenOptions, Sink) (Peer, OpenResult, error)
+}
+
+// IdlePolicy lets a driver with one process per session limit its warm peers.
+type IdlePolicy interface {
+	IdleLimits() (maxIdle int, timeout time.Duration)
+}
+
+// Start's context bounds acceptance. The turn continues until a terminal event,
+// cancellation or disconnect. Close detaches this session from a shared process.
+type Peer interface {
+	Start(context.Context, Prompt) error
+	Cancel(context.Context) error
+	Close()
+	Done() <-chan struct{}
+}
+
+// ModelPreviewer belongs to the driver. Models belongs to a live peer.
+type ModelPreviewer interface {
+	Preview(context.Context) (capri.ModelCatalog, error)
+}
+type Models interface {
+	Models(context.Context) (capri.ModelCatalog, error)
+	SetModel(context.Context, string, string) error
+}
+
+// Limit bounds a single read (e.g. the prefix before an in-flight turn).
+// Zero means read the complete source.
+type HistorySource struct {
+	ID, Cwd, NativeID, File string
+	Limit                   int64
+}
+
+type DiscoveredSession struct {
+	HistorySource
+	Title            string
+	Created, Updated int64
+}
+
+// NativeHistory owns the durable timeline. The host buffers only live events.
+type NativeHistory interface {
+	Discover() []DiscoveredSession
+	History(context.Context, HistorySource) ([]map[string]any, error)
+}
+
+// NativeMetadata lets the host rebuild titles without storing prompt previews.
+type NativeMetadata interface {
+	Describe(HistorySource) (DiscoveredSession, error)
+}
+
+type InteractionKind string
+
+const (
+	Permission InteractionKind = "permission"
+	Question   InteractionKind = "question"
+	Input      InteractionKind = "input"
+)
+
+type Option struct{ ID, Label string }
+type Interaction struct {
+	Kind                 InteractionKind
+	Title                string
+	Options              []Option
+	AllowInput           bool
+	Multiline            bool
+	Prefill, Placeholder string
+	Timeout              time.Duration
+}
+
+type Answer struct {
+	OptionID, Value string
+	Cancelled       bool
+}
+
+// Sink separates replayable data from live requests. The host claims an
+// interaction once, including expiry. Reply is bound to the original peer.
+type Sink struct {
+	Emit func(Event)
+	Ask  func(Interaction, func(Answer) error)
+}
+
+// Metrics holds the current branch's metadata and the full session's consumption.
+type Metrics struct {
+	Stats                 capri.Stats
+	Report                *capri.UsageReport
+	Model, Effort, API    string
+	Messages, Compactions *int64
+	CostByModel           map[string]int64
+	Incomplete            bool
+}
+
+type NativeStats interface {
+	Statistics(context.Context, HistorySource, int64, int64) (Metrics, error)
+}
+
+type LiveStats interface {
+	RefreshStats(context.Context, *Metrics) error
+}

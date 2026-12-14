@@ -1,0 +1,565 @@
+package runtime
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+type session struct {
+	op            sync.Mutex
+	mu            sync.Mutex
+	manager       *Manager
+	record        Record
+	nativeHistory protocol.NativeHistory
+	preview       string
+	liveBase      int64
+	liveUpdates   bytes.Buffer
+	peer          protocol.Peer
+	detach        chan struct{}
+	generation    uint64
+	closed        bool
+	lastUse       time.Time
+	active        *protocol.Prompt
+	started       int64
+	compactAt     time.Time
+	queue         []queueEntry
+	settling      bool
+	cancelSettled bool
+	hosted        bool
+	seen          map[string]bool
+	pending       map[string]dialog
+	replying      int
+	stream        strings.Builder
+	streamType    protocol.Kind
+	streamAt      int64
+	firstToken    bool
+	statsMu       sync.Mutex
+	cached        *metricsCache
+}
+
+func (manager *Manager) newSession(record Record) *session {
+	native, _ := manager.drivers[record.Runtime].(protocol.NativeHistory)
+	return &session{manager: manager, record: record, nativeHistory: native, seen: map[string]bool{}, pending: map[string]dialog{}}
+}
+
+func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool) {
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	record := current.record
+	state := capri.SessionState{SessionID: record.ID, RuntimeID: record.Runtime, Cwd: record.Cwd, Title: cmp.Or(record.Title, current.preview),
+		Context: record.Context, ReasoningEffort: record.Effort,
+		CreatedAt: record.Created, LastActiveAt: record.Updated, UpdatedAt: time.UnixMilli(record.Updated).UTC().Format(time.RFC3339Nano),
+		Busy: current.active != nil || !current.compactAt.IsZero(), AwaitingInput: len(current.pending) > 0}
+	var pending []capri.PendingReq
+	for _, item := range current.pending {
+		pending = append(pending, item.wire)
+	}
+	return state, pending, current.peer != nil
+}
+
+func (current *session) open(ctx context.Context) error {
+	if err := current.refreshIdleHistory(); err != nil {
+		return err
+	}
+	current.mu.Lock()
+	if current.closed {
+		current.mu.Unlock()
+		return missing
+	}
+	if current.peer != nil {
+		current.mu.Unlock()
+		return nil
+	}
+	current.generation++
+	current.replying = 0
+	generation := current.generation
+	record := current.record
+	current.mu.Unlock()
+	driver := current.manager.drivers[record.Runtime]
+	if !driver.Info().Available {
+		return protocol.ErrUnsupported
+	}
+	deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	sink := protocol.Sink{
+		Emit: func(event protocol.Event) { current.receive(generation, event) },
+		Ask: func(req protocol.Interaction, reply func(protocol.Answer) error) {
+			current.request(generation, req, reply)
+		},
+	}
+	peer, result, err := driver.Open(deadline, record.options(), sink)
+	if err == nil && peer == nil {
+		err = errors.New("运行时未返回会话连接")
+	}
+	if err == nil && record.NativeID != "" && result.NativeID != "" && record.NativeID != result.NativeID {
+		err = protocol.ErrConflict
+	}
+	// Pi keeps names only in memory until it writes the first message.
+	if err == nil && !record.Persisted && record.Title != "" {
+		if renamer, ok := driver.(protocol.NativeRenamer); ok {
+			_, err = renamer.Rename(deadline, peer, record.Title)
+		}
+	}
+	current.mu.Lock()
+	if err != nil {
+		current.generation++
+		current.clearPending()
+		current.mu.Unlock()
+		if peer != nil {
+			peer.Close()
+		}
+		return err
+	}
+	current.peer = peer
+	_, current.hosted = peer.(protocol.HostQueue)
+	detach := make(chan struct{})
+	current.detach = detach
+	current.record.attach(result)
+	current.refreshNativeSize()
+	current.manager.residents.Store(current, struct{}{})
+	current.mu.Unlock()
+	go func() {
+		select {
+		case <-detach:
+			return
+		case <-peer.Done():
+		}
+		current.mu.Lock()
+		defer current.mu.Unlock()
+		if generation != current.generation {
+			return
+		}
+		current.detachLocked("Agent 进程已退出")
+	}()
+	return nil
+}
+
+func (current *session) stop() {
+	current.mu.Lock()
+	peer := current.detachLocked("Agent 进程已停止")
+	current.mu.Unlock()
+	if peer != nil {
+		peer.Close()
+	}
+}
+
+func (current *session) detachLocked(reason string) protocol.Peer {
+	current.manager.residents.Delete(current)
+	current.generation++
+	peer := current.peer
+	current.peer = nil
+	if current.detach != nil {
+		close(current.detach)
+		current.detach = nil
+	}
+	current.interruptCompactionLocked()
+	current.finish("error", reason)
+	current.endReplay()
+	current.clearPending()
+	return peer
+}
+
+func (current *session) changed() {
+	current.manager.bus.Publish(capri.Event{"type": "sessions_changed"})
+}
+
+func (current *session) publish(event capri.Event) {
+	event["sessionId"] = current.record.ID
+	event["runtimeId"] = current.record.Runtime
+	event["agentTimestampMs"] = time.Now().UnixMilli()
+	current.manager.bus.Publish(event)
+}
+
+func promptText(prompt protocol.Prompt) string {
+	var parts []string
+	for _, block := range prompt.Blocks {
+		if text, _ := block["text"].(string); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (current *session) queueChanged() {
+	current.publish(capri.Event{"type": "queue_changed", "params": current.queueState()})
+}
+
+func (current *session) begin(prompt protocol.Prompt) {
+	current.beginReplay()
+	current.active = &prompt
+	current.firstToken = false
+	current.started = time.Now().UnixMilli()
+	current.record.Updated = current.started
+	if current.record.Title == "" && current.preview == "" {
+		title := []rune(strings.TrimSpace(promptText(prompt)))
+		current.preview = cmp.Or(string(title[:min(70, len(title))]), "图片")
+		if current.nativeHistory == nil {
+			current.record.Title = current.preview
+		}
+	}
+	if err := current.saveLocked(); err != nil {
+		log.Printf("保存会话失败 %v", err)
+	}
+	// A hosted drain transfers the prompt ID before busy. Otherwise the FE
+	// mistakes the new busy state for the previous turn and defers adoption.
+	if current.hosted {
+		current.queueChanged()
+	}
+	current.publish(capri.Event{"type": "busy"})
+	if !current.hosted {
+		current.queueChanged()
+	}
+	current.publishInput(prompt, current.started)
+	current.changed()
+}
+
+func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
+	steer := prompt.Behavior == capri.Steer
+	for _, block := range prompt.Blocks {
+		update := map[string]any{"sessionUpdate": "user_message_chunk", "content": block}
+		if steer {
+			update["_meta"] = map[string]any{"isInterjection": true}
+		}
+		current.appendUpdate(update, stamp)
+		if block["type"] == "image" {
+			current.publish(capri.Event{"type": "image", "role": "user", "data": block["data"], "mimeType": block["mimeType"]})
+		} else if text, _ := block["text"].(string); text != "" {
+			if steer {
+				current.publish(capri.Event{"type": "session_interjection", "params": map[string]any{
+					"sessionId": current.record.ID, "interjectionId": prompt.ID, "text": text,
+				}})
+			} else {
+				meta, _ := block["_meta"].(map[string]any)
+				_, shell := meta["bash_command"].(string)
+				current.publish(capri.Event{"type": "user_chunk", "text": text, "streamStartMs": current.started, "isShell": shell})
+			}
+		}
+	}
+}
+
+func (current *session) finish(reason, message string) {
+	if current.active == nil {
+		return
+	}
+	current.completeTurn(reason, message)
+	current.settling, current.cancelSettled = false, false
+	if !current.hosted {
+		current.queue = nil
+	} else {
+		current.discardSteers()
+	}
+	current.touchIdleLocked()
+	current.queueChanged()
+	if err := current.saveLocked(); err != nil {
+		log.Printf("保存会话失败 %v", err)
+	}
+	current.changed()
+}
+
+// A follow-up closes the previous turn without discarding the remaining queue.
+func (current *session) completeTurn(reason, message string) {
+	current.flush()
+	current.clearPending()
+	now := time.Now()
+	current.record.Updated = now.UnixMilli()
+	current.refreshNativeSize()
+	id := current.active.ID
+	meta := map[string]any{"promptId": id, "agentTimestampMs": now.UnixMilli()}
+	update := map[string]any{"sessionUpdate": "turn_completed", "prompt_id": id, "stop_reason": reason, "elapsed_ms": now.UnixMilli() - current.started}
+	if message != "" {
+		update["agent_result"] = message
+		current.publish(capri.Event{"type": "error", "message": message, "source": "agent", "meta": meta})
+	}
+	current.appendUpdate(update, now.UnixMilli())
+	current.publish(capri.Event{"type": "turn_completed", "update": update, "meta": meta, "stopReason": reason})
+	current.publish(capri.Event{"type": "done", "stopReason": reason, "meta": meta})
+	current.active = nil
+	current.endReplay()
+}
+
+func (current *session) usageLocked(event protocol.Event) {
+	current.flush()
+	update := map[string]any{"sessionUpdate": "usage_update"}
+	if event.Context != nil {
+		window := *event.Context
+		if window.Size == 0 && current.record.Context != nil {
+			window.Size = current.record.Context.Size
+		}
+		current.record.Context = &window
+		update["used"], update["size"] = window.Used, window.Size
+	}
+	if event.Usage != nil {
+		update["usage"], update["modelId"] = event.Usage, event.Model
+	}
+	current.appendUpdate(update, time.Now().UnixMilli())
+	live := capri.Event{"type": "usage", "usage": event.Usage}
+	if window := current.record.Context; window != nil {
+		live["used"], live["size"] = window.Used, window.Size
+	}
+	current.publish(live)
+}
+
+func (current *session) receive(generation uint64, event protocol.Event) {
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	if generation != current.generation {
+		return
+	}
+	if event.TurnID != "" && (current.active == nil || event.TurnID != current.active.ID) {
+		return
+	}
+	if event.Type == protocol.Notice {
+		if event.Text != "" {
+			current.publish(capri.Event{"type": "status", "text": event.Text, "notice": true})
+		}
+		return
+	}
+	if event.Compaction != nil {
+		current.compactionLocked(event)
+		return
+	}
+	if event.Type == protocol.Model {
+		current.record.Model, current.record.API = event.Model, event.API
+		if event.Context != nil {
+			window := *event.Context
+			if current.record.Context != nil {
+				window.Used = current.record.Context.Used
+			}
+			current.record.Context = &window
+			current.publish(capri.Event{"type": "usage", "used": window.Used, "size": window.Size})
+		}
+		return
+	}
+	if current.active == nil {
+		return
+	}
+	switch event.Type {
+	case protocol.Usage:
+		current.usageLocked(event)
+	case protocol.Text, protocol.Thought:
+		if !current.firstToken && event.Text != "" {
+			current.firstToken = true
+			current.record.FirstTokenMs += max(0, time.Now().UnixMilli()-current.started)
+			current.record.TimedTurns++
+		}
+		if current.streamType != event.Type {
+			current.flush()
+		}
+		if current.stream.Len() == 0 {
+			current.streamAt = time.Now().UnixMilli()
+		}
+		current.streamType = event.Type
+		current.stream.WriteString(event.Text)
+		current.publish(capri.Event{"type": string(event.Type), "text": event.Text, "streamStartMs": current.started})
+	case protocol.ToolCall, protocol.ToolUpdate:
+		current.flush()
+		key := "toolCall"
+		if event.Type == protocol.ToolUpdate {
+			key = "toolCallUpdate"
+		}
+		if event.Tool == nil {
+			return
+		}
+		update := event.Tool.Update(event.Type)
+		// Only explicitly transient snapshots are disposable; other drivers may stream deltas.
+		snapshot := event.Type == protocol.ToolUpdate && event.Tool.Status == "in_progress" && update["transient"] == true
+		if snapshot {
+			delete(update, "transient")
+		} else {
+			current.appendUpdate(update, time.Now().UnixMilli())
+		}
+		current.publish(capri.Event{"type": string(event.Type), key: update})
+	case protocol.SteerDrained:
+		if current.hosted && !current.settling && event.Drained > 0 {
+			n := min(current.steerCount(), event.Drained)
+			current.queue = slices.Delete(current.queue, 0, n)
+			current.queueChanged()
+		}
+	case protocol.Dequeue:
+		current.dequeue(event)
+	case protocol.Failed, protocol.Cancelled, protocol.Done:
+		if current.settling {
+			return
+		}
+		if current.hosted && len(current.queue) > 0 {
+			// The stdout reader also delivers RPC replies; don't block it on op or Start.
+			current.settling = true
+			go current.advance(generation, current.active.ID, event)
+			return
+		}
+		reason, text := terminalResult(event)
+		current.finish(reason, text)
+	}
+}
+
+func (current *session) start(ctx context.Context, prompt protocol.Prompt) error {
+	current.op.Lock()
+	defer current.endOp()
+	if prompt.ID == "" {
+		prompt.ID = uniqueID("turn")
+	}
+	current.mu.Lock()
+	duplicate := current.seen[prompt.ID]
+	current.mu.Unlock()
+	if duplicate {
+		return nil
+	}
+	if err := current.open(ctx); err != nil {
+		current.mu.Lock()
+		current.publish(capri.Event{"type": "error", "message": err.Error(), "meta": map[string]any{"promptId": prompt.ID}, "source": "agent"})
+		current.mu.Unlock()
+		return err
+	}
+	current.mu.Lock()
+	peer := current.peer
+	if peer == nil {
+		current.publish(capri.Event{"type": "error", "source": "agent", "message": "Agent 进程已退出", "meta": map[string]any{"promptId": prompt.ID}})
+		current.mu.Unlock()
+		return errors.New("进程已退出")
+	}
+	current.seen[prompt.ID] = true
+	if current.active != nil {
+		hosted := current.hosted
+		if hosted {
+			for _, block := range prompt.Blocks {
+				meta, _ := block["_meta"].(map[string]any)
+				if _, shell := meta["bash_command"]; shell {
+					delete(current.seen, prompt.ID)
+					current.publish(capri.Event{"type": "log", "text": "运行中不能排队执行命令"})
+					current.mu.Unlock()
+					return protocol.ErrBusy
+				}
+			}
+		}
+		if prompt.Behavior != capri.Steer || current.settling {
+			prompt.Behavior = capri.FollowUp
+		}
+		index := len(current.queue)
+		if prompt.Behavior == capri.Steer {
+			index = current.steerCount()
+		}
+		item := queueEntry{Prompt: prompt, version: 1}
+		current.queue = slices.Insert(current.queue, index, item)
+		current.queueChanged()
+		current.mu.Unlock()
+		if hosted {
+			if prompt.Behavior == capri.Steer {
+				return current.sendSteer(ctx, peer.(protocol.HostQueue), item, item, -1)
+			}
+			return nil
+		}
+	} else {
+		// The previous turn may have settled while the client was sending.
+		prompt.Behavior = ""
+		current.begin(prompt)
+		current.mu.Unlock()
+	}
+	return current.submit(ctx, peer, prompt)
+}
+
+func (current *session) submit(ctx context.Context, peer protocol.Peer, prompt protocol.Prompt) error {
+	deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := peer.Start(deadline, prompt); err != nil {
+		current.mu.Lock()
+		if errors.Is(err, protocol.ErrUnsupported) || errors.Is(err, protocol.ErrInvalid) {
+			delete(current.seen, prompt.ID)
+		}
+		if current.active != nil && current.active.ID == prompt.ID {
+			current.finish("error", err.Error())
+		} else {
+			for index, next := range current.queue {
+				if next.ID == prompt.ID {
+					current.queue = slices.Delete(current.queue, index, index+1)
+					current.queueChanged()
+					current.publish(capri.Event{"type": "log", "text": fmt.Sprintf("追加消息失败 %v", err)})
+					break
+				}
+			}
+		}
+		current.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (manager *Manager) PromptWithOpts(ctx context.Context, id string, blocks []capri.ContentBlock, opts capri.PromptOpts) (string, map[string]any, error) {
+	current, managed := manager.lookup(id)
+	pid, _ := opts.Meta["promptId"].(string)
+	if pid == "" {
+		pid = opts.MessageID
+	}
+	behavior, _ := opts.Meta["streamingBehavior"].(string)
+	prompt := protocol.Prompt{ID: pid, Blocks: blocks, Behavior: behavior, MessageID: opts.MessageID, Meta: opts.Meta}
+	if !managed {
+		if id == "" {
+			return manager.native.PromptWithOpts(ctx, id, blocks, opts)
+		}
+		peer, _, err := manager.native.Open(ctx, protocol.OpenOptions{ID: id, NativeID: id}, protocol.Sink{})
+		if err != nil {
+			manager.bus.Publish(capri.Event{"type": "error", "sessionId": id, "source": "agent", "message": err.Error()})
+			return "", nil, err
+		}
+		if err := peer.Start(ctx, prompt); err != nil {
+			manager.bus.Publish(capri.Event{"type": "error", "sessionId": id, "source": "agent", "message": err.Error()})
+			return "", nil, err
+		}
+		return "", nil, nil
+	}
+	if current == nil {
+		return "", nil, missing
+	}
+	return "", nil, current.start(ctx, prompt)
+}
+
+func (manager *Manager) CancelWithMeta(id string, meta map[string]any) {
+	current, managed := manager.lookup(id)
+	if !managed {
+		manager.native.CancelWithMeta(id, meta)
+		return
+	}
+	if current == nil {
+		return
+	}
+	current.op.Lock()
+	defer current.endOp()
+	current.mu.Lock()
+	peer, active := current.peer, current.active
+	if current.settling {
+		current.cancelSettled = true
+		current.mu.Unlock()
+		return
+	}
+	current.mu.Unlock()
+	if peer != nil && active != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := peer.Cancel(ctx); err != nil {
+			current.stop()
+		}
+	}
+}
+
+func (manager *Manager) QueueStatus(id string) map[string]any {
+	current, managed := manager.lookup(id)
+	if !managed {
+		return manager.native.QueueStatus(id)
+	}
+	if current == nil {
+		return nil
+	}
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	return current.queueState()
+}

@@ -183,9 +183,8 @@ func TestGapSynthesisKeepsTheRunGapless(t *testing.T) {
 	}
 }
 
-// TestRetransmitFromAckedPlusOne: an ack drops the log; no ack means the RTO
-// replays from acked+1.
-func TestRetransmitFromAckedPlusOne(t *testing.T) {
+// Resume starts replay at the peer's watermark plus one.
+func TestAckStallResumesFromAckedPlusOne(t *testing.T) {
 	c := newSessionClient(t)
 	bridge := newTestBridge()
 	h := newSessionHarness(t, c, bridge)
@@ -199,21 +198,17 @@ func TestRetransmitFromAckedPlusOne(t *testing.T) {
 		t.Fatalf("first frame seq %d events %d", first.Seq, len(first.Events))
 	}
 
-	// No ack: keepalive is 1s, so RTO (2*keepalive) replays.
-	again := h.tr.nextOfType(t, wire.TypeEvents, 5*time.Second)
-	if again.Seq != 1 {
-		t.Fatalf("retransmit started at seq %d, want 1", again.Seq)
-	}
-	if len(again.Events) != 2 {
-		t.Fatalf("retransmit carried %d events, want 2", len(again.Events))
-	}
-
-	// Ack 1: the next retransmit must start at 2.
+	// Ack only the first event. The outstanding tail stalls the link.
 	h.tr.push(t, wire.Frame{V: wire.ProtocolVersion, Type: wire.TypeHeartbeat, Ack: 1,
 		Status: mustJSON(wire.HeartbeatStatus{})})
-	third := h.tr.nextOfType(t, wire.TypeEvents, 5*time.Second)
-	if third.Seq != 2 || len(third.Events) != 1 {
-		t.Fatalf("retransmit after partial ack = seq %d with %d events, want seq 2 with 1", third.Seq, len(third.Events))
+	if got := h.wait(t, 4*time.Second); got.reason != wire.CloseLiveness {
+		t.Fatalf("close = %v", got)
+	}
+	next := newSessionHarness(t, c, bridge)
+	next.handshake(helloAckFrame(c.epoch, 1, 0, watchingAudience(1, "s1")))
+	replay := next.tr.nextOfType(t, wire.TypeEvents, 3*time.Second)
+	if replay.Seq != 2 || len(replay.Events) != 1 {
+		t.Fatalf("replay after partial ack = %+v", replay)
 	}
 }
 
@@ -706,6 +701,22 @@ func TestDownGapClosesProtocol(t *testing.T) {
 	}
 	if got := c.downApplied(); got != 0 {
 		t.Fatalf("down watermark = %d, want 0", got)
+	}
+}
+
+func TestSkipAdvancesDownWithoutHTTP(t *testing.T) {
+	c := NewClient(Config{HostID: "h1", Token: "test", Local: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/next" {
+			t.Errorf("unexpected HTTP dispatch %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})})
+	h := newSessionHarness(t, c, newTestBridge())
+	h.handshake(helloAckFrame(c.epoch, 0, 0, watchingAudience(1)))
+	h.tr.push(t, requestFrame(1, 0, "a", wire.MethodSkip, "/", ""))
+	h.tr.push(t, requestFrame(2, 0, "b", "GET", "/api/next", ""))
+	if got := h.tr.nextOfType(t, wire.TypeRespond, time.Second); got.ReqID != "b" || c.downApplied() != 2 {
+		t.Fatalf("response after skip = %+v, down=%d", got, c.downApplied())
 	}
 }
 

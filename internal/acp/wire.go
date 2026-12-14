@@ -1,5 +1,7 @@
 package acp
 
+import "github.com/AgentsHarness/capri-host/internal/grokapi"
+
 // ─────────────────────────────────────────────────────────────────────
 // wire.go — ACP / JSON-RPC wire 键词汇表（bridge 核心 dispatch 路径）。
 //
@@ -28,8 +30,8 @@ const (
 	kSeq  = "seq"
 	// sessionId：ACP 官方 camelCase；session_id：部分 x.ai 轨道的
 	// snake_case。agent 方法参数两者都可能出现（见 resolveSessionKey）。
-	kSessionID  = "sessionId"
-	kSessionIDS = "session_id"
+	kSessionID  = grokapi.WireSessionID
+	kSessionIDS = grokapi.WireSessionIDS
 	// _meta 是 agent 侧动态元数据（透传保真）；meta 是 host 事件里对
 	// 流式 chunk _meta 的转发别名。
 	kMeta    = "_meta"

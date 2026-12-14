@@ -466,7 +466,6 @@ func (c *Client) Run(ctx context.Context, bridge bridgeSource) {
 			log.Printf("[hub-client] 配对信息已更新，提前重连")
 			backoff = reconnectDelay(backoff, 0, true)
 		case <-time.After(wait):
-			backoff = nextBackoff(backoff)
 		}
 	}
 }

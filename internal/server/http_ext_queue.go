@@ -1,25 +1,47 @@
 package server
 
 import (
+	"context"
 	"net/http"
+	"strings"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// http_ext_queue.go — 提示队列管理端点（x.ai/queue/* 经 XaiNotify 即发即回，权威状态由 queue/changed 广播）。
+type managedQueue interface {
+	ControlQueue(context.Context, string, protocol.QueueCommand) error
+}
 
-// ── 队列（grok 侧为 ext_notification 型：只收 fire-and-forget 通知，无
-//    ext_method 分支；以 _x.ai/queue/* 通知发送，sessionId 由宿主解析：
-//    请求体可带可选 sessionId 显式指定目标会话，缺省用活动会话，无显式
-//    id 且缺活动会话 404。结果经 x.ai/queue/changed 广播回传，端点即写
-//    即回 {ok:true}。TUI 同款：xai-grok-pager app/effects/mod.rs 全以
-//    ExtNotification 发送）────
-
-// queueNotify fires one x.ai/queue/* mutation as a fire-and-forget
-// notification and writes the immediate {ok:true} (or error) response.
-// The params carry the sessionId key: an explicit id from the request body
-// passes through untouched; "" lets bridge.XaiNotify resolve the active
-// session (404 when none is active).
+// Managed sessions never fall through to Grok's fire-and-forget notifications.
 func (s *Server) queueNotify(w http.ResponseWriter, r *http.Request, method string, params map[string]any) {
-	res, err := s.bridge.XaiNotify(r.Context(), method, params)
+	sid, _ := params["sessionId"].(string)
+	if !s.requireTarget(w, sid) {
+		return
+	}
+	if s.managed(sid) {
+		queue, ok := s.bridge.(managedQueue)
+		if !ok {
+			writeProtocolError(w, protocol.ErrUnsupported)
+			return
+		}
+		command := protocol.QueueCommand{Action: strings.TrimPrefix(method, "x.ai/queue/")}
+		command.ID, _ = params["id"].(string)
+		command.NewText, _ = params["newText"].(string)
+		command.IDs, _ = params["orderedIds"].([]string)
+		command.ExpectedVersion, _ = params["expectedVersion"].(int64)
+		if err := queue.ControlQueue(r.Context(), sid, command); err != nil {
+			writeAgentError(w, method, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	if s.grok == nil {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	res, err := s.grok.XaiNotify(r.Context(), method, params)
 	if err != nil {
 		writeAgentError(w, "_"+method, err)
 		return
@@ -77,12 +99,13 @@ func (s *Server) handleQueueReorder(w http.ResponseWriter, r *http.Request) {
 	s.queueNotify(w, r, "x.ai/queue/reorder", params)
 }
 
-// handleQueueEdit — {sessionId?, id, newText}。
+// handleQueueEdit — {sessionId?, id, newText, expectedVersion?}。
 func (s *Server) handleQueueEdit(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SessionID string `json:"sessionId,omitempty"`
-		ID        string `json:"id"`
-		NewText   string `json:"newText"`
+		SessionID       string `json:"sessionId,omitempty"`
+		ID              string `json:"id"`
+		NewText         string `json:"newText"`
+		ExpectedVersion int64  `json:"expectedVersion"`
 	}
 	if !readBody(w, r, &body) {
 		return
@@ -95,7 +118,11 @@ func (s *Server) handleQueueEdit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 newText"})
 		return
 	}
-	s.queueNotify(w, r, "x.ai/queue/edit", map[string]any{"sessionId": body.SessionID, "id": body.ID, "newText": body.NewText})
+	params := map[string]any{"sessionId": body.SessionID, "id": body.ID, "newText": body.NewText}
+	if body.ExpectedVersion != 0 && s.managed(body.SessionID) {
+		params["expectedVersion"] = body.ExpectedVersion
+	}
+	s.queueNotify(w, r, "x.ai/queue/edit", params)
 }
 
 // handleQueueInterject — {sessionId?, id, newText?, expectedVersion?}。
@@ -162,10 +189,7 @@ func (s *Server) handleQueueReleaseEdit(w http.ResponseWriter, r *http.Request) 
 // session/load 回放（agent 不持久化 pending_inputs），FE 在加载会话后
 // 主动拉取以对齐本地镜像。与写端点不同：不发通知、不问 agent。
 func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		Cwd       string `json:"cwd,omitempty"`
-	}
+	var body capri.Target
 	if !readBody(w, r, &body) {
 		return
 	}
@@ -194,5 +218,4 @@ func (s *Server) registerExtQueueRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/queue/interject", s.handleQueueInterject)
 	mux.HandleFunc("POST /api/queue/hold-edit", s.handleQueueHoldEdit)
 	mux.HandleFunc("POST /api/queue/release-edit", s.handleQueueReleaseEdit)
-	mux.HandleFunc("POST /api/queue/status", s.handleQueueStatus)
 }

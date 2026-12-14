@@ -1,28 +1,18 @@
 package server
 
 import (
-	"github.com/AgentsHarness/capri-host/internal/acp"
+	"context"
 	"net/http"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// listSessionsBody — POST /api/sessions. cwd/cursor/meta are OPTIONAL
-// official session/list fields forwarded on the wire when present (absent
-// = the existing `{}` request exactly); the response keeps the existing
-// local enrichment (status/badges) untouched.
-type listSessionsBody struct {
-	Cwd    string         `json:"cwd,omitempty"`
-	Cursor string         `json:"cursor,omitempty"`
-	Meta   map[string]any `json:"meta,omitempty"`
-}
-
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	var body listSessionsBody
+	var body capri.ListSessionsOpts
 	_ = readJSON(r, &body)
-	var opts acp.ListSessionsOpts
-	if body.Cwd != "" || body.Cursor != "" || len(body.Meta) > 0 {
-		opts = acp.ListSessionsOpts{Cwd: body.Cwd, Cursor: body.Cursor, Meta: body.Meta}
-	}
-	sessions, nextCursor, meta, err := s.bridge.ListSessions(r.Context(), opts)
+	sessions, nextCursor, meta, err := s.bridge.ListSessions(r.Context(), body)
 	if err != nil {
 		writeAgentError(w, "session/list", err)
 		return
@@ -38,14 +28,10 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-type sessionStateBody struct {
-	SessionID string `json:"sessionId"`
-}
-
 // handleSessionState — x.ai/session/state analog: host-side live state of
 // one session (dashboard active/idle/awaiting classification).
 func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
-	var body sessionStateBody
+	var body capri.Target
 	_ = readJSON(r, &body)
 	if body.SessionID == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sessionId"})
@@ -59,19 +45,10 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "session": st})
 }
 
-type sessionLoadBody struct {
-	SessionID string `json:"sessionId"`
-	Cwd       string `json:"cwd"`
-	// Meta: client-supplied session seeds (permission-mode flags, the
-	// TUI's yoloMode/autoMode analog) forwarded as the session/load
-	// params `_meta`. Omitted = current behavior exactly.
-	Meta map[string]any `json:"meta,omitempty"`
-}
-
 // handleSessionLoad switches the active session to a historical one
 // (session/load), so subsequent prompts continue that conversation.
 func (s *Server) handleSessionLoad(w http.ResponseWriter, r *http.Request) {
-	var body sessionLoadBody
+	var body capri.LoadRequest
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -89,6 +66,9 @@ func (s *Server) handleSessionLoad(w http.ResponseWriter, r *http.Request) {
 	// SSE ready/busy events race with historyLoading.
 	out := map[string]any{"ok": true, "sessionId": body.SessionID}
 	if sessRes != nil {
+		if id, ok := sessRes["runtimeId"].(string); ok && id != "" {
+			out["runtimeId"] = id
+		}
 		if m, ok := sessRes["models"]; ok && m != nil {
 			out["models"] = m
 		}
@@ -105,29 +85,11 @@ func (s *Server) handleSessionLoad(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-type sessionUpdatesBody struct {
-	SessionID string `json:"sessionId"`
-	Cwd       string `json:"cwd"`
-	Offset    *int64 `json:"offset"`
-	Limit     *int   `json:"limit"`
-	// Optional x.ai/session/updates request fields (camelCase on the wire):
-	// stream delivers updates as chunked notifications, chunkSize sets the
-	// per-chunk size (default 64), turnIndex tails by user-message turn
-	// count. Absent = the existing offset/limit behavior exactly.
-	Stream    bool `json:"stream,omitempty"`
-	ChunkSize *int `json:"chunkSize,omitempty"`
-	TurnIndex *int `json:"turnIndex,omitempty"`
-	// detail 是历史页的响应投影档位（见 acp/lite.go）："lite" 是首屏
-	// 时间线（合成工具信封、thought 占位、丢掉正文），"meta" 只回分页
-	// 锚点，"full"/缺省/未知值 = 信封逐字节原样。
-	Detail string `json:"detail,omitempty"`
-}
-
 // handleSessionUpdates fetches a session's stored updates (message history)
 // and returns them as raw envelopes. The frontend replays them locally
 // (deterministic ordering, no SSE broadcast drops).
 func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
-	var body sessionUpdatesBody
+	var body capri.UpdatesRequest
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -136,14 +98,7 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sessionId 和 cwd"})
 		return
 	}
-	opts := acp.SessionUpdatesOpts{Offset: body.Offset, Limit: body.Limit, Stream: body.Stream, Detail: body.Detail}
-	if body.ChunkSize != nil {
-		opts.ChunkSize = body.ChunkSize
-	}
-	if body.TurnIndex != nil {
-		opts.TurnIndex = body.TurnIndex
-	}
-	page, err := s.bridge.SessionUpdates(r.Context(), body.SessionID, body.Cwd, opts)
+	page, err := s.bridge.SessionUpdates(r.Context(), body.SessionID, body.Cwd, body.SessionUpdatesOpts)
 	if err != nil {
 		writeAgentError(w, "session/updates", err)
 		return
@@ -157,16 +112,17 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 	// goal：该会话的 goal 快照（host 引擎内存态；null = 没有）。回放时
 	// FE 直接用它恢复 GoalChip，不再为每个会话单独打 /api/goal/status。
 	// 键恒存在（值可为 null），旧 FE 忽略未知键，新 FE 用它判别新 host。
-	goal, goalErr := s.bridge.GoalStatus(body.SessionID)
-	if goalErr != nil {
-		goal = nil
+	out["goal"] = nil
+	if s.grok != nil && !s.managed(body.SessionID) {
+		if goal, err := s.grok.GoalStatus(body.SessionID); err == nil {
+			out["goal"] = goal
+		}
 	}
-	out["goal"] = goal
 	// 能力回显（契约 [B]）：projected/omittedBytes 只在投影真正生效时带，
 	// 旧 host 不带该键 → FE 判定不支持 lite。meta 档省略 updates 键本身
 	// （而不是回空数组）——FE 要能区分「没回信封」与「会话没有历史」。
 	// detail 为 full/缺省/未知值时这两条分支都不进，响应与今天逐字节一致。
-	if page.Projected != acp.DetailMeta {
+	if page.Projected != capri.DetailMeta {
 		out["updates"] = page.Updates
 	}
 	if page.Projected != "" {
@@ -206,7 +162,7 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 // therefore cannot kill. The persisted timeline is only used to surface
 // current work, not to replay history.
 func (s *Server) handleSessionRunningTasks(w http.ResponseWriter, r *http.Request) {
-	var body sessionUpdatesBody
+	var body capri.UpdatesRequest
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -215,7 +171,11 @@ func (s *Server) handleSessionRunningTasks(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sessionId 和 cwd"})
 		return
 	}
-	events, err := s.bridge.SessionRunningTasks(body.SessionID, body.Cwd)
+	if s.grok == nil || s.managed(body.SessionID) {
+		writeJSON(w, 200, map[string]any{"ok": true, "sessionId": body.SessionID, "events": []any{}, "detached": []any{}})
+		return
+	}
+	events, err := s.grok.SessionRunningTasks(body.SessionID, body.Cwd)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -223,9 +183,9 @@ func (s *Server) handleSessionRunningTasks(w http.ResponseWriter, r *http.Reques
 	// Tasks the liveness probe still sees but the agent's registry does not
 	// know: the frontend must NOT list them as running tasks (it could not
 	// kill them) — it surfaces them as a one-off detached hint.
-	detached := s.bridge.DetachedRunningTasks(r.Context(), body.SessionID, body.Cwd)
+	detached := s.grok.DetachedRunningTasks(r.Context(), body.SessionID, body.Cwd)
 	if detached == nil {
-		detached = []acp.TaskEvent{}
+		detached = []grokapi.TaskEvent{}
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":        true,
@@ -235,19 +195,8 @@ func (s *Server) handleSessionRunningTasks(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// handleGitInfo returns the git branch/worktree state for a session cwd
-// (x.ai/git/info + the agent's git_head_changed stash / local worktree
-// probe), so the frontend can show the status-bar branch without waiting
-// for a git_head_changed notification. The sessionId anchors the stash
-// lookup (agent three-way worktree detection); cwd alone falls back to the
-// local probe.
-type gitInfoBody struct {
-	SessionID string `json:"sessionId"`
-	Cwd       string `json:"cwd"`
-}
-
 func (s *Server) handleGitInfo(w http.ResponseWriter, r *http.Request) {
-	var body gitInfoBody
+	var body capri.Target
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -258,6 +207,9 @@ func (s *Server) handleGitInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := s.bridge.GitInfo(r.Context(), body.SessionID, body.Cwd)
 	if err != nil {
+		if writeProtocolError(w, err) {
+			return
+		}
 		// Non-repo / agent error → empty state, not a hard failure.
 		writeJSON(w, 200, map[string]any{
 			"ok": true, "branch": "", "isWorktree": false, "mainRepo": "",
@@ -303,7 +255,7 @@ func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
 	if body.TargetPromptIndex != nil {
 		params["targetPromptIndex"] = *body.TargetPromptIndex
 	}
-	res, err := s.bridge.ForkSession(r.Context(), body.SessionID, params)
+	res, err := s.grok.ForkSession(r.Context(), body.SessionID, params)
 	if err != nil {
 		writeAgentError(w, "session/fork", err)
 		return
@@ -314,10 +266,7 @@ func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
 // handleSessionRename renames the given session via x.ai/session/rename
 // ({sessionId?} empty resolves to the active one).
 func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId,omitempty"`
-		Title     string `json:"title"`
-	}
+	var body capri.RenameRequest
 	if err := readJSON(r, &body); err != nil || body.Title == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 title"})
 		return
@@ -338,7 +287,7 @@ func (s *Server) handleRecap(w http.ResponseWriter, r *http.Request) {
 		Auto      bool   `json:"auto"`
 	}
 	_ = readJSON(r, &body)
-	res, err := s.bridge.Recap(r.Context(), body.SessionID, body.Auto)
+	res, err := s.grok.Recap(r.Context(), body.SessionID, body.Auto)
 	if err != nil {
 		writeAgentError(w, "session/recap", err)
 		return
@@ -350,9 +299,7 @@ func (s *Server) handleRecap(w http.ResponseWriter, r *http.Request) {
 // (TUI /session-info analog) — no client-side state reconstruction.
 // {sessionId?}: empty resolves to the active session.
 func (s *Server) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-	}
+	var body capri.Target
 	_ = readJSON(r, &body)
 	info := s.bridge.SessionInfo(body.SessionID)
 	if info == nil {
@@ -378,7 +325,11 @@ func (s *Server) handleSessionPlan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	content, ok := s.bridge.SessionPlan(body.SessionID, body.Cwd)
+	if s.grok == nil || s.managed(body.SessionID) {
+		writeJSON(w, 200, map[string]any{"ok": true, "content": ""})
+		return
+	}
+	content, ok := s.grok.SessionPlan(body.SessionID, body.Cwd)
 	if !ok {
 		content = ""
 	}
@@ -396,7 +347,7 @@ func (s *Server) handleSubagentCancel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 subagentId"})
 		return
 	}
-	res, err := s.bridge.SubagentCancel(r.Context(), body.SessionID, body.SubagentID)
+	res, err := s.grok.SubagentCancel(r.Context(), body.SessionID, body.SubagentID)
 	if err != nil {
 		writeAgentError(w, "x.ai/subagent/cancel", err)
 		return
@@ -442,7 +393,7 @@ func (s *Server) handleSubagentMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.bridge.SubagentMessage(r.Context(), body.SessionID, addr, body.Queue, content)
+	res, err := s.grok.SubagentMessage(r.Context(), body.SessionID, addr, body.Queue, content)
 	if err != nil {
 		writeAgentError(w, "x.ai/subagent/message", err)
 		return
@@ -455,10 +406,7 @@ func (s *Server) handleSubagentMessage(w http.ResponseWriter, r *http.Request) {
 // is accepted for symmetry with the other session endpoints but the wire
 // method only carries {sessionId}.
 func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		Cwd       string `json:"cwd"`
-	}
+	var body capri.Target
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -482,7 +430,7 @@ func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.bridge.CompactConversation(r.Context(), body.SessionID, body.Note)
+	res, err := s.grok.CompactConversation(r.Context(), body.SessionID, body.Note)
 	if err != nil {
 		writeAgentError(w, "session/compact", err)
 		return
@@ -503,7 +451,7 @@ func (s *Server) handleRewindPoints(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	res, err := s.bridge.RewindPoints(r.Context(), body.SessionID)
+	res, err := s.grok.RewindPoints(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "session/rewind_points", err)
 		return
@@ -533,7 +481,7 @@ func (s *Server) handleRewindExecute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "mode 必须是 all 或 conversation_only"})
 		return
 	}
-	res, err := s.bridge.RewindExecute(r.Context(), body.SessionID, *body.TargetIndex, body.Mode)
+	res, err := s.grok.RewindExecute(r.Context(), body.SessionID, *body.TargetIndex, body.Mode)
 	if err != nil {
 		writeAgentError(w, "session/rewind", err)
 		return
@@ -556,7 +504,7 @@ func (s *Server) handleSchedulerDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 taskId"})
 		return
 	}
-	res, err := s.bridge.SchedulerDelete(r.Context(), body.SessionID, body.TaskID)
+	res, err := s.grok.SchedulerDelete(r.Context(), body.SessionID, body.TaskID)
 	if err != nil {
 		writeAgentError(w, "scheduler/delete", err)
 		return
@@ -608,4 +556,24 @@ func normalizeRewindPoints(res map[string]any) []map[string]any {
 		out = append(out, pt)
 	}
 	return out
+}
+
+func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {
+	var target capri.Target
+	if !readBody(w, r, &target) {
+		return
+	}
+	controller, ok := s.bridge.(interface {
+		SessionCommands(context.Context, string) ([]protocol.Command, error)
+	})
+	if !ok || !s.managed(target.SessionID) {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	commands, err := controller.SessionCommands(r.Context(), target.SessionID)
+	if err != nil {
+		writeAgentError(w, "session/commands", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": commands})
 }

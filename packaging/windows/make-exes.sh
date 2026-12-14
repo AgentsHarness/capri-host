@@ -75,7 +75,7 @@ for arch in "${ARCHES[@]}"; do
   echo "building bin/Capri-host.exe ($arch)"
   CGO_ENABLED=0 GOOS=windows GOARCH="$arch" \
     go build -trimpath \
-    -ldflags "-s -w -X github.com/AgentsHarness/capri-host/internal/acp.Version=${VERSION}" \
+    -ldflags "-s -w -X github.com/AgentsHarness/capri-host/internal/buildinfo.Version=${VERSION}" \
     -o "$dest/bin/Capri-host.exe" ./cmd/capri-host
 
   # Capri.exe is the one that gets double-clicked, so it gets the GUI subsystem

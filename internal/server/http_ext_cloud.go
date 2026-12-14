@@ -125,7 +125,7 @@ func (s *Server) handleCloudEnvDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerExtCloudRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtCloudRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtCloudRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/cloud/env/list", s.handleCloudEnvList)
 	mux.HandleFunc("POST /api/cloud/terminate", s.handleCloudTerminate)
 	mux.HandleFunc("POST /api/cloud/env/create", s.handleCloudEnvCreate)

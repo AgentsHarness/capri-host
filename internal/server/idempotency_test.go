@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/config"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 func newIdemTestServer(t *testing.T, path string) (*Server, *idemStore) {
@@ -54,6 +55,94 @@ func countingJSONHandler(hits *atomic.Int32) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"n":%d}`, n)
 	})
+}
+
+func TestPromptReceiptIsProvisionalUntilRuntimeReturns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "idem.jsonl")
+	s, store := newIdemTestServer(t, path)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	s.promptFn = func(context.Context, string, []capri.ContentBlock) (string, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return "done", nil
+	}
+	send := func(server *Server) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		req := idemRequest("POST", capri.PromptPath, `{"blocks":[{"type":"text","text":"test"}],"meta":{"promptId":"p1"}}`, "p1", "root")
+		server.withIdempotency(server.withRequestLog(http.HandlerFunc(server.handlePrompt))).ServeHTTP(res, req)
+		return res
+	}
+	if res := send(s); res.Code != 200 {
+		t.Fatalf("receipt = %d", res.Code)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("prompt never started")
+	}
+	if dup := send(s); dup.Code != 200 || dup.Header().Get(idemHeaderReplay) != "true" || strings.Contains(dup.Body.String(), "replayed") || calls.Load() != 1 {
+		t.Fatal("same-process retry must immediately replay the receipt")
+	}
+	// Load a copy of the journal as it would appear after a crash.
+	copyPath := filepath.Join(t.TempDir(), "interrupted.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copyPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	interrupted, _ := newIdemTestServer(t, copyPath)
+	if retry := send(interrupted); retry.Code != 409 || idemCodeOf(t, retry) != idemCodeOutcomeUnknown {
+		t.Fatalf("interrupted prompt replay = %d %s", retry.Code, retry.Body)
+	}
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for {
+		store.mu.Lock()
+		done := store.entries[idemKey{HostID: "h1", Scope: "root", Key: "p1"}].State == idemDone
+		store.mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("successful runtime reply did not settle receipt")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	store.close()
+	restarted, _ := newIdemTestServer(t, path)
+	if retry := send(restarted); retry.Code != 200 || retry.Header().Get(idemHeaderReplay) != "true" || !strings.Contains(retry.Body.String(), `"replayed":true`) {
+		t.Fatalf("settled prompt replay = %d %s", retry.Code, retry.Body)
+	}
+}
+
+func TestOwnerPromptDeduplicatesAcrossRoutes(t *testing.T) {
+	for _, first := range []string{"root", idemScopeDirect} {
+		t.Run(first, func(t *testing.T) {
+			s, _ := newIdemTestServer(t, "")
+			var hits atomic.Int32
+			chain := s.withIdempotency(countingJSONHandler(&hits))
+			for _, scope := range []string{first, idemScopeDirect, "root", "user:u1", "guest:t1"} {
+				body := `{"blocks":[{"type":"text","text":"<a>"}]}`
+				if scope == "root" {
+					body = `{"blocks":[{"type":"text","text":"\u003ca\u003e"}]}`
+				}
+				res := httptest.NewRecorder()
+				chain.ServeHTTP(res, idemRequest("POST", capri.PromptPath, body, "owner-prompt", scope))
+				if res.Code != 200 {
+					t.Fatalf("scope %q: %d %s", scope, res.Code, res.Body)
+				}
+			}
+			if hits.Load() != 3 {
+				t.Fatalf("handler ran %d times, want owner, user and guest once each", hits.Load())
+			}
+		})
+	}
 }
 
 // 同一个 key 第二次请求必须回放第一次的终态，handler 只执行一次。

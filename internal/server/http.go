@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/AgentsHarness/capri-host/internal/acp"
-	"github.com/AgentsHarness/capri-host/internal/config"
 	"io"
 	"log"
 	"net"
@@ -14,11 +12,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/config"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 type Server struct {
 	cfg     config.Config
-	bridge  bridgeAPI
+	bridge  coreAPI
+	grok    GrokAPI
 	handler http.Handler
 	http    *http.Server
 	// promptFn runs a turn when injected (tests only; signature unchanged).
@@ -26,7 +28,7 @@ type Server struct {
 	// so the optional messageId/meta fields ride the session/prompt params.
 	// The handler runs it detached from the client connection so a browser
 	// crash mid-turn does not cancel the turn (the grok agent keeps running).
-	promptFn func(ctx context.Context, sessionID string, blocks []acp.ContentBlock) (string, error)
+	promptFn func(ctx context.Context, sessionID string, blocks []capri.ContentBlock) (string, error)
 
 	// hubCtl is the live hub client, injected by main after New (see
 	// SetHubController). nil in local mode and in every test that does not
@@ -49,10 +51,16 @@ type Server struct {
 	quitFn func()
 }
 
-func New(cfg config.Config, bridge bridgeAPI) *Server {
+func New(cfg config.Config, bridge coreAPI) *Server {
+	extensions, _ := bridge.(GrokAPI)
+	return NewWithExtensions(cfg, bridge, extensions)
+}
+
+func NewWithExtensions(cfg config.Config, bridge coreAPI, extensions GrokAPI) *Server {
 	s := &Server{
 		cfg:         cfg,
 		bridge:      bridge,
+		grok:        extensions,
 		authLimiter: newAuthAttemptLimiter(),
 		idem:        newIdemStore(cfg.HostID, cfg.IdemFile),
 	}
@@ -126,6 +134,10 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// 缓冲，回合事件会成批到达，前端实时性受损（有时还会撑爆代理缓冲）。
 	w.Header().Set("X-Accel-Buffering", "no-buffering")
 
+	// Subscribe first so events arriving while hello is written are queued.
+	ch, unsub := s.bridge.Subscribe()
+	defer unsub()
+
 	snap := s.bridge.Snapshot()
 	// hello 的 busy 只反映被 announce 的会话（snap.SessionID）本身，而非
 	// 所有会话的 OR 聚合（聚合版保留在 Status.Busy，供 /api/status）：
@@ -153,6 +165,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		"homeDir":           snap.HomeDir,
 		"capabilities":      snap.Capabilities,
 		"agentCapabilities": snap.AgentCapabilities,
+		"runtimes":          snap.Runtimes,
+		"defaultRuntimeId":  snap.DefaultRuntimeID,
 		"roster":            snap.Roster,
 		"agentStartedAt":    snap.AgentStartedAt,
 		"permissionMode":    snap.PermissionMode,
@@ -162,9 +176,6 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	if !writeSSEFrame(w, flusher, rc, data) {
 		return // client gone before the hello even landed
 	}
-
-	ch, unsub := s.bridge.Subscribe()
-	defer unsub()
 
 	// Per-frame write deadline (rc above). writeSSEFrame only detects a
 	// client that ERRORS; a half-open client (dead laptop, dropped Wi-Fi,

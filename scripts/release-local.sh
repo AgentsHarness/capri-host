@@ -119,7 +119,7 @@ for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
   echo "build  $name"
   CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
     go build -trimpath \
-    -ldflags "-s -w -X github.com/AgentsHarness/capri-host/internal/acp.Version=${TAG}" \
+    -ldflags "-s -w -X github.com/AgentsHarness/capri-host/internal/buildinfo.Version=${TAG}" \
     -o "$OUT/$name" ./cmd/capri-host
 done
 

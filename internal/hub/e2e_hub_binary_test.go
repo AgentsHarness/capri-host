@@ -205,6 +205,7 @@ func TestE2EHubBinaryHostClientQUIC(t *testing.T) {
 	logFile, _ := os.Create(filepath.Join(dir, "hub.log"))
 	hubProc := exec.Command(hubBin)
 	hubProc.Env = append(os.Environ(),
+		"HUB_DATA_DIR="+filepath.Join(dir, "hub-data"),
 		fmt.Sprintf("PORT=%d", hubPort),
 		fmt.Sprintf("QUIC_PORT=%d", quicPort),
 		"QUIC_CERT="+filepath.Join(dir, "cert.pem"),
@@ -398,6 +399,7 @@ func TestE2EHubBinaryHostClientWS(t *testing.T) {
 	logFile, _ := os.Create(filepath.Join(dir, "hub.log"))
 	hubProc := exec.Command(hubBin)
 	hubProc.Env = append(os.Environ(),
+		"HUB_DATA_DIR="+filepath.Join(dir, "hub-data"),
 		fmt.Sprintf("PORT=%d", wsHubPort),
 		fmt.Sprintf("QUIC_PORT=%d", wsQUICPort),
 	)

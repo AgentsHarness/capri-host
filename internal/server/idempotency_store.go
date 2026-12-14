@@ -33,8 +33,8 @@ const (
 	idemUnknown
 )
 
-// idemEntry 是一次带 key 请求的共享状态。Done 在进入终态时关闭，
-// 等待者靠它醒来；running 期间 Done 保持打开。
+// Done 在有 HTTP 回执时关闭。后台 prompt 受理后仍处于 running，
+// 压缩日志和淘汰缓存时都必须保留 started。
 type idemEntry struct {
 	key        idemKey
 	FP         string
@@ -45,6 +45,7 @@ type idemEntry struct {
 	Replayable bool
 	At         time.Time
 	Done       chan struct{}
+	accepted   *idemResult
 }
 
 // idemLookup 是 begin/wait 的结果分类。
@@ -72,11 +73,12 @@ const (
 )
 
 type idemResult struct {
-	lookup idemLookup
-	entry  *idemEntry
-	status int
-	body   []byte
-	ctype  string
+	lookup      idemLookup
+	entry       *idemEntry
+	status      int
+	body        []byte
+	ctype       string
+	provisional bool
 }
 
 // idemStore 是进程级 at-most-once 表。只有 begin 在锁内做查找/创建，
@@ -151,9 +153,15 @@ func (s *idemStore) close() {
 	}
 	s.stopOnce.Do(func() {
 		close(s.stop)
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if s.journal != nil {
 			s.journal.close()
+			// A background prompt may still return during shutdown. It must
+			// not reopen the journal after another process has taken over.
+			s.journal = nil
 		}
+		s.journalBroken = true
 	})
 }
 
@@ -166,7 +174,7 @@ func (s *idemStore) nowTime() time.Time {
 
 // begin 查找或创建 entry。journal 的 started 记录先落盘（含 fsync）
 // 才允许执行 handler；写失败直接返回 idemStoreUnavailable。
-func (s *idemStore) begin(hostID, scope, key, fp string) idemResult {
+func (s *idemStore) begin(hostID, scope, key, fp string, otherScopes ...string) idemResult {
 	k := idemKey{HostID: hostID, Scope: scope, Key: key}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -176,24 +184,27 @@ func (s *idemStore) begin(hostID, scope, key, fp string) idemResult {
 	}
 
 	now := s.nowTime()
-	if e, ok := s.entries[k]; ok {
-		if e.State == idemRunning || now.Sub(e.At) < s.ttl {
-			if e.FP != fp {
-				return idemResult{lookup: idemConflict}
-			}
-			switch e.State {
-			case idemRunning:
-				return idemResult{lookup: idemWait, entry: e}
-			case idemUnknown:
-				return idemResult{lookup: idemOutcomeUnknown}
-			default: // idemDone
-				if !e.Replayable {
-					return idemResult{lookup: idemResultUnavailable}
-				}
-				return idemResult{lookup: idemReplay, status: e.Status, body: e.Body, ctype: e.CType}
-			}
+	// Keep the original journal key, including entries written by older
+	// versions. Only owner prompts have an alternate route.
+	for _, candidate := range append([]string{scope}, otherScopes...) {
+		if candidate == "" {
+			continue
 		}
-		s.dropEntryLocked(e)
+		e := s.entries[idemKey{HostID: hostID, Scope: candidate, Key: key}]
+		if e == nil {
+			continue
+		}
+		if e.State != idemRunning && now.Sub(e.At) >= s.ttl {
+			s.dropEntryLocked(e)
+			continue
+		}
+		if e.FP != fp {
+			return idemResult{lookup: idemConflict}
+		}
+		if e.State == idemRunning && e.accepted == nil {
+			return idemResult{lookup: idemWait, entry: e}
+		}
+		return e.outcomeLocked()
 	}
 
 	s.pruneLocked(now)
@@ -214,6 +225,23 @@ func (s *idemStore) begin(hostID, scope, key, fp string) idemResult {
 	s.entries[k] = e
 	s.order = append(s.order, k)
 	return idemResult{lookup: idemOwner, entry: e}
+}
+
+func (s *idemStore) acceptPrompt(e *idemEntry, status int, body []byte, ctype string, replayable bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e.accepted = &idemResult{lookup: idemResultUnavailable}
+	if replayable {
+		e.accepted = &idemResult{lookup: idemReplay, status: status, body: body, ctype: ctype, provisional: true}
+	}
+	close(e.Done)
+}
+
+func (e *idemEntry) completeLocked() {
+	if e.accepted == nil {
+		close(e.Done)
+	}
+	e.accepted = nil
 }
 
 // finish 记录终态并唤醒等待者。响应体超过上限时不缓存内容，只留下
@@ -249,7 +277,7 @@ func (s *idemStore) finish(e *idemEntry, status int, body []byte, ctype string, 
 	// done 必须与状态变更同处一个临界区：compact 的 snapshot+rewrite
 	// 也在这把锁内，否则重写可能覆盖掉刚写下的 done。
 	s.appendRecordLocked(rec)
-	close(e.Done)
+	e.completeLocked()
 	s.mu.Unlock()
 }
 
@@ -272,7 +300,7 @@ func (s *idemStore) abort(e *idemEntry) {
 		State: idemJournalAborted, At: e.At,
 	}
 	s.appendRecordLocked(rec)
-	close(e.Done)
+	e.completeLocked()
 	s.dropEntryLocked(e)
 	s.mu.Unlock()
 }
@@ -294,7 +322,7 @@ func (s *idemStore) markUnknown(e *idemEntry) {
 		State: idemJournalUnknown, At: e.At,
 	}
 	s.appendRecordLocked(rec)
-	close(e.Done)
+	e.completeLocked()
 	s.mu.Unlock()
 }
 
@@ -313,6 +341,13 @@ func (s *idemStore) appendRecordLocked(rec idemRecord) {
 func (s *idemStore) outcome(e *idemEntry) idemResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return e.outcomeLocked()
+}
+
+func (e *idemEntry) outcomeLocked() idemResult {
+	if e.accepted != nil {
+		return *e.accepted
+	}
 	switch e.State {
 	case idemDone:
 		if !e.Replayable {

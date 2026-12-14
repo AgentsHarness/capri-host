@@ -23,7 +23,7 @@ func (s *Server) handleGoalSet(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	state, err := s.bridge.GoalSet(r.Context(), body.SessionID, body.Objective, body.TokenBudget)
+	state, err := s.grok.GoalSet(r.Context(), body.SessionID, body.Objective, body.TokenBudget)
 	if err != nil {
 		writeAgentError(w, "goal/set", err)
 		return
@@ -41,7 +41,7 @@ func (s *Server) handleGoalStatus(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	state, err := s.bridge.GoalStatus(body.SessionID)
+	state, err := s.grok.GoalStatus(body.SessionID)
 	if err != nil {
 		writeAgentError(w, "goal/status", err)
 		return
@@ -58,7 +58,7 @@ func (s *Server) handleGoalPause(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	state, err := s.bridge.GoalPause(body.SessionID)
+	state, err := s.grok.GoalPause(body.SessionID)
 	if err != nil {
 		writeAgentError(w, "goal/pause", err)
 		return
@@ -75,7 +75,7 @@ func (s *Server) handleGoalResume(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	state, err := s.bridge.GoalResume(body.SessionID)
+	state, err := s.grok.GoalResume(body.SessionID)
 	if err != nil {
 		writeAgentError(w, "goal/resume", err)
 		return
@@ -92,7 +92,7 @@ func (s *Server) handleGoalClear(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
-	state, err := s.bridge.GoalClear(body.SessionID)
+	state, err := s.grok.GoalClear(body.SessionID)
 	if err != nil {
 		writeAgentError(w, "goal/clear", err)
 		return
@@ -101,7 +101,7 @@ func (s *Server) handleGoalClear(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerGoalRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerGoalRoutes(mux *http.ServeMux) {
+func (s *Server) registerGoalRoutes(mux extensionRoutes) {
 	// ── goal engine (TUI /goal parity; host-side, see http_goal.go) ──
 	mux.HandleFunc("POST /api/goal/set", s.handleGoalSet)
 	mux.HandleFunc("POST /api/goal/status", s.handleGoalStatus)

@@ -6,6 +6,8 @@ import (
 	"log"
 	"sync/atomic"
 	"time"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── roster helpers ────────────────────────────────────────────────
@@ -358,10 +360,7 @@ func (b *Bridge) releasePromptIDLocked(pid string) {
 // PromptOpts carries the optional official session/prompt fields: the
 // unstable `messageId` (UUID) and an extension `_meta` map. Empty fields
 // are omitted from the wire (absent key ≠ off, matching the TUI).
-type PromptOpts struct {
-	MessageID string         // wire: messageId (UUID; 非空才发)
-	Meta      map[string]any // wire: _meta (非空才发)
-}
+type PromptOpts = session.PromptOpts
 
 // StopReasonDuplicate is returned with no error when the promptId was
 // already accepted, so a retried send is observable as a no-op instead of

@@ -2,12 +2,19 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+type promptWorkKey struct{}
+type promptWork struct{ run func() error }
 
 const (
 	idemHeaderKey    = "Idempotency-Key"
@@ -74,9 +81,24 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 			}
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		fp := idemFingerprint(r, body)
-
-		res := s.idem.begin(s.idem.hostID, scope, key, fp)
+		isPrompt := r.URL.Path == capri.PromptPath
+		otherScope := ""
+		if isPrompt {
+			// The local owner can switch routes between attempts. Match the
+			// JSON representation produced by wire.Encode on both routes.
+			switch scope {
+			case idemScopeDirect:
+				otherScope = "root"
+			case "root":
+				otherScope = idemScopeDirect
+			}
+			if otherScope != "" {
+				if encoded, err := json.Marshal(json.RawMessage(body)); err == nil {
+					body = encoded
+				}
+			}
+		}
+		res := s.idem.begin(s.idem.hostID, scope, key, idemFingerprint(r, body), otherScope)
 		switch res.lookup {
 		case idemConflict:
 			idemWriteError(w, http.StatusConflict, idemCodeConflict, "同一个 Idempotency-Key 对应不同的请求")
@@ -91,13 +113,13 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 			idemWriteError(w, http.StatusServiceUnavailable, idemCodeStoreUnavailable, "幂等存储不可用，请求未执行")
 			return
 		case idemReplay:
-			idemWriteReplay(w, res)
+			idemWriteReplay(w, res, isPrompt)
 			return
 		case idemWait:
 			waited := s.idem.waitWithContext(r.Context().Done(), res.entry)
 			switch waited.lookup {
 			case idemReplay:
-				idemWriteReplay(w, waited)
+				idemWriteReplay(w, waited, isPrompt)
 			case idemResultUnavailable:
 				idemWriteError(w, http.StatusConflict, idemCodeResultUnavailable, "上一次的响应过大，无法回放；请换一个新的 Idempotency-Key")
 			case idemOutcomeUnknown:
@@ -113,7 +135,11 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 			return
 		}
 
-		// 本次请求拥有执行权：缓冲响应，handler 返回后落终态，再回写。
+		// 透过请求日志等 ResponseWriter 包装层把后台任务交回幂等中间件。
+		var work promptWork
+		if isPrompt {
+			r = r.WithContext(context.WithValue(r.Context(), promptWorkKey{}, &work))
+		}
 		rw := newIdemResponseWriter(w, s.idem.maxResponseBytes)
 		func() {
 			defer func() {
@@ -127,7 +153,20 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 			next.ServeHTTP(rw, r)
 		}()
 		status, respBody, ctype, replayable := rw.result()
-		s.idem.finish(res.entry, status, respBody, ctype, replayable)
+		if work.run != nil {
+			// 受理回执只在本进程内回放。日志保持 started，直到运行时确认；
+			// 期间重启按 unknown 恢复，避免假成功和重复执行。
+			s.idem.acceptPrompt(res.entry, status, respBody, ctype, replayable)
+			go func() {
+				if err := work.run(); err != nil {
+					s.idem.markUnknown(res.entry)
+					return
+				}
+				s.idem.finish(res.entry, status, respBody, ctype, replayable)
+			}()
+		} else {
+			s.idem.finish(res.entry, status, respBody, ctype, replayable)
+		}
 		rw.flush()
 	})
 }
@@ -162,11 +201,21 @@ func idemFingerprint(r *http.Request, body []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func idemWriteReplay(w http.ResponseWriter, res idemResult) {
+func idemWriteReplay(w http.ResponseWriter, res idemResult, isPrompt bool) {
 	if res.ctype != "" {
 		w.Header().Set("Content-Type", res.ctype)
 	}
 	w.Header().Set(idemHeaderReplay, "true")
+	// The relay carries the response body, but not HTTP headers. A settled
+	// receipt may refer to a turn whose terminal event already passed.
+	if isPrompt && res.status == http.StatusOK && !res.provisional {
+		var receipt map[string]any
+		if json.Unmarshal(res.body, &receipt) == nil && receipt["ok"] == true {
+			receipt["replayed"] = true
+			writeJSON(w, http.StatusOK, receipt)
+			return
+		}
+	}
 	status := res.status
 	if status < 100 || status > 599 {
 		// A corrupted journal must not panic net/http with WriteHeader(0).

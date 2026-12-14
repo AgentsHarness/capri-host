@@ -418,7 +418,7 @@ func (s *Server) handleReviewCommentDelete(w http.ResponseWriter, r *http.Reques
 }
 
 // registerExtCodeRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtCodeRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtCodeRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/suggest", s.handleSuggest)
 	mux.HandleFunc("POST /api/suggest-prompt", s.handleSuggestPrompt)
 	mux.HandleFunc("POST /api/hunk-tracker/hunks", s.handleHunkTrackerHunks)

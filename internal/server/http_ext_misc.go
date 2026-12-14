@@ -53,7 +53,7 @@ func (s *Server) handleDebugAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerExtMiscRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerExtMiscRoutes(mux *http.ServeMux) {
+func (s *Server) registerExtMiscRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/debug/trigger-feedback", s.handleDebugTriggerFeedback)
 	mux.HandleFunc("POST /api/debug/arm-auto-compact", s.handleDebugArmAutoCompact)
 	mux.HandleFunc("POST /api/debug/agent", s.handleDebugAgent)

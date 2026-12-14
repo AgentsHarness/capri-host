@@ -1,6 +1,11 @@
 package server
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
 
 // ── 单会话聚合统计（composer 状态条数据源）─────────────────────────────
 //
@@ -10,10 +15,7 @@ import "net/http"
 // cwd + sessionId 必填；会话无历史时返回全零统计（ok:true）。
 
 func (s *Server) handleSessionStats(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Cwd       string `json:"cwd,omitempty"`
-		SessionID string `json:"sessionId,omitempty"`
-	}
+	var body capri.Target
 	if !readBody(w, r, &body) {
 		return
 	}
@@ -23,6 +25,9 @@ func (s *Server) handleSessionStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats, err := s.bridge.SessionStats(r.Context(), body.Cwd, body.SessionID)
 	if err != nil {
+		if writeProtocolError(w, err) {
+			return
+		}
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -31,5 +36,22 @@ func (s *Server) handleSessionStats(w http.ResponseWriter, r *http.Request) {
 
 // registerStatsRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerStatsRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/session-stats", s.handleSessionStats)
+	mux.HandleFunc("POST "+capri.DetailsPath, sessionRead("session/info", s.bridge.SessionDetails))
+	mux.HandleFunc("POST "+capri.UsagePath, sessionRead("session/usage", s.bridge.SessionUsage))
+	mux.HandleFunc("POST "+capri.StatsPath, s.handleSessionStats)
+}
+
+func sessionRead(name string, read func(context.Context, string) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body capri.Target
+		if !readBody(w, r, &body) {
+			return
+		}
+		result, err := read(r.Context(), body.SessionID)
+		if err != nil {
+			writeAgentError(w, name, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "result": result})
+	}
 }

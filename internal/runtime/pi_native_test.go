@@ -1,0 +1,361 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/adapters/pi"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+// The test controls when Pi writes the file relative to its RPC events.
+type piHistoryDriver struct {
+	pi.Driver
+	path string
+	peer *testPeer
+}
+
+func (d *piHistoryDriver) Open(_ context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
+	d.peer = &testPeer{opened: opts, done: make(chan struct{}), emit: sink.Emit}
+	return d.peer, protocol.OpenResult{NativeID: opts.ID, File: d.path}, nil
+}
+
+func TestPiIdleKeepsUnwrittenHistory(t *testing.T) {
+	dir := t.TempDir()
+	driver := &piHistoryDriver{Driver: pi.Driver{Bin: "fixture"}, path: filepath.Join(dir, "native.jsonl")}
+	host := newTestManager(dir, driver)
+	defer host.Shutdown()
+	id := createForTest(t, host, "pi", dir)
+	current, _ := host.lookup(id)
+	sendForTest(t, host, id, "shell")
+	driver.peer.emit(protocol.Event{Type: protocol.Done})
+	if current.evict(time.Now()) {
+		t.Fatal("released the only copy of the shell history")
+	}
+	page, err := host.SessionUpdates(t.Context(), id, dir)
+	if err != nil || !slices.Equal(page.PromptPreviews, []string{"shell"}) {
+		t.Fatal(page.PromptPreviews, err)
+	}
+	sendForTest(t, host, id, "first chat")
+	if err := os.WriteFile(driver.path, []byte(`{"type":"session","id":"`+id+`"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	driver.peer.emit(protocol.Event{Type: protocol.Done})
+	if !current.evict(time.Now()) {
+		t.Fatal("peer still pinned after Pi wrote its history")
+	}
+}
+
+func TestPiUsesNativeTranscriptOnly(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	driver := &piHistoryDriver{Driver: pi.Driver{Bin: "fixture"}, path: filepath.Join(t.TempDir(), "native.jsonl")}
+	host := newTestManager(dir, driver)
+	t.Cleanup(host.Shutdown)
+	id := createForTest(t, host, "pi", dir)
+	index := filepath.Join(host.dir, id+".json")
+	shadow := filepath.Join(host.dir, id+".jsonl")
+	checkDisk := func() {
+		t.Helper()
+		if _, err := os.Stat(shadow); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("host wrote a second transcript", err)
+		}
+		raw, err := os.ReadFile(index)
+		if err != nil || bytes.Contains(raw, []byte("private")) {
+			t.Fatal("prompt or response leaked into the index", string(raw), err)
+		}
+	}
+	checkPage := func(m *Manager, answer string, prompts ...string) {
+		t.Helper()
+		page, err := m.SessionUpdates(ctx, id, dir)
+		raw, _ := json.Marshal(page.Updates)
+		if err != nil || !slices.Equal(page.PromptPreviews, prompts) || bytes.Count(raw, []byte(answer)) != 1 || bytes.Contains(raw, []byte("obsolete")) {
+			t.Fatalf("unexpected replay %s, %v", raw, err)
+		}
+	}
+	sendForTest(t, host, id, "private question")
+	driver.peer.emit(protocol.Event{Type: protocol.Thought, Text: "private thought"})
+	driver.peer.emit(protocol.Event{Type: protocol.Text, Text: "private stream"})
+	checkPage(host, "private stream", "private question")
+	checkDisk()
+	header, _ := json.Marshal(map[string]any{"type": "session", "id": id, "cwd": dir})
+	native := string(header) + `
+{"type":"message","id":"u1","message":{"role":"user","content":"private question"}}
+{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":"private native reply","usage":{"input":7,"totalTokens":7}}}
+`
+	write := func() {
+		t.Helper()
+		if err := os.WriteFile(driver.path, []byte(native), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	checkPage(host, "private stream", "private question")
+	driver.peer.emit(protocol.Event{Type: protocol.Done})
+	checkPage(host, "private native reply", "private question")
+	checkDisk()
+	if stats, err := host.SessionStats(ctx, dir, id); err != nil || stats.Turns != 1 {
+		t.Fatal(stats, err)
+	}
+	native += `{"type":"message","id":"u2","parentId":"a1","message":{"role":"user","content":"terminal"}}
+{"type":"message","id":"a2","parentId":"u2","message":{"role":"assistant","content":"terminal reply","usage":{"input":12,"totalTokens":12}}}
+`
+	write()
+	checkPage(host, "terminal reply", "private question", "terminal")
+	if stats, err := host.SessionStats(ctx, dir, id); err != nil || stats.Turns != 2 || stats.Context.Used == nil || *stats.Context.Used != 12 {
+		t.Fatal(stats, err)
+	}
+	previous := driver.peer
+	sendForTest(t, host, id, "private next")
+	if driver.peer == previous || !driver.peer.opened.RequireFile {
+		t.Fatal("continued from an outdated peer")
+	}
+	native += `{"type":"message","id":"u3","parentId":"a2","message":{"role":"user","content":"private next"}}
+{"type":"message","id":"a3","parentId":"u3","message":{"role":"assistant","content":"final reply"}}
+`
+	write()
+	driver.peer.emit(protocol.Event{Type: protocol.Text, Text: "streaming next"})
+	checkPage(host, "streaming next", "private question", "terminal", "private next")
+	driver.peer.emit(protocol.Event{Type: protocol.Done})
+	host.Shutdown()
+	checkDisk()
+
+	// Legacy host deltas must neither mask nor duplicate native history.
+	old := []byte(`{"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"obsolete"}}}}` + "\n")
+	if err := os.WriteFile(shadow, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	restored := newTestManager(dir, driver)
+	defer restored.Shutdown()
+	checkPage(restored, "final reply", "private question", "terminal", "private next")
+	if state := restored.SessionStateOf(id); state == nil || state.Title != "private question" {
+		t.Fatal("title not recovered from Pi", state)
+	}
+	// A different host with only the native directory can reconstruct the ID.
+	driver.SessionsDir = filepath.Dir(driver.path)
+	other := t.TempDir()
+	discovered := newTestManager(other, driver)
+	defer discovered.Shutdown()
+	checkPage(discovered, "final reply", "private question", "terminal", "private next")
+	if _, err := discovered.SessionDelete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newTestManager(other, driver)
+	defer restarted.Shutdown()
+	if raw, err := os.ReadFile(driver.path); restarted.HasSession(id) || err != nil || string(raw) != native {
+		t.Fatal("hidden session reappeared or its Pi file changed", err)
+	}
+}
+
+// Explicit opt-in: use the real RPC binary but no real user settings or LLM.
+func TestPiNativeSessionOperations(t *testing.T) {
+	bin := os.Getenv("CAPRI_TEST_PI_BIN")
+	if bin == "" {
+		t.Skip("set CAPRI_TEST_PI_BIN to the Pi executable")
+	}
+	dir := t.TempDir()
+	native := filepath.Join(dir, "native")
+	agent := filepath.Join(dir, "agent")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	write(filepath.Join(agent, "settings.json"), `{"defaultProvider":"offline-test","defaultModel":"fixture","compaction":{"keepRecentTokens":1}}`)
+	write(filepath.Join(agent, "models.json"), `{"providers":{"offline-test":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","apiKey":"fixture","models":[{"id":"fixture","contextWindow":64000}]}}}`)
+	write(filepath.Join(agent, "extensions", "summary.js"), `export default function(pi) {
+		pi.on("session_before_compact", async ({ customInstructions, preparation }) => ({
+			compaction: { summary: customInstructions, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore }
+		}));
+	}`)
+	path := filepath.Join(native, "original.jsonl")
+	cwd, _ := json.Marshal(dir)
+	write(path, `{"type":"session","version":3,"id":"original","cwd":`+string(cwd)+`,"timestamp":"2026-01-01T00:00:00Z"}
+{"type":"thinking_level_change","id":"settings","parentId":null,"thinkingLevel":"off"}
+{"type":"message","id":"u1","parentId":"settings","message":{"role":"user","content":"first question","timestamp":100}}
+{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":[{"type":"text","text":"first reply"}],"model":"fixture","provider":"offline-test","api":"openai-completions","stopReason":"stop","timestamp":200,"usage":{"input":30,"output":10,"totalTokens":40,"cacheRead":0,"cacheWrite":0,"cost":{"total":0}}}}
+{"type":"message","id":"u2","parentId":"a1","message":{"role":"user","content":"next question","timestamp":300}}
+{"type":"message","id":"a2","parentId":"u2","message":{"role":"assistant","content":[{"type":"text","text":"next reply"}],"model":"fixture","provider":"offline-test","api":"openai-completions","stopReason":"stop","timestamp":400,"usage":{"input":100,"output":10,"totalTokens":110,"cacheRead":0,"cacheWrite":0,"cost":{"total":0}}}}
+`)
+	driver := pi.Driver{Bin: bin, SessionsDir: native, Env: []string{"PI_OFFLINE=1", "HOME=" + dir, "PI_CODING_AGENT_DIR=" + agent, "PI_CODING_AGENT_SESSION_DIR=" + native}}
+	cfg := Config{Dir: dir, Preferred: "pi"}
+	host := New(cfg, driver)
+	t.Cleanup(host.Shutdown)
+	ctx := t.Context()
+	id := driver.Discover()[0].ID
+	if _, err := host.RenameSession(ctx, id, "  Native\r\nTitle  "); err != nil {
+		t.Fatal(err)
+	}
+	before := read(path)
+	if host.SessionStateOf(id).Title != "Native Title" || !bytes.Contains(before, []byte(`"name":"Native Title"`)) {
+		t.Fatal("native title not persisted")
+	}
+	branch := func(action, entry string) map[string]any {
+		t.Helper()
+		result, err := host.BranchSession(ctx, id, action, entry)
+		if err != nil {
+			t.Fatalf("%s %s: %v", action, entry, err)
+		}
+		if !bytes.Equal(before, read(path)) {
+			t.Fatalf("%s wrote to the source history", action)
+		}
+		return result
+	}
+	list := branch("list", "")["messages"].([]any)
+	if len(list) != 2 || list[1].(map[string]any)["entryId"] != "u2" {
+		t.Fatal(list)
+	}
+	if tree := branch("tree", ""); len(tree["tree"].([]any)) != 1 || tree["leafId"] == nil {
+		t.Fatal(tree)
+	}
+	clone := branch("clone", "")["sessionId"].(string)
+	fork := branch("fork", "u2")
+	first := branch("fork", "u1")
+	if fork["text"] != "next question" || first["text"] != "first question" || len(host.AgentProcesses()) != 1 {
+		t.Fatal(fork, first, host.AgentProcesses())
+	}
+	for _, discovered := range driver.Discover() {
+		if !host.HasSession(discovered.ID) {
+			t.Fatalf("discovery disagrees with host: %s %s", discovered.ID, discovered.Cwd)
+		}
+		if discovered.ID != id {
+			var header map[string]any
+			line, _, _ := bytes.Cut(read(discovered.File), []byte("\n"))
+			if json.Unmarshal(line, &header) != nil || header["parentSession"] != path {
+				t.Fatal("lost native parent link", header)
+			}
+		}
+	}
+	if _, err := host.BranchSession(ctx, id, "fork", "missing"); !errors.Is(err, protocol.ErrInvalid) || !bytes.Equal(before, read(path)) {
+		t.Fatal("invalid fork changed the source")
+	}
+	if stats, err := host.SessionStats(ctx, dir, id); err != nil || stats.Context == nil || stats.Context.Used == nil || *stats.Context.Used == 0 {
+		t.Fatal("expected pre-compaction usage", stats, err)
+	}
+	events, unsubscribe := host.Subscribe()
+	defer unsubscribe()
+	result, err := host.CompactSession(ctx, id, "preserve names")
+	if err != nil || result["summary"] != "preserve names" || !bytes.Contains(read(path), []byte(`"type":"compaction"`)) {
+		t.Fatal("compact", result, err)
+	}
+	if state := host.SessionStateOf(id); state.Busy || state.Context == nil || state.Context.Used != nil || state.Context.Size != 64000 {
+		t.Fatal("live context not reset", state)
+	}
+	if _, err := host.CompactSession(ctx, id, ""); err == nil || host.SessionStateOf(id).Busy {
+		t.Fatal("repeat compaction must fail and clear busy", err)
+	}
+	var compactions []string
+	for len(compactions) < 4 {
+		select {
+		case event := <-events:
+			switch event["type"] {
+			case "auto_compact_started", "auto_compact_completed", "auto_compact_failed":
+				compactions = append(compactions, event["type"].(string))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing live compaction events", compactions)
+		}
+	}
+	if !slices.Equal(compactions, []string{"auto_compact_started", "auto_compact_completed", "auto_compact_started", "auto_compact_failed"}) {
+		t.Fatal(compactions)
+	}
+	page, err := host.SessionUpdates(ctx, id, dir)
+	history, _ := json.Marshal(page.Updates)
+	if err != nil || bytes.Count(history, []byte(`"sessionUpdate":"auto_compact_completed"`)) != 1 {
+		t.Fatal("unexpected native compaction history", string(history), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sessions", id+".jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("duplicate Pi history", err)
+	}
+	host.Shutdown()
+	restored := New(cfg, driver)
+	defer restored.Shutdown()
+	if len(restored.all()) != 4 {
+		t.Fatal("missing or duplicate sessions after discovery", len(restored.all()))
+	}
+	children := []struct {
+		id    string
+		turns int
+	}{{clone, 2}, {fork["sessionId"].(string), 1}, {first["sessionId"].(string), 0}}
+	for _, child := range children {
+		page, err := restored.SessionUpdates(ctx, child.id, dir)
+		if err != nil || len(page.PromptPreviews) != child.turns {
+			t.Fatal(child.id, page.PromptPreviews, err)
+		}
+		if _, err := restored.RenameSession(ctx, child.id, "child"); err != nil {
+			t.Fatalf("cannot independently resume %s: %v", child.id, err)
+		}
+	}
+	details, err := restored.SessionDetails(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := details.(capri.Details).Context
+	if window == nil || window.Used != nil || window.Total != 64000 || window.CompactionCount == nil || *window.CompactionCount != 1 || bytes.Contains(read(path), []byte(`"name":"child"`)) {
+		t.Fatal("invalid source after restart", window)
+	}
+
+	// The oldest child has a real transcript. A named draft only has an ID.
+	checkReopen := func(sid string, prompts ...string) {
+		t.Helper()
+		current, _ := restored.lookup(sid)
+		current.mu.Lock()
+		old, record := current.peer, current.record
+		current.mu.Unlock()
+		pid := old.(interface{ AgentPID() int }).AgentPID()
+		if pid <= 0 || len(restored.AgentProcesses()) != 3 {
+			t.Fatal("expected three live Pi processes", restored.AgentProcesses())
+		}
+		restored.collectIdle(ctx, 15*time.Minute)
+		select {
+		case <-old.Done():
+		default:
+			t.Fatal("oldest Pi process still running", pid)
+		}
+		page, err := restored.SessionUpdates(ctx, sid, dir)
+		if err != nil || !slices.Equal(page.PromptPreviews, prompts) || len(restored.AgentProcesses()) != 2 {
+			t.Fatal("unexpected history or process count after eviction", page.PromptPreviews, restored.AgentProcesses(), err)
+		}
+		if _, err := restored.SessionCommands(ctx, sid); err != nil {
+			t.Fatal("failed to reopen Pi session", err)
+		}
+		current.mu.Lock()
+		defer current.mu.Unlock()
+		reopened := current.peer.(interface{ AgentPID() int }).AgentPID()
+		if reopened <= 0 || reopened == pid || current.record.NativeID != record.NativeID ||
+			current.record.Title != record.Title || record.Persisted && current.record.File != record.File {
+			t.Fatal("unexpected Pi identity after reopening", pid, reopened, record, current.record)
+		}
+	}
+	checkReopen(clone, "first question", "next question")
+	restored.collectIdle(ctx, 15*time.Minute)
+	draft := createForTest(t, restored, "pi", dir)
+	if _, err := restored.RenameSession(ctx, draft, "draft"); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{clone, first["sessionId"].(string)} {
+		if _, err := restored.ResumeSession(ctx, sid, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkReopen(draft)
+}

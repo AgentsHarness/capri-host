@@ -1,10 +1,11 @@
 package hub
 
 import (
-	"github.com/AgentsHarness/capri-host/internal/acp"
+	"log"
+
 	"github.com/AgentsHarness/capri-hub/wire"
 	"github.com/AgentsHarness/capri-hub/wire/events"
-	"log"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── audience / uplink filter ──────────────────────────────────────────
@@ -128,7 +129,7 @@ const viewingChildCap = 4096
 //
 // It runs before the event enters the uplink log, so what a later replay sends
 // is the placeholder, not the payload nobody asked for.
-func (c *Client) trimUnwatched(evs []acp.Event) {
+func (c *Client) trimUnwatched(evs []capri.Event) {
 	for _, ev := range evs {
 		t, _ := ev["type"].(string)
 		if t == "subagent_spawned" {
@@ -157,7 +158,7 @@ func (c *Client) trimUnwatched(evs []acp.Event) {
 
 // noteSpawnEvent records a subagent_spawned event's parent/child relation
 // (see noteViewingChild).
-func (c *Client) noteSpawnEvent(ev acp.Event) {
+func (c *Client) noteSpawnEvent(ev capri.Event) {
 	parent, _ := ev["sessionId"].(string)
 	up, _ := ev["update"].(map[string]any)
 	if up == nil {
@@ -171,7 +172,7 @@ func (c *Client) noteSpawnEvent(ev acp.Event) {
 // eventSessionID reads an event's session id, preferring the top-level
 // `sessionId` (the withSid convention) and falling back to the params copy
 // older generic carriers use.
-func eventSessionID(ev acp.Event) string {
+func eventSessionID(ev capri.Event) string {
 	if sid, _ := ev["sessionId"].(string); sid != "" {
 		return sid
 	}
