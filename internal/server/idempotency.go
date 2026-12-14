@@ -83,7 +83,7 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		isPrompt := r.URL.Path == capri.PromptPath
 		otherScope := ""
-		if isPrompt {
+		if isPrompt || r.URL.Path == capri.CompactPath || r.URL.Path == "/api/compact" {
 			// The local owner can switch routes between attempts. Match the
 			// JSON representation produced by wire.Encode on both routes.
 			switch scope {

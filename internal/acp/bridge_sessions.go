@@ -244,7 +244,7 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 		b.rememberSessionLocked(sessionID, s.Cwd)
 		b.ready = true
 		b.bootError = ""
-		sessRes := map[string]any{"busy": true}
+		sessRes := map[string]any{"busy": true, "compacting": s.compact != nil}
 		if s.models != nil {
 			sessRes["models"] = s.models
 		}
@@ -285,8 +285,10 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 			ev["authMeta"] = authMeta
 		}
 		b.Broadcast(ev)
-		// Re-announce busy so the client can attach the spinner after history load.
-		b.Broadcast(Event{kType: "busy", kSessionID: sessionID})
+		// A manual compaction has no matching prompt done event.
+		if sessRes["compacting"] != true {
+			b.Broadcast(Event{kType: "busy", kSessionID: sessionID})
+		}
 		b.broadcastRosterChange()
 		return sessRes, nil
 	}
@@ -461,7 +463,7 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 		b.rememberSessionLocked(sessionID, s.Cwd)
 		b.ready = true
 		b.bootError = ""
-		sessRes := map[string]any{"busy": true}
+		sessRes := map[string]any{"busy": true, "compacting": s.compact != nil}
 		if s.models != nil {
 			sessRes["models"] = s.models
 		}
@@ -500,8 +502,10 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 			ev["authMeta"] = authMeta
 		}
 		b.Broadcast(ev)
-		// Re-announce busy so the client can attach the spinner after history load.
-		b.Broadcast(Event{kType: "busy", kSessionID: sessionID})
+		// A manual compaction has no matching prompt done event.
+		if sessRes["compacting"] != true {
+			b.Broadcast(Event{kType: "busy", kSessionID: sessionID})
+		}
 		b.broadcastRosterChange()
 		return sessRes, nil
 	}
@@ -627,15 +631,11 @@ func (b *Bridge) CloseSession(ctx context.Context, sessionID string) (map[string
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
-	b.mu.Lock()
-	act := b.activeSessionLocked()
-	if sessionID == "" && act != nil {
-		sessionID = act.SessionID
+	sessionID, release, err := b.reserveClose(sessionID)
+	if err != nil {
+		return nil, err
 	}
-	b.mu.Unlock()
-	if sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer release()
 	sessRes, err := b.request(ctx, "session/close", map[string]any{
 		kSessionID: sessionID,
 	}, 30*time.Second)

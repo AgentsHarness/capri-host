@@ -30,7 +30,7 @@ type sessionAPI interface {
 	SessionRunningTasks(sessionID, cwd string) ([]grokapi.TaskEvent, error)
 	DetachedRunningTasks(ctx context.Context, sessionID, cwd string) []grokapi.TaskEvent
 	SubagentMessage(ctx context.Context, sessionID, agentAddress string, queue bool, content []any) (map[string]any, error)
-	CompactConversation(ctx context.Context, sessionID, note string) (map[string]any, error)
+	ActiveSessionID() string
 	Recap(ctx context.Context, sessionID string, auto bool) (map[string]any, error)
 	RewindPoints(ctx context.Context, sessionID string) (map[string]any, error)
 	RewindExecute(ctx context.Context, sessionID string, targetIndex int, mode string) (map[string]any, error)

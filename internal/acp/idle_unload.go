@@ -234,6 +234,11 @@ func (b *Bridge) unloadResident(ctx context.Context, sessionID string) error {
 		return nil
 	}
 
+	_, release, err := b.reserveClose(sessionID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, err := b.request(ctx, "session/close", map[string]any{
 		kSessionID: sessionID,
 	}, 30*time.Second); err != nil {

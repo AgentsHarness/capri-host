@@ -97,13 +97,13 @@ func TestExtensionMethodsWirePayloads(t *testing.T) {
 		},
 		{
 			name:   "compact_conversation with note",
-			call:   func(b *Bridge) (map[string]any, error) { return b.CompactConversation(ctx, "", "cleanup") },
+			call:   func(b *Bridge) (map[string]any, error) { return b.CompactSession(ctx, "s1", "cleanup") },
 			method: "_x.ai/compact_conversation",
 			params: map[string]any{"sessionId": "s1", "userContext": "cleanup"},
 		},
 		{
 			name:   "compact_conversation without note",
-			call:   func(b *Bridge) (map[string]any, error) { return b.CompactConversation(ctx, "s1", "") },
+			call:   func(b *Bridge) (map[string]any, error) { return b.CompactSession(ctx, "s1", "") },
 			method: "_x.ai/compact_conversation",
 			params: map[string]any{"sessionId": "s1"},
 		},
@@ -213,7 +213,6 @@ func TestExtensionMethodsNoActiveSession(t *testing.T) {
 		fn   func() error
 	}{
 		{"session/delete", func() error { _, err := b.SessionDelete(ctx, ""); return err }},
-		{"compact_conversation", func() error { _, err := b.CompactConversation(ctx, "", ""); return err }},
 		{"rewind/points", func() error { _, err := b.RewindPoints(ctx, ""); return err }},
 		{"rewind/execute", func() error { _, err := b.RewindExecute(ctx, "", 0, ""); return err }},
 		{"scheduler/delete", func() error { _, err := b.SchedulerDelete(ctx, "", "t-1"); return err }},

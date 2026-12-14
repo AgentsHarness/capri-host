@@ -73,6 +73,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 | `/api/session-info` | `sessionId` | `session` 含标题、工作目录、状态、主机、模型、思考强度和已知窗口 |
 | `/api/session/info` | `sessionId` | `result` 含模型、API、轮数和 `context`。支持细分的 Agent 可附带分类和自动压缩阈值 |
 | `/api/session/usage` | `sessionId` | `result` 含累计用量、调用次数、费用和可用的 `modelUsage` |
+| `/api/session/compact` | `sessionId`、可选 `customInstructions` | `result` 为原生压缩结果。支持的会话可从会话信息面板或 `/compact [说明]` 发起 |
 | `/api/session-stats` | `sessionId`、`cwd` | `stats` 含轮数、工具步数、耗时、吞吐和缓存命中率。`context` 为当前窗口快照 |
 | `/api/git-info` | `sessionId`、`cwd` | `branch`、`isWorktree`、`mainRepo` |
 | `/api/usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`，指定会话时需带 `cwd` | `result` 为主机、工作区或单会话按时间和模型的汇总，仅管理员可用 |
@@ -84,6 +85,12 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 1. 实现 `internal/protocol.Driver`、`Peer`，在 `Info()` 中声明可选能力。Host 从普通消息、工具开始和完成事件计算基础统计。模型控制实现 `Models`，支持离线模型目录时声明 `modelPreview` 并实现 `ModelPreviewer`。
 2. ACP 的 `usage_update` 或 RPC 的回复结束事件均可发出 `protocol.Event{Type: protocol.Usage, Context: window, Usage: call, Model: modelID}`。`Context` 是窗口快照，`Usage` 是单次调用增量 `*protocol.UsageDelta`，两者可独立提供。Host 负责会话归属、广播和回放。压缩后未知的已用量传 `Used: nil`，零占用传指向 0 的指针。
 3. 具备累计快照的 RPC 实现 `LiveStats.RefreshStats`，用快照覆盖对应总量。具备原生历史的驱动实现 `NativeStats.Statistics`，按会话、时间范围聚合。相同消费只取一个来源。Grok 私有方法由 Bridge 转接，旧响应信封继续兼容。
+
+### 接入手动压缩
+
+在驱动 `Info()` 中声明 `capri.Compact: true`，让 `Open` 返回的 Peer 实现 `protocol.Compactor`。`Compact(ctx, instructions)` 应响应取消并等到原生操作完成后返回。托管会话由 Manager 发布手动压缩的开始、终态和用量。原生终态可在 RPC 返回前通过 `Sink.Emit` 补充用量等细节。仅返回 RPC 结果也能使用同一流程。最小驱动见 `internal/server/http_compact_test.go`。
+
+Pi 将非空说明传给原生 `compact.customInstructions`。Grok 通过已有会话 ID 绑定原生 Peer，由 Bridge 独占事件发布权，并把非空说明映射为 `_x.ai/compact_conversation` 的 `userContext`。Grok CLI 对说明的采纳取决于版本，本地隔离验证中 CLI 发给模型的请求未包含该说明。Codex 和 DSH 当前适配器均未提供手动压缩。
 
 ### Pi 的数据口径
 

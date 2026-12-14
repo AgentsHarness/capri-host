@@ -156,7 +156,7 @@ func (s *Server) registerGrokRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/task-list", s.handleTaskList)
 	mux.HandleFunc("POST /api/task-output", s.handleTaskOutput)
 	mux.HandleFunc("POST /api/terminal/background", s.handleTerminalBackground)
-	mux.HandleFunc("POST /api/compact", s.handleCompact)
+	mux.HandleFunc("POST /api/compact", s.handleSessionCompact)
 	mux.HandleFunc("POST /api/rewind-points", s.handleRewindPoints)
 	mux.HandleFunc("POST /api/rewind-execute", s.handleRewindExecute)
 	mux.HandleFunc("POST /api/scheduler-delete", s.handleSchedulerDelete)

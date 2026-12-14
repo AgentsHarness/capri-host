@@ -71,6 +71,7 @@ func (b *Bridge) onAgentMessage(msg map[string]any) {
 		if errObj, has := msg[kError]; has && errObj != nil {
 			em := "agent error"
 			code := 0
+			var kind string
 			if m, ok := errObj.(map[string]any); ok {
 				if s, ok := m["message"].(string); ok {
 					em = s
@@ -79,6 +80,9 @@ func (b *Bridge) onAgentMessage(msg map[string]any) {
 					code = int(c)
 				}
 				if d, ok := m["data"]; ok && d != nil {
+					if data, ok := d.(map[string]any); ok {
+						kind, _ = data["kind"].(string)
+					}
 					switch dataVal := d.(type) {
 					case string:
 						if dataVal != "" && dataVal != em {
@@ -94,7 +98,7 @@ func (b *Bridge) onAgentMessage(msg map[string]any) {
 			// Typed wrap: the agent REPLIED with an error, so the process is
 			// healthy — callers distinguish this from transport failures
 			// (timeout etc.) and skip the kill+restore self-heal.
-			c <- rpcResult{err: &RPCError{Code: code, Msg: em}}
+			c <- rpcResult{err: &RPCError{Code: code, Msg: em, Kind: kind}}
 		} else if m, ok := msg[kResult].(map[string]any); ok {
 			c <- rpcResult{result: m}
 		} else {
@@ -159,10 +163,14 @@ func (b *Bridge) handleSessionUpdate(params map[string]any) {
 		if meta, ok := params[kMeta].(map[string]any); ok {
 			if used, ok := asInt(meta["totalTokens"]); ok && used > 0 {
 				b.mu.Lock()
-				last := b.usageLastUsed[sid]
-				b.usageLastUsed[sid] = used
+				s := b.sessions[sid]
+				// Manual compaction publishes the final window with the RPC result.
+				changed := used != b.usageLastUsed[sid] && (s == nil || s.compact == nil || replay)
+				if changed {
+					b.usageLastUsed[sid] = used
+				}
 				b.mu.Unlock()
-				if used != last {
+				if changed {
 					b.trackUsage(sid, used, 0)
 					b.Broadcast(tag(Event{kType: "usage", kUsed: used, kSize: nil}))
 				}

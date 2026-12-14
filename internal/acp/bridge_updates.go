@@ -27,9 +27,17 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		return false
 	}
 	kind, _ := update[kSessionUpdate].(string)
+	replay := paramsIsReplay(params)
+	// Manual compaction has no prompt or turn_completed. Consume both ACP
+	// carriers before they can arm the observed-turn busy flag.
+	if (strings.HasPrefix(kind, "auto_compact_") || kind == "usage_update") && !replay && b.captureCompact(sid, kind, update) {
+		return true
+	}
 	// 回合观察（Busy 的观察腿）：两个载体（官方 session/update 与
 	// x.ai/session_notification）都经过这里，是唯一收口点。
-	b.observeUpdateKind(sid, kind, update)
+	if !replay {
+		b.observeUpdateKind(sid, kind, update)
+	}
 	// meta 保全：params._meta 非空时随 typed kind 事件携带。
 	var kindMeta any
 	if m, ok := params[kMeta].(map[string]any); ok && len(m) > 0 {
@@ -40,7 +48,6 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 	// 覆盖两条载体（官方 session/update 与 x.ai/session/update）——漏掉任一
 	// 条都会让 session/load 的重放只有一半不上总线，进而把同一批历史里的
 	// 图片与文字事件劈成两半。
-	replay := paramsIsReplay(params)
 	if replay {
 		inner := tag
 		tag = func(ev Event) Event {

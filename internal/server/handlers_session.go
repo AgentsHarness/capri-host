@@ -80,6 +80,9 @@ func (s *Server) handleSessionLoad(w http.ResponseWriter, r *http.Request) {
 		}
 		if busy, ok := sessRes["busy"].(bool); ok {
 			out["busy"] = busy
+			if sessRes["compacting"] == true {
+				out["compacting"] = true
+			}
 		}
 	}
 	writeJSON(w, 200, out)
@@ -414,25 +417,6 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	res, err := s.bridge.SessionDelete(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "session/delete", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
-}
-
-// handleCompact compacts a session's context via x.ai/compact_conversation.
-// Body: {sessionId, note?} — sessionId defaults to the active session.
-func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		Note      string `json:"note"`
-	}
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	res, err := s.grok.CompactConversation(r.Context(), body.SessionID, body.Note)
-	if err != nil {
-		writeAgentError(w, "session/compact", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})

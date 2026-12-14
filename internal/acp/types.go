@@ -75,7 +75,10 @@ type SessionState struct {
 	// mid-turn turns in its own pending_inputs — so several turns can be in
 	// flight at once; only the last resolver may end the host's claim on
 	// the session. Not serialized.
-	busyCount int
+	busyCount    int
+	compact      *manualCompact
+	compactEnded bool
+	closing      bool
 
 	// unloaded: grok no longer holds this session resident (idle-unload
 	// called session/close). The row stays in the host roster so FE
@@ -97,8 +100,15 @@ type observedTurn struct {
 // Only the public roster fields cross the host boundary. All process state
 // (including live model maps and native task snapshots) stays under b.mu.
 func (s SessionState) public() session.SessionState {
+	if s.usageSize > 0 || s.usageUsed > 0 {
+		s.Context = &ContextUsage{Size: s.usageSize}
+		if s.usageUsed > 0 {
+			used := s.usageUsed
+			s.Context.Used = &used
+		}
+	}
 	return session.SessionState{SessionID: s.SessionID, RuntimeID: s.RuntimeID, Cwd: s.Cwd,
-		Title: s.Title, UpdatedAt: s.UpdatedAt, Busy: s.Busy, AwaitingInput: s.AwaitingInput,
+		Title: s.Title, UpdatedAt: s.UpdatedAt, Busy: s.Busy, Compacting: s.compact != nil, AwaitingInput: s.AwaitingInput,
 		LastActiveAt: s.LastActiveAt, CreatedAt: s.CreatedAt, Context: s.Context, ReasoningEffort: s.ReasoningEffort}
 }
 

@@ -61,6 +61,24 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 托管队列使用 `queue_changed` 和 `queue/status` 的 `hostQueue: true`，条目带 `behavior`、`version` 和 `imageCount`。沿用 `queue/edit`、`queue/remove`、`queue/reorder`、`queue/interject`、`queue/clear`，传入显式 `sessionId`。托管的 `followUp` 可编辑，已交付给原生队列的 `steer` 固定在前部。新回合先广播带 `runningPromptId` 的快照，再广播 `busy` 和输入回显。
 
+### 手动压缩
+
+`hello`、`GET /api/status` 和 `GET /api/runtimes` 的运行时条目带 `capabilityVersion: 1`。从版本 1 起，`capabilities.compact` 显式声明标准压缩能力。客户端仅在目标运行时可用且声明为 `true` 时展示动作。显式 `false` 在所有版本均生效。仅对已完成握手、缺少版本和 `compact` 声明的旧 Grok 使用 `POST /api/compact {sessionId, note?}`。该兼容入口允许省略会话 ID，沿用原生活动会话。
+
+标准请求示例
+
+```http
+POST /api/session/compact
+Content-Type: application/json
+Idempotency-Key: compact-8a73d43b
+
+{"sessionId":"…","customInstructions":"保留未完成的任务"}
+```
+
+Host 按会话归属执行。受理后发布 `auto_compact_started`，名册和加载响应带 `busy: true`、`compacting: true`。压缩独立于提问回合，可用 `POST /api/cancel` 指定同一 `sessionId` 请求取消。终态为 `auto_compact_completed`、`auto_compact_failed`、`auto_compact_cancelled` 之一。手动事件统一带 `update.reason: "manual"`。成功时在终态前发布一次 `usage`，未知的占用量为 `null`。客户端收到实时完成事件后刷新会话统计，历史回放只恢复展示。
+
+HTTP 同步等待执行结果，成功返回 `{"ok":true,"result":{…}}`。HTTP 和事件流的到达顺序可变。缺少会话 ID 或请求体无效返回 400，未知会话返回 404，忙碌、并发压缩或已取消返回 409，缺少能力返回 422。沿用 Capri 的上游错误约定，原生 JSON-RPC 拒绝可返回 200 和 `ok:false`，上游传输失败返回 502。访客无写权限。客户端断开后 Host 继续处理已提交的操作。重试沿用相同 URI、请求体和幂等键，所有者在直连和 Hub 中继间切换时共享幂等结果。
+
 ### Grok 扩展接口迁移
 
 - FE v0.4.0 及更早版本的 `!` 命令依赖已退役的独立终端接口。使用此功能时请升级到 v0.4.1 或更高版本。自建客户端通过 `POST /api/prompt` 发送带 `_meta.bash_command` 的文本块，运行中的命令仍可调用 `POST /api/terminal/background` 转入后台。

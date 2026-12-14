@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -36,6 +37,12 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	if body.SessionID != "" && !s.bridge.HasSession(body.SessionID) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "会话不存在"})
 		return
+	}
+	if body.SessionID != "" {
+		if state := s.bridge.SessionStateOf(body.SessionID); state != nil && state.Compacting {
+			writeProtocolError(w, protocol.ErrBusy)
+			return
+		}
 	}
 	// 受理即返回：POST 只确认"已受理"（{ok:true}），回合在后台跑，结果
 	// （done / error / cancelled + meta）全部经 live 通道（SSE/WS）送达。

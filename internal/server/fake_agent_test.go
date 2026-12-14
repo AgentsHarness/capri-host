@@ -326,7 +326,9 @@ func runFakeAgent() {
 		case "_x.ai/session/delete":
 			result = map[string]any{"ok": true}
 		case "_x.ai/compact_conversation":
-			result = map[string]any{"ok": true}
+			params := msg["params"].(map[string]any)
+			emitNotification(out, "x.ai/session_notification", map[string]any{"sessionId": params["sessionId"], "update": map[string]any{"sessionUpdate": "auto_compact_completed", "tokens_after": 42}})
+			result = params
 		case "_x.ai/rewind/points":
 			// Wrapped ExtMethodResult envelope with a mix of snake_case
 			// and camelCase point fields to exercise normalization.

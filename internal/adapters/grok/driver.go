@@ -20,7 +20,7 @@ func (d *Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
 		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true,
 			capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true, "grokExtensions": true,
-			capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}
+			capri.Compact: d.Bridge != nil, capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}
 }
 
 func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, _ protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -57,6 +57,10 @@ type peer struct {
 }
 
 func (p *peer) Done() <-chan struct{} { return p.done }
+
+func (p *peer) Compact(ctx context.Context, instructions string) (map[string]any, error) {
+	return p.driver.CompactSession(ctx, p.id, instructions)
+}
 
 func (p *peer) Models(ctx context.Context) (capri.ModelCatalog, error) {
 	if err := ctx.Err(); err != nil {

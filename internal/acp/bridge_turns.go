@@ -44,7 +44,7 @@ func (b *Bridge) closeTurnLocked(sid string) {
 // announces the change). Callers hold b.mu.
 func (b *Bridge) syncBusyLocked(s *SessionState) bool {
 	w := b.turns[s.SessionID]
-	busy := s.busyCount > 0 || (w != nil && w.open)
+	busy := s.compact != nil || s.busyCount > 0 || (w != nil && w.open)
 	if s.Busy == busy {
 		return false
 	}
@@ -467,6 +467,12 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 			return "", nil, &HTTPError{Code: 404, Msg: "会话不存在"}
 		}
 	}
+	if s.compact != nil {
+		b.mu.Unlock()
+		err := &HTTPError{Code: 409, Msg: "会话正在压缩"}
+		b.broadcastPromptError(sessionID, err)
+		return "", nil, err
+	}
 	// A busy session no longer 409s: the agent accepts mid-turn
 	// session/prompt and queues it in its own pending_inputs (popped when
 	// the current turn ends), so we just forward. Busy stays the "any turn
@@ -730,6 +736,7 @@ func (b *Bridge) CancelWithMeta(sessionID string, meta map[string]any) {
 		sessionID = b.activeSessionID
 	}
 	s := b.sessions[sessionID]
+	compacting := s != nil && s.compact != nil
 	sid := ""
 	if s != nil {
 		sid = s.SessionID
@@ -757,7 +764,9 @@ func (b *Bridge) CancelWithMeta(sessionID string, meta map[string]any) {
 		}
 		return true
 	})
-	b.Broadcast(Event{kType: "cancelled", kSessionID: sid})
+	if !compacting {
+		b.Broadcast(Event{kType: "cancelled", kSessionID: sid})
+	}
 	b.clientReqMu.Unlock()
 	params := map[string]any{kSessionID: sid}
 	if len(meta) > 0 {

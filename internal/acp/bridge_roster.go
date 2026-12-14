@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -328,6 +329,9 @@ func (b *Bridge) resetProcessRoster(reason string, expected *exec.Cmd) (string, 
 	b.ready = false
 	b.bootOK = false
 	for _, s := range b.sessions {
+		if s.compact != nil && !s.compact.started.IsZero() {
+			b.publishCompact(s.SessionID, protocol.CompactFailed, map[string]any{"error": reason})
+		}
 		if s.done != nil {
 			close(s.done)
 		}

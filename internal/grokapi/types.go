@@ -66,6 +66,7 @@ type TaskLog struct {
 var ErrTaskLogNotFound = errors.New("任务日志不存在（时间线中无该任务）")
 
 type RPCError struct {
+	Kind string
 	Code int
 	Msg  string
 }

@@ -272,15 +272,11 @@ func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[strin
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
-	b.mu.Lock()
-	act := b.activeSessionLocked()
-	if sessionID == "" && act != nil {
-		sessionID = act.SessionID
+	sessionID, release, err := b.reserveClose(sessionID)
+	if err != nil {
+		return nil, err
 	}
-	b.mu.Unlock()
-	if sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer release()
 	sessRes, err := b.request(ctx, "_x.ai/session/delete", map[string]any{
 		kSessionID: sessionID,
 	}, 60*time.Second)
@@ -298,35 +294,6 @@ func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[strin
 	b.mu.Unlock()
 	b.broadcastRosterChange()
 	return sessRes, nil
-}
-
-// CompactConversation calls x.ai/compact_conversation: {sessionId, userContext?}
-// (manual context compaction; the sessionId defaults to the active one). The
-// agent's request struct only accepts `userContext` for the compaction note —
-// a `note` key would be silently ignored by serde, so the host translates.
-func (b *Bridge) CompactConversation(ctx context.Context, sessionID, note string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
-		return nil, err
-	}
-	b.mu.Lock()
-	act := b.activeSessionLocked()
-	if sessionID == "" && act != nil {
-		sessionID = act.SessionID
-	}
-	b.mu.Unlock()
-	if sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
-	params := map[string]any{kSessionID: sessionID}
-	if note != "" {
-		params["userContext"] = note
-	}
-	res, err := b.request(ctx, "_x.ai/compact_conversation", params, 60*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	b.broadcastRosterChange()
-	return res, nil
 }
 
 // RewindPoints calls x.ai/rewind/points: {sessionId} → the agent's list of

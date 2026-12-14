@@ -112,18 +112,15 @@ func TestSessionInfoEndpoint(t *testing.T) {
 func TestCompactEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/compact", `{"sessionId":"sess-1","note":"cleanup"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	if rec := postJSON(t, s, "/api/compact", `{}`); rec.Code != http.StatusNotFound {
+		t.Fatal(rec.Body)
 	}
-	if m := decodeBody(t, rec); m["ok"] != true {
-		t.Fatalf("resp = %s, want ok:true", rec.Body.String())
-	}
-
-	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/compact", `{}`)
-	if rec2.Code != http.StatusNotFound {
-		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
+	id := createActiveSession(t, s)
+	for _, body := range []string{`{"sessionId":"` + id + `","note":"cleanup"}`, `{}`} {
+		rec := postJSON(t, s, "/api/compact", body)
+		if rec.Code != http.StatusOK || decodeBody(t, rec)["ok"] != true {
+			t.Fatal(rec.Body)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 type sessionCompactor interface {
@@ -17,7 +18,7 @@ type sessionBrancher interface {
 }
 
 func (s *Server) registerBranchRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/session/compact", s.handleSessionCompact)
+	mux.HandleFunc("POST "+capri.CompactPath, s.handleSessionCompact)
 	mux.HandleFunc("POST /api/session/branch", s.handleSessionBranch)
 }
 
@@ -25,8 +26,23 @@ func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID    string `json:"sessionId"`
 		Instructions string `json:"customInstructions"`
+		Note         string `json:"note"`
 	}
-	if readJSON(r, &body) != nil || strings.TrimSpace(body.SessionID) == "" {
+	if readJSON(r, &body) != nil {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
+	}
+	if r.URL.Path == "/api/compact" {
+		body.Instructions = body.Note
+		if body.SessionID == "" {
+			body.SessionID = s.grok.ActiveSessionID()
+			if body.SessionID == "" {
+				writeProtocolError(w, protocol.ErrNotFound)
+				return
+			}
+		}
+	}
+	if strings.TrimSpace(body.SessionID) == "" {
 		writeProtocolError(w, protocol.ErrInvalid)
 		return
 	}
@@ -35,7 +51,7 @@ func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
 		writeProtocolError(w, protocol.ErrUnsupported)
 		return
 	}
-	result, err := controller.CompactSession(r.Context(), body.SessionID, body.Instructions)
+	result, err := controller.CompactSession(context.WithoutCancel(r.Context()), body.SessionID, body.Instructions)
 	if err != nil {
 		writeAgentError(w, "session/compact", err)
 		return
