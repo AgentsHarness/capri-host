@@ -9,8 +9,7 @@ import (
 // ─────────────────────────────────────────────────────────────────────
 // http_ext.go — x.ai 扩展直通的公共层。
 //
-// 域文件索引：http_ext_{session,queue,git,code,mcp,ecosystem,auth,terminal,
-// fs,cloud,misc}.go 各自持有一组 typed 端点与其 register*Routes；公共约定：
+// http_ext_* 文件各自持有一组 typed 端点与其 register*Routes；公共约定：
 // 全部 POST + JSON；错误统一经 writeAgentError 映射（宿主侧 HTTPError 保留
 // 状态码，agent 侧失败降级为 200 {ok:false, error}）；成功统一应答
 // {ok:true, result:<agent 原始 result>}；需要活动会话的端点在 params 里放
@@ -18,16 +17,6 @@ import (
 // 活动会话，无会话时 404 透传。
 // ─────────────────────────────────────────────────────────────────────
 
-// ── x.ai 扩展直通（完整对齐）────────────────────────────────────────────
-//
-// 本文件实现与 grok agent 的 x.ai/* 扩展方法一一对应的 typed HTTP 端点：
-// 全部 POST + JSON；错误统一经 writeAgentError 映射（宿主侧 HTTPError 保留
-// 状态码，agent 侧失败降级为 200 {ok:false, error}）；成功统一应答
-// {ok:true, result:<agent 原始 result>}。需要活动会话的端点在 params 里放
-// "sessionId": ""（或该方法要求的 snake 键 "session_id": ""），由
-// bridge.XaiCall 填入活动会话；无会话时 XaiCall 返回 404 → writeAgentError
-// 透传。
-//
 // 队列端点（x.ai/queue/*）在 grok 侧是 ext_notification 型：经
 // bridge.XaiNotify 以 _x.ai/queue/* 通知（无 JSON-RPC id）发送，端点即写
 // 即回 {ok:true}；权威队列状态经 x.ai/queue/changed 广播回传（见

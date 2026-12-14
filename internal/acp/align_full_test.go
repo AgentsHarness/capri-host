@@ -61,7 +61,6 @@ func TestInitMetaSeedsEnvDriven(t *testing.T) {
 }
 
 func TestInitCapabilitiesMeta(t *testing.T) {
-	t.Setenv("ACP_CAP_CODE_NAVIGATION", "")
 	t.Setenv("ACP_CAP_FOLDER_TRUST_INTERACTIVE", "")
 	t.Setenv("ACP_CAP_FS_NOTIFY", "")
 	meta := initCapabilitiesMeta()
@@ -69,7 +68,6 @@ func TestInitCapabilitiesMeta(t *testing.T) {
 		"x.ai/incrementalBashOutput": true,
 		"x.ai/bashOutputNoColor":     true,
 		"x.ai/gitHeadChanged":        true,
-		"x.ai/hunkTracker":           map[string]any{"mode": "agent_only"},
 		// 用户 prompt 实时回显（正文 + 附图各一块）：不带它 agent 只落盘不活推，
 		// 发出的图实时看不见（TUI 恒带，见 session/user_echo.rs）。
 		"x.ai/userMessageEcho": true,
@@ -81,13 +79,9 @@ func TestInitCapabilitiesMeta(t *testing.T) {
 		t.Errorf("initCapabilitiesMeta = %v, want %v (opt-in keys absent by default)", meta, want)
 	}
 
-	t.Setenv("ACP_CAP_CODE_NAVIGATION", "true")
 	t.Setenv("ACP_CAP_FOLDER_TRUST_INTERACTIVE", "yes")
 	t.Setenv("ACP_CAP_FS_NOTIFY", "on")
 	meta = initCapabilitiesMeta()
-	if v, ok := meta["x.ai/codeNavigation"].(map[string]any); !ok || v["enabled"] != true {
-		t.Errorf("x.ai/codeNavigation = %v, want {enabled:true}", meta["x.ai/codeNavigation"])
-	}
 	if v, ok := meta["x.ai/folderTrust"].(map[string]any); !ok || v["interactive"] != true {
 		t.Errorf("x.ai/folderTrust = %v, want {interactive:true}", meta["x.ai/folderTrust"])
 	}

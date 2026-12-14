@@ -120,12 +120,7 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 				"writeTextFile": caps.FS.WriteTextFile,
 			},
 			"terminal": caps.Terminal,
-			// x.ai extension capabilities (aligned with the Grok Build TUI):
-			// bash output streams incrementally without ANSI color (we render
-			// it as plain text), git head changes are notified, hunk tracking
-			// stays agent-side. codeNavigation / folderTrust / fs_notify are
-			// env-opt-in (absent = off, same as the TUI).
-			kMeta: initCapabilitiesMeta(),
+			kMeta:      initCapabilitiesMeta(),
 		},
 		"clientInfo": map[string]any{
 			"name":    "capri-host",
@@ -234,9 +229,8 @@ func initMetaSeeds() map[string]any {
 	return meta
 }
 
-// initCapabilitiesMeta builds the clientCapabilities.meta object: the five
-// always-on TUI capabilities plus env-opt-in codeNavigation / folderTrust /
-// fs_notify (absent = off, matching the TUI where those keys are absent).
+// initCapabilitiesMeta advertises the Grok events consumed by Capri.
+// Folder trust and FS notifications are opt-in through the environment.
 //
 // x.ai/userMessageEcho 是「用户 prompt 的实时回显」开关（grok-shell
 // session/user_echo.rs，TUI 恒带该键）：不带它，agent 把 user_message_chunk
@@ -248,17 +242,12 @@ func initCapabilitiesMeta() map[string]any {
 		"x.ai/incrementalBashOutput": true,
 		"x.ai/bashOutputNoColor":     true,
 		"x.ai/gitHeadChanged":        true,
-		"x.ai/hunkTracker":           map[string]any{"mode": "agent_only"},
 		"x.ai/userMessageEcho":       true,
 		// The web client draws a status row (context %, cost, branch), so it
 		// advertises the same capability the TUI does. Without it the agent
 		// skips the payload entirely (grok 1.0.89 statusLine gating) and the
 		// FE's session_status chips stay empty.
 		"x.ai/statusLine": true,
-	}
-	if boolEnv("ACP_CAP_CODE_NAVIGATION") {
-		// Agent reads meta["x.ai/codeNavigation"]["enabled"] (code_nav.rs:9).
-		meta["x.ai/codeNavigation"] = map[string]any{"enabled": true}
 	}
 	if boolEnv("ACP_CAP_FOLDER_TRUST_INTERACTIVE") {
 		// Agent reads meta["x.ai/folderTrust"]["interactive"]

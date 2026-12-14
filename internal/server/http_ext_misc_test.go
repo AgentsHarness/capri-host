@@ -17,7 +17,6 @@ func TestExtMiscSmoke(t *testing.T) {
 	}{
 		{"/api/skills/list", `{}`},
 		{"/api/queue/clear", `{}`},
-		{"/api/auth/info", `{}`},
 		{"/api/terminal/list", `{}`},
 	}
 	for _, c := range cases {

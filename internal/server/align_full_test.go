@@ -10,7 +10,7 @@ import (
 
 // align_full_test.go — A 部分 wire 对齐（server 层）：initialize/authenticate
 // `_meta` 种子、session/cancel `_meta`、session/list + session/resume +
-// session/updates + suggest + workspaces/list 可选字段。全部经 fake agent
+// session/updates + workspaces/list 可选字段。全部经 fake agent
 // 录制 host→agent 请求逐键核对。
 
 // ── A1: initialize `_meta` / clientCapabilities._meta 上 wire ────────
@@ -21,7 +21,6 @@ func TestInitializeCarriesMetaAndCaps(t *testing.T) {
 	t.Setenv("ACP_INIT_CLIENT_IDENTIFIER", "capri-fe")
 	t.Setenv("ACP_INIT_SYSTEM_PROMPT_OVERRIDE", "BE HELPFUL")
 	t.Setenv("ACP_INIT_MCP_APPS", "1")
-	t.Setenv("ACP_CAP_CODE_NAVIGATION", "true")
 	t.Setenv("ACP_CAP_FS_NOTIFY", "true")
 	s, _ := newFakeAgentServer(t)
 
@@ -53,7 +52,7 @@ func TestInitializeCarriesMetaAndCaps(t *testing.T) {
 		t.Errorf("_meta mcpApps = %v, want true", meta["mcpApps"])
 	}
 
-	// clientCapabilities._meta：既有 6 键 + env-opt-in 键。
+	// clientCapabilities._meta：默认能力和按环境开启的文件通知。
 	caps, _ := params["clientCapabilities"].(map[string]any)
 	cmeta, ok := caps["_meta"].(map[string]any)
 	if !ok {
@@ -61,15 +60,12 @@ func TestInitializeCarriesMetaAndCaps(t *testing.T) {
 	}
 	for _, k := range []string{
 		"x.ai/incrementalBashOutput", "x.ai/bashOutputNoColor",
-		"x.ai/gitHeadChanged", "x.ai/hunkTracker", "x.ai/userMessageEcho",
-		"x.ai/statusLine", "x.ai/codeNavigation", "x.ai/fs_notify",
+		"x.ai/gitHeadChanged", "x.ai/userMessageEcho",
+		"x.ai/statusLine", "x.ai/fs_notify",
 	} {
 		if _, has := cmeta[k]; !has {
 			t.Errorf("clientCapabilities._meta missing %s: %v", k, cmeta)
 		}
-	}
-	if v, ok := cmeta["x.ai/codeNavigation"].(map[string]any); !ok || v["enabled"] != true {
-		t.Errorf("x.ai/codeNavigation = %v, want {enabled:true}", cmeta["x.ai/codeNavigation"])
 	}
 	if v, ok := cmeta["x.ai/fs_notify"].(bool); !ok || !v {
 		t.Errorf("x.ai/fs_notify = %v, want true", cmeta["x.ai/fs_notify"])
@@ -83,7 +79,7 @@ func TestInitializeOmitsEnvSeedsWhenAbsent(t *testing.T) {
 		"ACP_INIT_CLIENT_IDENTIFIER", "ACP_INIT_CLIENT_SOURCE",
 		"ACP_INIT_SYSTEM_PROMPT_OVERRIDE", "ACP_INIT_RULES",
 		"ACP_INIT_MCP_APPS", "ACP_INIT_BUFFERING_SETTINGS", "ACP_INIT_STARTUP_HINTS",
-		"ACP_CAP_CODE_NAVIGATION", "ACP_CAP_FOLDER_TRUST_INTERACTIVE", "ACP_CAP_FS_NOTIFY",
+		"ACP_CAP_FOLDER_TRUST_INTERACTIVE", "ACP_CAP_FS_NOTIFY",
 	} {
 		t.Setenv(env, "")
 	}
@@ -101,8 +97,8 @@ func TestInitializeOmitsEnvSeedsWhenAbsent(t *testing.T) {
 		t.Errorf("_meta = %v, want %v (env seeds omitted when absent)", meta, want)
 	}
 	caps, _ := params["clientCapabilities"].(map[string]any)
-	cmeta, _ := caps["meta"].(map[string]any)
-	for _, k := range []string{"x.ai/codeNavigation", "x.ai/folderTrust", "x.ai/fs_notify"} {
+	cmeta, _ := caps["_meta"].(map[string]any)
+	for _, k := range []string{"x.ai/folderTrust", "x.ai/fs_notify"} {
 		if _, has := cmeta[k]; has {
 			t.Errorf("clientCapabilities._meta must omit %s by default: %v", k, cmeta)
 		}
@@ -332,47 +328,7 @@ func TestSessionUpdatesOmitsExtrasWhenAbsent(t *testing.T) {
 	}
 }
 
-// ── /api/suggest 与 /api/workspaces/list 可选字段 ────────────────────
-
-func TestSuggestForwardsExtras(t *testing.T) {
-	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
-	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/suggest", `{
-		"text":"foo","cwd":"/ws","cursor":3,"limit":10,"generation":7,
-		"includeAi":true,"aiModel":"grok-4","tokenOnly":true
-	}`)
-	if rec.Code != 200 {
-		t.Fatalf("/api/suggest status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	req := findRequest(t, readRecordedRequests(t, recordPath), "_x.ai/suggest")
-	params, _ := req["params"].(map[string]any)
-	want := map[string]any{
-		"text": "foo", "cwd": "/ws",
-		"cursor": float64(3), "limit": float64(10), "generation": float64(7),
-		"includeAi": true, "aiModel": "grok-4", "tokenOnly": true,
-	}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("suggest params = %v, want %v", params, want)
-	}
-}
-
-func TestSuggestOmitsExtrasWhenAbsent(t *testing.T) {
-	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
-	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/suggest", `{"text":"foo"}`)
-	if rec.Code != 200 {
-		t.Fatalf("/api/suggest status = %d", rec.Code)
-	}
-	req := findRequest(t, readRecordedRequests(t, recordPath), "_x.ai/suggest")
-	params, _ := req["params"].(map[string]any)
-	if !reflect.DeepEqual(params, map[string]any{"text": "foo"}) {
-		t.Errorf("params = %v, want {text:foo} (extras omitted)", params)
-	}
-}
+// ── /api/workspaces/list 可选字段 ─────────────────────────────────────
 
 func TestWorkspacesListForwardsExtras(t *testing.T) {
 	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")

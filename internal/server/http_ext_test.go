@@ -91,9 +91,6 @@ func TestExtValidation(t *testing.T) {
 		{"/api/session-update-mcp-servers", `{}`},                                       // 缺 mcpServers
 		{"/api/session-summaries/session-list", `{}`},                                   // 缺 workspaceDirectory
 		{"/api/session-summaries/workspace-list-recent", `{}`},                          // 缺 limit
-		{"/api/cloud/terminate", `{}`},                                                  // 缺 sandboxId
-		{"/api/cloud/env/update", `{}`},                                                 // 缺 environmentId
-		{"/api/cloud/env/delete", `{}`},                                                 // 缺 environmentId
 		{"/api/git/files", `{}`},                                                        // 缺 paths
 		{"/api/git/stage-content", `{}`},                                                // 缺 path
 		{"/api/git/worktree/create", `{}`},                                              // 缺 sourcePath
@@ -103,10 +100,6 @@ func TestExtValidation(t *testing.T) {
 		{"/api/git/worktree/create-from-worktree-sync", `{"sourceWorktreePath":"/wt"}`}, // 缺 newSessionId
 		{"/api/git/worktree/resume-session", `{}`},                                      // 缺 sourceCwd
 		{"/api/git/worktree/show", `{}`},                                                // 缺 idOrPath
-		{"/api/hunk-tracker/hunk-action", `{"action":"accept"}`},                        // 缺 hunkId
-		{"/api/hunk-tracker/file-action", `{"path":"a.go"}`},                            // 缺 action
-		{"/api/hunk-tracker/turn-action", `{"action":"accept"}`},                        // 缺 promptIndex
-		{"/api/hunk-tracker/all-action", `{}`},                                          // 缺 action
 		{"/api/plugins/notify-updates", `{}`},                                           // 缺 updates
 		{"/api/subagent/get", `{}`},                                                     // 缺 subagentId
 		{"/api/terminal/create", `{}`},                                                  // 缺 command
@@ -122,15 +115,6 @@ func TestExtValidation(t *testing.T) {
 		{"/api/fs/delete-file", `{}`},                                                   // 缺 path
 		{"/api/search/fuzzy/change", `{}`},                                              // 缺 searchId/query
 		{"/api/search/fuzzy/close", `{}`},                                               // 缺 searchId
-		{"/api/bundle/entry-get", `{}`},                                                 // 缺 kind/name
-		{"/api/code/goto-definition", `{"path":"a.go"}`},                                // 缺 row/column
-		{"/api/code/goto-references", `{"path":"a.go","row":1}`},                        // 缺 column
-		{"/api/code/find-definitions", `{}`},                                            // 缺 symbol
-		{"/api/code/find-references", `{}`},                                             // 缺 symbol
-		{"/api/review/comment", `{}`},                                                   // 缺 promptIndex/citation
-		{"/api/review/comment-delete", `{}`},                                            // 缺 commentId
-		{"/api/privacy/set-coding-data-retention", `{}`},                                // 缺 codingDataRetentionOptOut
-		{"/api/rollout/survey", `{}`},                                                   // 缺 preferences
 	}
 	for _, c := range cases {
 		rec := postJSON(t, s, c.path, c.body)
@@ -299,57 +283,6 @@ func TestExtWireKeys(t *testing.T) {
 		t.Errorf("session_summaries/workspace_list_recent params = %v, want %v", params, want)
 	}
 
-	// 云端：SNAKE_CASE。
-	params = recordedParams(t, s, recordPath, "/api/cloud/terminate", `{"sandboxId":"sb-1"}`, "_x.ai/cloud/terminate")
-	want = map[string]any{"sandbox_id": "sb-1"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("cloud/terminate params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/cloud/env/create", `{"name":"dev","defaultBranch":"main"}`, "_x.ai/cloud/env/create")
-	want = map[string]any{"name": "dev", "default_branch": "main"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("cloud/env/create params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/cloud/env/update", `{"environmentId":"env-1","setupScript":"s"}`, "_x.ai/cloud/env/update")
-	want = map[string]any{"environment_id": "env-1", "setup_script": "s"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("cloud/env/update params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/cloud/env/delete", `{"environmentId":"env-1"}`, "_x.ai/cloud/env/delete")
-	want = map[string]any{"environment_id": "env-1"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("cloud/env/delete params = %v, want %v", params, want)
-	}
-
-	// 认证。
-	params = recordedParams(t, s, recordPath, "/api/api-key-set", `{"key":"xai-1"}`, "_x.ai/setApiKey")
-	want = map[string]any{"key": "xai-1"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("setApiKey params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/auth/cancel", `{"requestSeq":7}`, "_x.ai/auth/cancel")
-	want = map[string]any{"request_seq": float64(7)}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("auth/cancel params = %v, want %v", params, want)
-	}
-
-	// 隐私 / 灰度。
-	params = recordedParams(t, s, recordPath, "/api/privacy/set-coding-data-retention", `{"codingDataRetentionOptOut":true}`, "_x.ai/privacy/setCodingDataRetention")
-	want = map[string]any{"codingDataRetentionOptOut": true}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("privacy params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/rollout/survey", `{"preferences":["fast"],"feedback":"g"}`, "_x.ai/rollout/survey")
-	want = map[string]any{"sessionId": "sess-new", "preferences": []any{"fast"}, "feedback": "g"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("rollout/survey params = %v, want %v", params, want)
-	}
-
 	// Git。
 	params = recordedParams(t, s, recordPath, "/api/git/files", `{"cwd":"/ws","paths":["a.go"],"version":"HEAD"}`, "_x.ai/git/files")
 	want = map[string]any{"gitRoot": "/ws", "paths": []any{"a.go"}, "version": "HEAD"}
@@ -424,25 +357,6 @@ func TestExtWireKeys(t *testing.T) {
 		t.Errorf("worktree/gc params = %v, want %v", params, want)
 	}
 
-	// Hunk tracker。
-	params = recordedParams(t, s, recordPath, "/api/hunk-tracker/hunk-action", `{"hunkId":"h-1","action":"accept"}`, "_x.ai/hunk-tracker/hunk-action")
-	want = map[string]any{"hunkId": "h-1", "action": "accept"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("hunk-tracker/hunk-action params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/hunk-tracker/turn-action", `{"promptIndex":2,"action":"accept"}`, "_x.ai/hunk-tracker/turn-action")
-	want = map[string]any{"promptIndex": float64(2), "action": "accept"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("hunk-tracker/turn-action params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/hunk-tracker/all-action", `{"action":"reject"}`, "_x.ai/hunk-tracker/all-action")
-	want = map[string]any{"action": "reject"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("hunk-tracker/all-action params = %v, want %v", params, want)
-	}
-
 	// 技能 / 插件 / 子代理。
 	params = recordedParams(t, s, recordPath, "/api/skills/reset", `{"cwd":"/ws"}`, "_x.ai/skills/reset")
 	want = map[string]any{"cwd": "/ws"}
@@ -509,7 +423,7 @@ func TestExtWireKeys(t *testing.T) {
 		t.Errorf("terminal/pty/resize params = %v, want %v", params, want)
 	}
 
-	// FS / 搜索 / bundle。
+	// FS / 搜索。
 	params = recordedParams(t, s, recordPath, "/api/fs/write-file", `{"path":"/ws/a.txt","content":"hi","createDirs":true}`, "_x.ai/fs/write_file")
 	want = map[string]any{"path": "/ws/a.txt", "content": "hi", "createDirs": true}
 	if !reflect.DeepEqual(params, want) {
@@ -526,65 +440,6 @@ func TestExtWireKeys(t *testing.T) {
 	want = map[string]any{"searchId": "sr-1", "query": "foo", "dirsOnly": true, "limit": float64(10)}
 	if !reflect.DeepEqual(params, want) {
 		t.Errorf("search/fuzzy/change params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/bundle/sync", `{"force":true}`, "_x.ai/bundle/sync")
-	want = map[string]any{"force": true}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("bundle/sync params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/bundle/entry-get", `{"kind":"persona","name":"default"}`, "_x.ai/bundle/entry/get")
-	want = map[string]any{"kind": "persona", "name": "default"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("bundle/entry/get params = %v, want %v", params, want)
-	}
-
-	// 代码导航（sessionId 填活动会话）。
-	params = recordedParams(t, s, recordPath, "/api/code/goto-definition", `{"cwd":"/ws","path":"a.go","row":10,"column":3}`, "_x.ai/code/goto-definition")
-	want = map[string]any{"sessionId": "sess-new", "cwd": "/ws", "path": "a.go", "row": float64(10), "column": float64(3)}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("code/goto-definition params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/code/find-references", `{"symbol":"Foo","contextPath":"a.go"}`, "_x.ai/code/find-references")
-	want = map[string]any{"sessionId": "sess-new", "symbol": "Foo", "contextPath": "a.go"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("code/find-references params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/code/status", `{"cwd":"/ws"}`, "_x.ai/code/status")
-	want = map[string]any{"sessionId": "sess-new", "cwd": "/ws"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("code/status params = %v, want %v", params, want)
-	}
-
-	// 评审 / 调试。
-	params = recordedParams(t, s, recordPath, "/api/review/comment", `{"promptIndex":1,"comment":"nit","citation":{"path":"a.go","startLine":1,"endLine":2,"text":"x","side":"left"}}`, "_x.ai/review/comment")
-	want = map[string]any{
-		"sessionId": "sess-new", "promptIndex": float64(1), "comment": "nit",
-		"citation": map[string]any{"path": "a.go", "startLine": float64(1), "endLine": float64(2), "text": "x", "side": "left"},
-	}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("review/comment params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/review/comment-delete", `{"commentId":"c-1"}`, "_x.ai/review/comment/delete")
-	want = map[string]any{"sessionId": "sess-new", "commentId": "c-1"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("review/comment/delete params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/debug/trigger-feedback", `{"tier":"tier2","mode":"stars"}`, "_x.ai/debug/trigger_feedback")
-	want = map[string]any{"sessionId": "sess-new", "tier": "tier2", "mode": "stars"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("debug/trigger_feedback params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/debug/arm-auto-compact", `{}`, "_x.ai/debug/arm_auto_compact")
-	want = map[string]any{"sessionId": "sess-new"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("debug/arm_auto_compact params = %v, want %v", params, want)
 	}
 }
 
