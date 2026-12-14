@@ -57,7 +57,9 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 在会话里输入 `/` 查看当前可用命令，`/help` 列出同一批命令和别名。Tab 补全，Enter 执行。Pi 的扩展命令、提示模板和 `/skill:名称` 来自 `get_commands`。Grok 的 `/workflow 名称 参数` 启动工作流，`/workflow runs` 打开运行面板，`/workflows` 浏览目录。扩展面板按标签加载已安装插件、技能、hooks 和工作流，支持技能启停与 hooks 热重载。
 
-已有驱动在 `Info().Capabilities` 中声明 `commands:true`，由 Peer 实现 `protocol.Commands` 的 `Commands(context.Context) ([]protocol.Command, error)`。只需提供当前会话允许用户调用的公开元数据，由已有 `Start` 处理原生文本。新面板、专用权限和需要独立 RPC 的动作涉及交互或写入语义，需另行约定能力、路由和 FE 处理器。`grokExtensions` 仅用于已有原生扩展接口。详见[命令协议](capri-protocol.md#slash-命令目录)和[独立驱动回归](../internal/server/http_commands_test.go)。
+在「设置 → 高级 → Grok 高级功能」查看代理、人格、记忆和目标。`/agents`、`/personas`、`/memory`、`/dream`、`/flush`、`/remember` 和 `/goal` 在默认列表及 `/help` 中收起，输入关键词搜索或直接输入完整命令即可使用获准的操作。可在高级区域填写目标与可选 Token 预算，也可输入 `/goal 整理报告 --budget 12345`，用 `/goal status`、`/goal pause`、`/goal resume`、`/goal clear` 查看、暂停、恢复或结束目标。运行中的目标及待答卡在会话里继续显示。
+
+已有驱动在 `Info().Capabilities` 中声明 `commands:true`，由 Peer 实现 `protocol.Commands` 的 `Commands(context.Context) ([]protocol.Command, error)`。只需提供当前会话允许用户调用的公开元数据，由已有 `Start` 处理原生文本。新面板、专用权限和需要独立 RPC 的动作涉及交互或写入语义，需另行约定能力、路由和 FE 处理器。版本 9 起逐项声明读写能力，`grokExtensions` 用于兼容旧协议。详见[命令协议](capri-protocol.md#slash-命令目录)、[私有扩展与接入边界](private-extensions.md)和[独立驱动回归](../internal/server/http_commands_test.go)。
 
 ## 设备工作区
 
@@ -115,7 +117,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 | `/api/git-info` | `sessionId`、`cwd` | `branch`、`isWorktree`、`mainRepo` |
 | `/api/usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`，指定会话时需带 `cwd` | `result` 为主机、工作区或单会话按时间和模型的汇总，仅对有设备访问权限的非访客开放 |
 
-从能力版本 4 起，以上统计入口各自按声明开放。`sessionInfo` 和 `sessionStats` 默认由 Host 提供，驱动可以显式关闭。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。设备用量面板独立查询报表，只有声明 `billing:true` 的提供者会话才显示额度。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)和[验证记录](metrics-replay.md)。
+从能力版本 4 起，以上统计入口各自按声明开放。`sessionInfo` 和 `sessionStats` 默认由 Host 提供，驱动可以显式关闭。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。设备用量面板独立查询报表，只有声明 `billing:true` 的提供者会话才显示额度，版本 9 起还需 `grok.billing:true`。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)和[验证记录](metrics-replay.md)。
 
 ### 接入新 Agent
 

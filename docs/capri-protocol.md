@@ -87,7 +87,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 ### Slash 命令目录
 
-直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作，从 7 起约定 `clientResponse`，从 8 起约定[后台活动读写能力](activity.md)。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作，从 7 起约定 `clientResponse`，从 8 起约定[后台活动读写能力](activity.md)，从 9 起约定[具名私有扩展、目标和输入能力](private-extensions.md)。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
 
 历史定位取自 `list`、`tree` 或历史信封可选的 `branchEntryId`。`forkIncludesTurn` 控制选中回合的归属，`forkCommandClones` 保留已有 `/fork` 命令语义。`rewindConversation`、`rewindFiles`、`rewindAll` 独立协商。详见[分支与回退的语义矩阵、请求示例及兼容规则](branches.md)。
 
@@ -97,7 +97,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 已注册的标准动作 | 对应模型、压缩、工作区、会话或分支能力可用 | `/model [模型]`、`/effort 档位`、`/compact [说明]`、`/search [文本]` 等复用相应动作和 API |
 | 运行时命令、提示模板、具名工作流 | 当前会话声明 `commands` | 按 `invocation` 加用户参数走 `prompt`，忙时走已有队列 |
 | 技能 | 运行时公开且允许用户调用，停用项只提示 | Pi 使用 `/skill:名称`，Grok 使用公告拼写，冲突时使用提供者的限定名 |
-| Grok 特有操作及管理面板 | `grokExtensions`，涉及会话时需有目标 | `/workflow` 启动走原生文本，`runs` 和运行控制走现有面板及操作，`/loop` 保留原生间隔和提示。`/workflows`、`/skills`、`/hooks`、`/plugins` 按标签读取管理接口 |
+| Grok 特有操作及管理面板 | 版本 9 起逐项检查 `grok.*`、`host.goal` 及管理权限，旧版按 `grokExtensions` 协商，涉及会话时需有目标 | `/workflow` 启动走原生文本，`runs` 和运行控制走现有面板及操作，`/loop` 保留原生间隔和提示。`/workflows`、`/skills`、`/hooks`、`/plugins` 按标签读取管理接口 |
 
 `POST /api/session/commands` 缺少 `sessionId` 返回 400，未知会话或 `runtimeId`、`cwd` 不匹配返回 404，读期间目标改变返回 409，缺能力返回 422。Host 使用名册中的实际归属和工作目录。`result` 每项包含 `name`，可带 `description`、`source`、稳定 `id`、`aliases`、`argHint`、`invocation`、`qualifiedName`、`scope` 和 `enabled`。名称和别名是单个词，`invocation` 是含 `/` 的单个调用词，缺省为 `/` 加 `name`。脚本、文件路径、内部配置及自定义执行目标留在提供者侧。
 
@@ -198,6 +198,8 @@ HTTP 同步等待执行结果，成功返回 `{"ok":true,"result":{…}}`。HTTP
 
 ### Grok 扩展接口迁移
 
+- 版本 9 起 `wire/session/extensions.go` 定义各项能力与依赖。`grokExtensions:false` 关闭整组，`true` 仅供旧客户端识别。Host 按实际后端和目标二次校验，`GET /api/extensions` 仅返回获准的分类。见[能力归属、兼容与调用清单](private-extensions.md)。
+- `POST /api/xai-call` 仅兼容 `x.ai/session/state` 及其单下划线前缀形式。请提供 `params.sessionId` 和 `params.cwd`。原生状态也可走 `POST /api/session/state`。跨运行时的 Host 状态使用 `POST /api/session-state`。
 - FE v0.4.0 及更早版本的 `!` 命令依赖已退役的独立终端接口。使用此功能时请升级到 v0.4.1 或更高版本。自建客户端通过 `POST /api/prompt` 发送带 `_meta.bash_command` 的文本块，运行中的命令仍可调用 `POST /api/terminal/background` 转入后台。
 - Grok 模型列表和会话配置分别使用 `POST /api/models/list`、`POST /api/session/config-option`。`POST /api/subagent/message` 保留路径，当前驱动缺少投递能力，返回 422。旧版路径别名已移除。
 - 历史回放使用 `POST /api/session-updates`。已安装插件从 `GET /api/extensions` 的 `plugins` 读取。插件安装、Grok 登录、密钥与订阅管理交给运行时原生工具。
@@ -256,7 +258,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 #### 统计能力与读数边界
 
-`capabilityVersion >= 4` 时，`sessionInfo`、`sessionStats`、`contextUsage`、`sessionUsage` 和 `billing` 缺键即关闭。显式 `false` 在所有版本生效。已完成握手的旧 Host 缺键时沿用基础会话信息和统计，旧原生后端还支持上下文和会话用量。`billing` 在任何版本都需要显式 `true`。握手未完成、目录与所选设备不匹配、运行时不可用时暂停相关读取。旧 FE 可忽略新增字段。传输协议和事件类型表沿用原版本。
+`capabilityVersion >= 4` 时，`sessionInfo`、`sessionStats`、`contextUsage`、`sessionUsage` 和 `billing` 缺键即关闭。显式 `false` 在所有版本生效。已完成握手的旧 Host 缺键时沿用基础会话信息和统计，旧原生后端还支持上下文和会话用量。`billing` 在任何版本都需要显式 `true`，版本 9 起还需 `grok.billing:true`。握手未完成、目录与所选设备不匹配、运行时不可用时暂停相关读取。旧 FE 可忽略新增字段。传输协议和事件类型表沿用原版本。
 
 | 读数 | 来源和单位 | 合并方式 |
 | --- | --- | --- |
