@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
@@ -27,6 +28,18 @@ type extensionRoutes struct {
 func (routes extensionRoutes) HandleFunc(pattern string, next http.HandlerFunc) {
 	s := routes.server
 	routes.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/git/") || strings.HasPrefix(r.URL.Path, "/api/fs/") {
+			switch r.URL.Path {
+			case "/api/fs/list", "/api/fs/read-file", "/api/fs/exists",
+				"/api/git/status", "/api/git/diffs", "/api/git/files", "/api/git/branches",
+				"/api/git/current-commit", "/api/git/repo-root", "/api/git/worktree/list",
+				"/api/git/worktree/show", "/api/git/worktree/db/stats", "/api/git/worktree/db/path":
+			default:
+				if !s.workspaceWriteAllowed(w, false) {
+					return
+				}
+			}
+		}
 		if s.grok == nil {
 			writeProtocolError(w, protocol.ErrUnsupported)
 			return
@@ -42,12 +55,21 @@ func (routes extensionRoutes) HandleFunc(pattern string, next http.HandlerFunc) 
 			var target struct {
 				ID       string `json:"sessionId"`
 				LegacyID string `json:"session_id"`
+				Cwd      string `json:"cwd"`
 			}
 			_ = json.Unmarshal(body, &target)
 			for _, id := range []string{target.ID, target.LegacyID} {
 				if id != "" && router.ManagedSession(id) {
 					writeProtocolError(w, protocol.ErrUnsupported)
 					return
+				}
+				if id != "" && target.Cwd != "" && strings.HasPrefix(r.URL.Path, "/api/git/") {
+					root, err := s.openWorkspace(workspaceRequest{SessionID: id, Cwd: target.Cwd})
+					if err != nil {
+						writeProtocolError(w, err)
+						return
+					}
+					root.Close()
 				}
 			}
 		}
@@ -66,6 +88,7 @@ func (s *Server) routes() http.Handler {
 	s.registerBranchRoutes(mux)
 	s.registerExtQueueRoutes(mux)
 	s.registerWorkspaceRoutes(mux)
+	s.registerGitRoutes(mux)
 	mux.HandleFunc("POST /api/session/commands", s.handleSessionCommands)
 	s.registerExtRoutes(mux)
 	s.registerStatsRoutes(mux)
@@ -90,7 +113,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.RuntimeModelsPath, s.handleRuntimeModels)
 	mux.HandleFunc("GET "+capri.RuntimesPath, func(w http.ResponseWriter, r *http.Request) {
 		status := s.bridge.Snapshot()
-		writeJSON(w, 200, map[string]any{"runtimes": status.Runtimes, "defaultRuntimeId": status.DefaultRuntimeID})
+		writeJSON(w, 200, map[string]any{"workspace": s.workspaceCapabilities(), "runtimes": status.Runtimes, "defaultRuntimeId": status.DefaultRuntimeID})
 	})
 	// Hub link: read the pairing/connection state, and pair at runtime with
 	// a code read off the hub. See http_hub.go.

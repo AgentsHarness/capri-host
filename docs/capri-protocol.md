@@ -57,9 +57,64 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 通用 Host 要求发送和取消时明确指定会话。只有原生后端可用时保留旧版活动会话回退。一个 Host 可注册多个普通驱动和至多一个接管旧 ID 的原生后端。首选运行时可用时优先选择，否则按注册顺序选择首个可用项。目录展示顺序按 ID 排序。
 
-`commands`、`shell`、`modelPreference`、`compact`、`clone`、`fork`、`branchTree`、`fileSearch`、`gitDiff`、`queueEdit`、`queueClear` 分别控制上述入口。`shell` 仅接受单一文本块，块的 `_meta.bash_command` 与 `text` 必须一致。
+`commands`、`shell`、`modelPreference`、`compact`、`clone`、`fork`、`branchTree`、`queueEdit`、`queueClear` 分别控制运行时入口。`shell` 仅接受单一文本块，块的 `_meta.bash_command` 与 `text` 必须一致。
 
 托管队列使用 `queue_changed` 和 `queue/status` 的 `hostQueue: true`，条目带 `behavior`、`version` 和 `imageCount`。沿用 `queue/edit`、`queue/remove`、`queue/reorder`、`queue/interject`、`queue/clear`，传入显式 `sessionId`。托管的 `followUp` 可编辑，已交付给原生队列的 `steer` 固定在前部。新回合先广播带 `runningPromptId` 的快照，再广播 `busy` 和输入回显。
+
+### 设备工作区 v1
+
+直连 `hello`、`GET /api/status` 和 `GET /api/runtimes` 在顶层返回相同的 `workspace`，见 `wire/session/workspace.go`。Hub 的注册表 `hello` 用于选择设备，客户端在选定设备或恢复连接后读取该设备的 `status`。工作区版本独立于运行时 `capabilityVersion`，后者的版本 1 只约定 Compact。
+
+```json
+{"workspace":{"version":1,"dirs":true,"mkdir":true,"pathSearch":true,"contentSearch":true,"gitRead":true,"gitWrite":true,"gitSync":true,"worktree":true}}
+```
+
+版本 1 仅启用值为 `true` 的字段。设备握手未完成、目录所属设备失配或声明不支持时关闭相关入口。仅在当前设备完成握手且省略整个 `workspace` 时，旧协议沿用运行时 `fileSearch` 和 `gitDiff`，显式 `false` 优先。旧 Grok 使用原生搜索、Git 和工作树接口，旧普通驱动使用已声明的路径搜索、只读状态和单文件预览。旧 Host 的 `git/log` 可展示基础历史，图谱父边、分页、范围查询和精确按块暂存依赖新 Host。旧 FE 可继续使用原有具名接口。
+
+路径均相对 `POST /api/`。工作区接口面向已获设备访问权的所有者，受 Host 进程的文件权限限制。访客仅能读取白名单会话的 `git-info`，Hub 固定 `sessionId` 和 `cwd`，成功响应仅含 `ok`、`sessionId`、`branch`、`isWorktree`。其他工作区接口对访客返回 403。
+
+| 操作 | 执行者 | 规范路径 | 旧入口 | 授权和范围 |
+| --- | --- | --- | --- | --- |
+| 浏览目录、创建单层目录 | Host 文件系统 | `local/dirs`、`local/mkdir` | 同路径 | 分别需 `dirs`、`mkdir`，沿用设备原生路径和主目录语义 |
+| `@` 路径补全 | Host | `workspace/search` | 同路径或 `search/fuzzy/{open,change,close}` | `pathSearch`，运行时可用 `fileReferences:false` 关闭输入框引用 |
+| `/search` 正文检索 | Host | `workspace/content` | `search/content` | `contentSearch`，独立于路径补全 |
+| 状态栏分支、工作树 | Host Git | `git-info` | 同路径 | `gitRead`，访客用上述投影 |
+| 状态、工作区及暂存区预览 | Host Git | `workspace/git/{status,diff}` | 同路径或 `git/{status,diffs,files}` | `gitRead`，单文件 `path`，`staged` 区分索引和工作区 |
+| 提交比较、文件内容、分支列表 | Host Git | `workspace/git/{diffs,files,branches}` | `git/{diffs,files,branches}` | `gitRead`，新面板直接展示 `diff` 的未跟踪内容，`files` 供按需读取 |
+| 暂存、取消暂存、丢弃 | Host Git | `workspace/git/{stage,unstage,discard}` | `git/{stage,unstage,discard}` | `gitWrite`，显式 `paths`，丢弃只接受一项，未跟踪需 `includeUntracked:true` 并复查 |
+| 按块暂存 | Host Git | `workspace/git/stage-hunk` | `git/stage-content` | `gitWrite`，传 `path`、完整预览 `patch` 和 `hunk` 头 |
+| 提交、切换分支、保存 stash | Host Git | `workspace/git/{commit,checkout,stash}` | `git/{commit,checkout,stash}` | `gitWrite`，仓库根目录。提交与推送分别执行 |
+| 空态首发新建普通工作树 | Host Git | `workspace/git/worktree/create` | `git/worktree/create`，旧探针 `git/repo-root` | `worktree`，已有提交的仓库根目录，返回 `worktreePath`、`branch` |
+| `/fork --worktree` 带历史派生 | Grok 原生后端 | `git/worktree/resume-session` | 同路径 | `gitWrite`、`worktree` 和运行时 `worktreeResume`，核对会话及 `sourceCwd`，兼容旧客户端活动会话 |
+| 原生维护及高级封装 | Grok 原生后端 | `git/worktree/{remove,apply,list,show,create-from-worktree,create-from-worktree-sync,gc,db/*}`、`git/{checkout-commit,checkout-session-head,current-commit}`、`pr/status`、`fs/*` | 同路径 | 需要原生扩展。常规面板无需调用，原生注册、历史及恢复由提供者管理 |
+
+#### 11 个原有本机 Git 端点
+
+下表端点全部由 Host 的 `registerGitRoutes` 注册，使用本机 Git，保留原 URI 和顶层 `ok`、`error`、`output` 或查询字段。均已移出 Grok 扩展注册组。
+
+| 操作 | 原入口与现行路径 | 授权 | 参数与结果 |
+| --- | --- | --- | --- |
+| 初始化 | `git/init` | `gitWrite` | 选定的非仓库目录，状态返回 `canInit` |
+| 推送 | `git/push` | `gitSync` | 默认 `origin HEAD`，支持 `setUpstream`，`force` 使用 `--force-with-lease` |
+| 拉取 | `git/pull` | `gitSync` | 默认仅快进，可显式 `rebase` |
+| 获取 | `git/fetch` | `gitSync` | 可显式 `prune`，仅用户触发 |
+| 合并、变基、冲突状态 | `git/state` | `gitRead` | `state`，冲突路径相对当前目录 |
+| 提交图及未推送列表 | `git/log` | `gitRead` | `commits`、`hasMore`，旧 FE 曾用 `shell` 拼接命令 |
+| stash 列表 | `git/stash/list` | `gitRead` | `stashes` 含 `index`、`ref`、`hash`、`date`、`message` |
+| 应用 stash | `git/stash/pop` | `gitWrite` | 数字字符串或 `stash@{N}` |
+| 删除 stash | `git/stash/drop` | `gitWrite` | 同上，面板二次确认 |
+| 创建分支 | `git/branch/create` | `gitWrite` | `branch`，可显式 `checkout` |
+| 删除分支 | `git/branch/delete` | `gitWrite` | `branch`，默认安全删除，`force` 需显式传入 |
+
+#### 工作区参数及边界
+
+- `workspace/*` 使用 `{ok,result}`。会话操作同时传原始 `sessionId` 与对应的绝对 `cwd`，空态只传用户所选目录。Host 通过会话归属查目录，解析符号链接，排除文件系统根和 `.git` 元数据。文件路径以 `/` 分隔，相对所选目录。子目录只允许文件级改动，整库写入、同步、普通工作树创建要求实际工作树根目录。
+- 两类搜索接受 `query` 和可选 `limit`，使用 Git 可见文件或有界目录遍历，遵循忽略规则。匹配位置按 UTF-16 计，路径最多 50 项。正文按大小写不敏感的字面量搜索，每行取首处，行号从 1 开始，最多 200 行，单文件 2 MiB、总读取预算 64 MiB、单行 4096 字节，返回 `files`、`totalFiles`、`totalMatches`、`truncated`。
+- `status` 返回实际 `root`、`subdirectory`、`commit`、`branch`、`hasOrigin`、本地跟踪信息和两组变更。未提交仓库省略 `commit`。重命名按删除和新增呈现，最多 1000 项。单文件预览限制 256 KiB 和 1000 行。按块暂存会重新生成并核对完整补丁，只把所选修改块应用到索引，过期返回 409。二进制、截断和模式变更禁止部分写入。
+- `git/log` 支持 `branch` 或优先的 `range`（`A..B`、`A...B`），`skip` 从 0 起，`maxCount` 默认 30、上限 500。`timestamp` 为作者时间的 Unix 秒，`date` 为 ISO 8601。`parents` 按 Git 顺序保留所有父提交，`refs` 是装饰文本，`message` 是标题，`body` 保留多行正文。无提交返回空数组。`diffs` 传 `from`、`to` 和可选 `paths`，面板比较首父，根提交用 `from:"empty"`。`files` 传 `paths` 和 `version`（`working`、`index` 或提交），最多 32 项、合计 2 MiB。
+- 通过参数数组和字面路径调用 Git。路径搜索限 1.5 秒、正文 5 秒、状态和单文件预览 4 秒、其他 Git 查询 15 秒、写入与同步 60 秒。历史输出限 4 MiB，提交比较每次输出限 2 MiB，写入回执限 64 KiB。面板仅向已配置的 `origin` 同步，API 可指定已有远端名。只读请求关闭 Git 可选锁和传输。
+- 普通工作树使用独立分支和同级新目录，分别复制索引和工作区补丁（各限 8 MiB），再复制可见的未跟踪普通文件（总计 16 MiB）。复制失败时报告已建路径供核对，保留源目录改动。带历史派生需要提供者注册与恢复能力，通用化留给阶段 07。
+- 写入使用 `Idempotency-Key`，同一操作重试复用 URI、原始正文与键。结果未知时先核对目录、工作树、索引或历史。客户端在设备、连接代次、运行时、会话或所选目录切换时丢弃旧响应。打开面板、手动刷新、写入结束和 Git 变化事件均重新读状态及选中预览，HEAD 相同也会刷新。
 
 ### 手动压缩
 

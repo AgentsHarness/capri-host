@@ -65,7 +65,7 @@ func searchWorkspace(ctx context.Context, root *os.Root, body workspaceRequest) 
 		}
 		// The index may include deleted files, symlinks and submodules.
 		info, err := root.Lstat(filepath.FromSlash(name))
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil || !info.Mode().IsRegular() || !validGitFile(root, name) {
 			res.Total--
 			return
 		}
@@ -74,21 +74,24 @@ func searchWorkspace(ctx context.Context, root *os.Root, body workspaceRequest) 
 			res.Matches = res.Matches[:limit]
 		}
 	}
+	res.Truncated = visitWorkspace(ctx, root, visit, &budget)
+	return res, nil
+}
+
+func visitWorkspace(ctx context.Context, root *os.Root, visit func(string), budget *int) bool {
 	out, truncated, err := workspaceGit(ctx, root.Name(), 4<<20, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", ".")
 	if err == nil {
-		res.Truncated = truncated
 		for name := range strings.SplitSeq(string(out[:bytes.LastIndexByte(out, 0)+1]), "\x00") {
-			if budget == 0 || ctx.Err() != nil {
+			if *budget == 0 || ctx.Err() != nil {
 				break
 			}
-			budget--
+			*budget--
 			visit(name)
 		}
 	} else if ctx.Err() == nil {
-		walkWorkspace(ctx, root, ".", nil, &budget, visit)
+		walkWorkspace(ctx, root, ".", nil, budget, visit)
 	}
-	res.Truncated = res.Truncated || budget == 0 || ctx.Err() != nil
-	return res, nil
+	return truncated || *budget == 0 || ctx.Err() != nil
 }
 
 // Prefer file names over parent directories, then contiguous runs and short paths.

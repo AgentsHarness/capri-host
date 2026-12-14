@@ -1,14 +1,6 @@
 package server
 
-import (
-	"bytes"
-	"context"
-	"fmt"
-	"net/http"
-	"os"
-	"os/exec"
-	"strings"
-)
+import "net/http"
 
 // http_ext_git.go — git 与 worktree 端点（状态/暂存/提交/stash、worktree CRUD、PR 状态）。
 
@@ -121,6 +113,9 @@ func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
 		Push    *bool  `json:"push"`
 	}
 	if !readBody(w, r, &body) {
+		return
+	}
+	if body.Push != nil && *body.Push && !s.workspaceWriteAllowed(w, true) {
 		return
 	}
 	if body.Message == "" {
@@ -318,31 +313,6 @@ func (s *Server) handleGitCheckoutSessionHead(w http.ResponseWriter, r *http.Req
 	s.xaiCall(w, r, "x.ai/git/checkout_session_head", params)
 }
 
-// runGitCmd executes git plumbing or commands in cwd and returns trimmed stdout/stderr.
-func runGitCmd(ctx context.Context, cwd string, args ...string) (string, error) {
-	if cwd == "" {
-		return "", fmt.Errorf("cwd 不能为空")
-	}
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", cwd}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	outStr := strings.TrimSpace(stdout.String())
-	errStr := strings.TrimSpace(stderr.String())
-	if err != nil {
-		if errStr != "" {
-			return "", fmt.Errorf("%s", errStr)
-		}
-		return "", err
-	}
-	if outStr != "" {
-		return outStr, nil
-	}
-	return errStr, nil
-}
-
 // registerExtGitRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtGitRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/git/status", s.handleGitStatus)
@@ -376,15 +346,4 @@ func (s *Server) registerExtGitRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/git/worktree/db/stats", s.handleWorktreeDbStats)
 	mux.HandleFunc("POST /api/git/worktree/db/rebuild", s.handleWorktreeDbRebuild)
 	mux.HandleFunc("POST /api/git/worktree/db/path", s.handleWorktreeDbPath)
-	mux.HandleFunc("POST /api/git/init", s.handleGitInit)
-	mux.HandleFunc("POST /api/git/push", s.handleGitPush)
-	mux.HandleFunc("POST /api/git/pull", s.handleGitPull)
-	mux.HandleFunc("POST /api/git/fetch", s.handleGitFetch)
-	mux.HandleFunc("POST /api/git/state", s.handleGitState)
-	mux.HandleFunc("POST /api/git/log", s.handleGitLog)
-	mux.HandleFunc("POST /api/git/stash/list", s.handleGitStashList)
-	mux.HandleFunc("POST /api/git/stash/pop", s.handleGitStashPop)
-	mux.HandleFunc("POST /api/git/stash/drop", s.handleGitStashDrop)
-	mux.HandleFunc("POST /api/git/branch/create", s.handleGitBranchCreate)
-	mux.HandleFunc("POST /api/git/branch/delete", s.handleGitBranchDelete)
 }

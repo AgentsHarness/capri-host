@@ -1,12 +1,11 @@
 package gitinfo
 
 import (
+	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/AgentsHarness/capri-host/internal/procattr"
+	"time"
 )
 
 // Local works without an agent process or a vendor extension.
@@ -62,7 +61,9 @@ func absFromCwd(cwd, p string) string {
 func grokMarkerMainRepo(cwd string) (string, bool) {
 	dir := filepath.Clean(cwd)
 	for {
-		if contents, err := os.ReadFile(filepath.Join(dir, ".git", "grok-worktree-source")); err == nil {
+		marker := filepath.Join(dir, ".git", "grok-worktree-source")
+		if info, err := os.Lstat(marker); err == nil && info.Mode().IsRegular() && info.Size() <= 8192 {
+			contents, _ := os.ReadFile(marker)
 			if trimmed := strings.TrimSpace(string(contents)); trimmed != "" {
 				return trimmed, true
 			}
@@ -96,14 +97,11 @@ func shortenHome(path string) string {
 // runGit executes git plumbing in cwd and returns trimmed stdout ("" on
 // failure — non-repo, detached plumbing errors, etc.).
 func runGit(cwd string, args ...string) string {
-	cmd := exec.Command("git", append([]string{"-C", cwd}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
-	// Output is captured, so no window is needed — and this runs often enough
-	// that an unsuppressed console would flash repeatedly under the GUI build.
-	procattr.HideConsole(cmd)
-	out, err := cmd.Output()
-	if err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, cut, err := Run(ctx, cwd, 8192, nil, false, false, args...)
+	if err != nil || cut {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSuffix(string(out), "\n")
 }

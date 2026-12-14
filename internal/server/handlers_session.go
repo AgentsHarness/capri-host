@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/AgentsHarness/capri-host/internal/gitinfo"
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
@@ -208,17 +209,13 @@ func (s *Server) handleGitInfo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 cwd"})
 		return
 	}
-	info, err := s.bridge.GitInfo(r.Context(), body.SessionID, body.Cwd)
+	root, err := s.openWorkspace(workspaceRequest{SessionID: body.SessionID, Cwd: body.Cwd})
 	if err != nil {
-		if writeProtocolError(w, err) {
-			return
-		}
-		// Non-repo / agent error → empty state, not a hard failure.
-		writeJSON(w, 200, map[string]any{
-			"ok": true, "branch": "", "isWorktree": false, "mainRepo": "",
-		})
+		writeProtocolError(w, err)
 		return
 	}
+	defer root.Close()
+	info := gitinfo.Local(root.Name())
 	out := map[string]any{"ok": true, "sessionId": body.SessionID}
 	for k, v := range info {
 		out[k] = v

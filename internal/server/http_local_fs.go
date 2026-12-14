@@ -58,6 +58,10 @@ func (s *Server) handleLocalDirs(w http.ResponseWriter, r *http.Request) {
 	fail := func(msg string) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": msg, "path": dir, "home": home})
 	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && hasGitMetadata(filepath.ToSlash(resolved)) {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "无法访问 Git 元数据目录"})
+		return
+	}
 	info, err := os.Stat(dir)
 	if err != nil {
 		fail(localFSError(err, body.Path, dir))
@@ -74,7 +78,7 @@ func (s *Server) handleLocalDirs(w http.ResponseWriter, r *http.Request) {
 	}
 	dirs := make([]map[string]string, 0, len(entries))
 	for _, e := range entries {
-		if !isLocalDirEntry(e, dir) {
+		if strings.EqualFold(e.Name(), ".git") || !isLocalDirEntry(e, dir) {
 			continue
 		}
 		dirs = append(dirs, map[string]string{"name": e.Name(), "path": localJoin(dir, e.Name(), isWindows)})
@@ -96,6 +100,9 @@ type localMkdirBody struct {
 // 一层目录。只建一层（name 必须是一个目录名，不能含路径分隔符），已存在
 // 报 409。返回宿主原生的新目录绝对路径。
 func (s *Server) handleLocalMkdir(w http.ResponseWriter, r *http.Request) {
+	if !s.workspaceWriteAllowed(w, false) {
+		return
+	}
 	var body localMkdirBody
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -113,6 +120,10 @@ func (s *Server) handleLocalMkdir(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"ok": false, "error": "无法确定目录：宿主没有可用的主目录，请直接输入绝对路径",
 		})
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil && hasGitMetadata(filepath.ToSlash(resolved)) {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "无法访问 Git 元数据目录"})
 		return
 	}
 	info, err := os.Stat(parent)
@@ -280,7 +291,7 @@ func invalidLocalDirName(name string, isWindows bool) string {
 	switch {
 	case name == "":
 		return "文件夹名称不能为空"
-	case name == "." || name == "..":
+	case name == "." || name == ".." || strings.EqualFold(name, ".git"):
 		return "文件夹名称无效：" + name
 	case strings.ContainsAny(name, `/\`):
 		return "文件夹名称不能包含路径分隔符"

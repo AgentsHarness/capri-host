@@ -4,16 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode/utf8"
 
-	"github.com/AgentsHarness/capri-host/internal/procattr"
+	"github.com/AgentsHarness/capri-host/internal/gitinfo"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
@@ -25,37 +25,7 @@ const (
 
 // Do not inherit another repository from a host started by a Git hook.
 func workspaceGit(ctx context.Context, dir string, limit int, args ...string) ([]byte, bool, error) {
-	flags := []string{"--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}
-	cmd := exec.CommandContext(ctx, "git", append(flags, args...)...)
-	cmd.Dir = dir
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
-	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
-	procattr.HideConsole(cmd)
-	cmd.WaitDelay = 250 * time.Millisecond
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, false, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, false, err
-	}
-	data, err := io.ReadAll(io.LimitReader(stdout, int64(limit)+1))
-	truncated := len(data) > limit
-	if truncated || err != nil {
-		_ = cmd.Process.Kill()
-	}
-	waitErr := cmd.Wait()
-	if err != nil {
-		return nil, false, err
-	}
-	if truncated {
-		return data[:limit], true, nil
-	}
-	return data, false, waitErr
+	return gitinfo.Run(ctx, dir, limit, nil, false, false, args...)
 }
 
 type workspaceChange struct {
@@ -67,12 +37,19 @@ type workspaceChange struct {
 }
 
 type workspaceStatus struct {
-	Branch      string            `json:"branch,omitempty"`
-	Commit      string            `json:"commit,omitempty"`
-	Staged      []workspaceChange `json:"staged"`
-	Unstaged    []workspaceChange `json:"unstaged"`
-	Truncated   bool              `json:"truncated,omitempty"`
-	Unavailable string            `json:"unavailable,omitempty"`
+	Root         string            `json:"root,omitempty"`
+	Subdirectory bool              `json:"subdirectory,omitempty"`
+	CanInit      bool              `json:"canInit,omitempty"`
+	HasOrigin    bool              `json:"hasOrigin"`
+	Upstream     string            `json:"upstream,omitempty"`
+	Ahead        int               `json:"ahead"`
+	Behind       int               `json:"behind"`
+	Branch       string            `json:"branch,omitempty"`
+	Commit       string            `json:"commit,omitempty"`
+	Staged       []workspaceChange `json:"staged"`
+	Unstaged     []workspaceChange `json:"unstaged"`
+	Truncated    bool              `json:"truncated,omitempty"`
+	Unavailable  string            `json:"unavailable,omitempty"`
 }
 
 func workspaceGitStatus(ctx context.Context, root *os.Root, _ workspaceRequest) (any, error) {
@@ -82,7 +59,7 @@ func workspaceGitStatus(ctx context.Context, root *os.Root, _ workspaceRequest) 
 func workspaceChanges(ctx context.Context, cwd, path string) (workspaceStatus, error) {
 	status := workspaceStatus{Staged: []workspaceChange{}, Unstaged: []workspaceChange{}}
 	// Porcelain -z names are repo-relative even when the pathspec is scoped to a subdirectory.
-	prefix, _, err := workspaceGit(ctx, cwd, 8192, "rev-parse", "--show-prefix")
+	base, err := worktreePrefix(ctx, cwd)
 	if err != nil {
 		if ctx.Err() != nil {
 			return status, ctx.Err()
@@ -91,11 +68,20 @@ func workspaceChanges(ctx context.Context, cwd, path string) (workspaceStatus, e
 			status.Unavailable = "宿主机未安装 Git"
 		} else {
 			status.Unavailable = "当前工作目录不是可用的 Git 仓库"
+			status.CanInit = canInitWorkspace(cwd, err)
 		}
 		return status, nil
 	}
-	base := strings.TrimSuffix(string(prefix), "\n")
-	out, truncated, err := workspaceGit(ctx, cwd, 1<<20, "status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--no-renames", "--ignore-submodules=all", "--untracked-files=all", "--", path)
+	if path == "." {
+		_, _, remoteErr := workspaceGit(ctx, cwd, 8192, "remote", "get-url", "origin")
+		status.HasOrigin = remoteErr == nil
+	}
+	status.Subdirectory = base != ""
+	status.Root = cwd
+	for range strings.Count(base, "/") {
+		status.Root = filepath.Dir(status.Root)
+	}
+	out, truncated, err := workspaceGit(ctx, cwd, 1<<20, "status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--no-renames", "--ignore-submodules=all", "--untracked-files=all", "--", path)
 	if err != nil {
 		return status, errors.New("无法读取 Git 工作区状态")
 	}
@@ -104,6 +90,12 @@ func workspaceChanges(ctx context.Context, cwd, path string) (workspaceStatus, e
 	for line := range strings.SplitSeq(string(out[:bytes.LastIndexByte(out, 0)+1]), "\x00") {
 		var xy, name string
 		switch {
+		case strings.HasPrefix(line, "# branch.upstream "):
+			status.Upstream = strings.TrimPrefix(line, "# branch.upstream ")
+			continue
+		case strings.HasPrefix(line, "# branch.ab "):
+			fmt.Sscanf(line, "# branch.ab +%d -%d", &status.Ahead, &status.Behind)
+			continue
 		case strings.HasPrefix(line, "# branch.head "):
 			status.Branch = strings.TrimPrefix(line, "# branch.head ")
 			continue
@@ -132,6 +124,7 @@ func workspaceChanges(ctx context.Context, cwd, path string) (workspaceStatus, e
 		}
 		name, inside := strings.CutPrefix(name, base)
 		if !inside || !workspacePath(name) {
+			status.Truncated = true
 			continue
 		}
 		for i, code := range xy {
@@ -169,7 +162,7 @@ type workspaceDiff struct {
 }
 
 func workspaceGitDiff(ctx context.Context, root *os.Root, body workspaceRequest) (any, error) {
-	if !workspacePath(body.Path) {
+	if !validGitFile(root, body.Path) {
 		return nil, protocol.ErrInvalid
 	}
 	path := filepath.FromSlash(body.Path)
@@ -230,7 +223,7 @@ func workspaceGitDiff(ctx context.Context, root *os.Root, body workspaceRequest)
 			patch = append([]byte("+"), bytes.ReplaceAll(bytes.TrimSuffix(content, []byte("\n")), []byte("\n"), []byte("\n+"))...)
 		}
 	} else {
-		args := []string{"diff", "--relative", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=all"}
+		args := []string{"diff", "--relative", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=all"}
 		if body.Staged {
 			args = append(args, "--cached")
 		}

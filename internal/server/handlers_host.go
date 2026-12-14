@@ -23,6 +23,7 @@ func (s *Server) deployment() (mode, hubURL string) {
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	snap := s.bridge.Snapshot()
 	snap.Mode, snap.HubURL = s.deployment()
+	snap.Workspace = s.workspaceCapabilities()
 	writeJSON(w, http.StatusOK, snap)
 }
 

@@ -147,22 +147,18 @@ func (manager *Manager) SessionInfo(id string) *capri.Info {
 	return info
 }
 
-func (manager *Manager) GitInfo(ctx context.Context, id, cwd string) (map[string]any, error) {
-	if id == "" && manager.native == nil {
-		return gitinfo.Local(cwd), nil
+func (manager *Manager) GitInfo(_ context.Context, id, cwd string) (map[string]any, error) {
+	if id != "" {
+		state := manager.SessionStateOf(id)
+		if state == nil || (cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd)) {
+			return nil, missing
+		}
+		cwd = state.Cwd
 	}
-	current, managed := manager.lookup(id)
-	if !managed {
-		return manager.native.GitInfo(ctx, id, cwd)
+	if !filepath.IsAbs(cwd) {
+		return nil, protocol.ErrInvalid
 	}
-	if current == nil {
-		return nil, missing
-	}
-	state, _, _ := current.snapshot()
-	if cwd != "" && filepath.Clean(cwd) != state.Cwd {
-		return nil, missing
-	}
-	return gitinfo.Local(state.Cwd), nil
+	return gitinfo.Local(cwd), nil
 }
 
 // WorkspaceSummaries combines the native catalog and host-indexed sessions.

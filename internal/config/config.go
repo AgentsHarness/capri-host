@@ -23,6 +23,8 @@ type Config struct {
 	PiSessionsDir       string
 	PiApprovalExtension string
 	DefaultRuntime      string
+	WorkspaceReadOnly   bool
+	WorkspaceOffline    bool
 	CodexBin            string
 	DSHBin              string
 	// Hub relay mode: set HUB_URL to pair with capri-hub and serve
@@ -136,6 +138,8 @@ func merge(file File) Config {
 		PiBin:               envOr("PI_BIN", strOr(strings.TrimSpace(file.PiBin), "pi")),
 		PiSessionsDir:       envOr("CAPRI_PI_SESSIONS_DIR", strings.TrimSpace(file.PiSessionsDir)),
 		PiApprovalExtension: envOr("CAPRI_PI_APPROVAL_EXTENSION", strings.TrimSpace(file.PiApprovalExtension)),
+		WorkspaceReadOnly:   envFlag("CAPRI_WORKSPACE_READ_ONLY", false),
+		WorkspaceOffline:    envFlag("CAPRI_WORKSPACE_OFFLINE", false),
 		DefaultRuntime:      envOr("CAPRI_DEFAULT_RUNTIME", strings.TrimSpace(file.DefaultRuntime)),
 		CodexBin:            envOr("CAPRI_CODEX_BIN", strings.TrimSpace(file.CodexBin)),
 		DSHBin:              envOr("CAPRI_DSH_BIN", strings.TrimSpace(file.DSHBin)),

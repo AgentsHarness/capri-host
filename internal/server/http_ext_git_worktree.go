@@ -198,6 +198,7 @@ func (s *Server) handleWorktreeCreateFromWorktreeSync(w http.ResponseWriter, r *
 // 必填 → 填活动会话；sourceCwd 必填）。
 func (s *Server) handleWorktreeResumeSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		SessionID    string `json:"sessionId"`
 		SourceCwd    string `json:"sourceCwd"`
 		CopyMode     string `json:"copyMode,omitempty"`
 		WorktreeType string `json:"worktreeType,omitempty"`
@@ -211,7 +212,15 @@ func (s *Server) handleWorktreeResumeSession(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sourceCwd"})
 		return
 	}
-	params := map[string]any{"sessionId": "", "sourceCwd": body.SourceCwd}
+	if body.SessionID != "" {
+		root, err := s.openWorkspace(workspaceRequest{SessionID: body.SessionID, Cwd: body.SourceCwd})
+		if err != nil {
+			writeProtocolError(w, err)
+			return
+		}
+		root.Close()
+	}
+	params := map[string]any{"sessionId": body.SessionID, "sourceCwd": body.SourceCwd}
 	if body.CopyMode != "" {
 		params["copyMode"] = body.CopyMode
 	}

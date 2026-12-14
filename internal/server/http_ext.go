@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
@@ -99,6 +100,21 @@ func (s *Server) handleXaiCall(w http.ResponseWriter, r *http.Request) {
 	params := body.Params
 	if params == nil {
 		params = map[string]any{}
+	}
+	// Apply the same workspace policy to the legacy free-form extension entry.
+	method := strings.TrimPrefix(body.Method, "_")
+	if strings.HasPrefix(method, "x.ai/git/") || strings.HasPrefix(method, "x.ai/fs/") {
+		switch method {
+		case "x.ai/fs/list", "x.ai/fs/read_file", "x.ai/fs/exists",
+			"x.ai/git/info", "x.ai/git/status", "x.ai/git/diffs", "x.ai/git/files", "x.ai/git/branches",
+			"x.ai/git/current_commit", "x.ai/git/git_repo_root", "x.ai/git/worktree/list",
+			"x.ai/git/worktree/show", "x.ai/git/worktree/db/stats", "x.ai/git/worktree/db/path":
+		default:
+			remote := method == "x.ai/git/push" || method == "x.ai/git/pull" || method == "x.ai/git/fetch" || params["push"] == true
+			if !s.workspaceWriteAllowed(w, remote) {
+				return
+			}
+		}
 	}
 	s.xaiCall(w, r, body.Method, params)
 }
