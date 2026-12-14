@@ -232,35 +232,23 @@ func (b *Bridge) SessionInfo(sessionID string) *SessionInfoDetail {
 	if !ok {
 		return d
 	}
-	cur, _ := m["currentModelId"].(string)
-	if cur == "" {
-		cur, _ = m["current"].(string)
-	}
-	if cur == "" {
+	catalog := grokCatalog(m)
+	if catalog.CurrentModelID == "" {
 		return d
 	}
-	mi := &ModelInfo{ModelID: cur, Name: modelDisplayName(act.models, cur)}
-	if eff, ok := m["reasoningEffort"].(string); ok && eff != "" {
-		mi.ReasoningEffort = eff
-	}
-	if avail, ok := m["availableModels"].([]any); ok {
-		for _, raw := range avail {
-			mm, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			if id, _ := mm["modelId"].(string); id != cur {
-				continue
-			}
-			if meta, ok := mm[kMeta].(map[string]any); ok {
-				if eff, ok := meta["reasoningEffort"].(string); ok && eff != "" && mi.ReasoningEffort == "" {
-					mi.ReasoningEffort = eff
-				}
-				if cw := toInt64(meta["totalContextTokens"]); cw > 0 {
-					mi.ContextWindow = cw
-				}
-			}
+	mi := &ModelInfo{ModelID: catalog.CurrentModelID, ReasoningEffort: catalog.ReasoningEffort}
+	for _, row := range catalog.AvailableModels {
+		if row.ModelID != mi.ModelID {
+			continue
 		}
+		mi.Name, mi.ContextWindow = row.Name, row.ContextWindow
+		if row.ContextWindowSelection > 0 {
+			mi.ContextWindow = row.ContextWindowSelection
+		}
+		if mi.ContextWindow > 0 {
+			d.ContextSize = mi.ContextWindow
+		}
+		break
 	}
 	d.Model = mi
 	return d

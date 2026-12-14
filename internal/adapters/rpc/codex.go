@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -23,31 +24,62 @@ func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 		return err
 	}
 	connection.id = stdio.Text(stdio.Map(result["thread"])["id"])
+	// Preserve a pending next-turn override across idle eviction. An empty
+	// effort on that override must not inherit another model's handshake.
 	if connection.model == "" {
 		connection.model = stdio.Text(result["model"])
-	}
-	if connection.effort == "" {
 		connection.effort = stdio.Text(result["reasoningEffort"])
 	}
 	return nil
 }
 
 func (connection *peer) codexModels(ctx context.Context) (capri.ModelCatalog, error) {
-	raw, err := call(connection.client, ctx, "model/list", object{})
-	if err != nil {
-		return capri.ModelCatalog{}, err
-	}
 	rows := []capri.CatalogModel{}
-	for _, value := range stdio.List(raw["data"]) {
-		model := stdio.Map(value)
-		if model["hidden"] == true {
-			continue
+	params := object{}
+	seen := map[string]bool{}
+	for {
+		raw, err := call(connection.client, ctx, "model/list", params)
+		if err != nil {
+			return capri.ModelCatalog{}, err
 		}
-		var levels []string
-		for _, entry := range stdio.List(model["supportedReasoningEfforts"]) {
-			levels = append(levels, stdio.Text(stdio.Map(entry)["reasoningEffort"]))
+		for _, value := range stdio.List(raw["data"]) {
+			model := stdio.Map(value)
+			if model["hidden"] == true {
+				continue
+			}
+			row := capri.CatalogModel{
+				ModelID: stdio.Text(model["model"]), Name: stdio.Text(model["displayName"]),
+				Description: stdio.Text(model["description"]), DefaultEffort: stdio.Text(model["defaultReasoningEffort"]),
+			}
+			if row.ModelID == "" {
+				row.ModelID = stdio.Text(model["id"])
+			}
+			if n, ok := model["contextWindow"].(float64); ok {
+				row.ContextWindow = int64(n)
+			}
+			if inputs, ok := model["inputModalities"].([]any); ok {
+				row.SupportsImages = new(slices.Contains(inputs, any("image")))
+			}
+			if levels, ok := model["supportedReasoningEfforts"].([]any); ok {
+				for _, entry := range levels {
+					level := stdio.Text(stdio.Map(entry)["reasoningEffort"])
+					if level != "" {
+						row.ReasoningEfforts = append(row.ReasoningEfforts, level)
+					}
+				}
+				row.SupportsReasoning = new(len(row.ReasoningEfforts) > 0)
+			}
+			rows = append(rows, row)
 		}
-		rows = append(rows, capri.CatalogModel{ModelID: stdio.Text(model["model"]), Name: stdio.Text(model["displayName"]), ReasoningEfforts: levels})
+		next := stdio.Text(raw["nextCursor"])
+		if next == "" {
+			break
+		}
+		if seen[next] {
+			return capri.ModelCatalog{}, errors.New("模型列表游标重复")
+		}
+		seen[next] = true
+		params["cursor"] = next
 	}
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
@@ -87,6 +119,13 @@ func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) 
 
 func (connection *peer) codexEvent(method string, params object, id any) bool {
 	switch method {
+	case "model/rerouted":
+		if model := stdio.Text(params["toModel"]); model != "" {
+			connection.mu.Lock()
+			connection.model, connection.effort = model, ""
+			connection.mu.Unlock()
+			connection.sink.Emit(protocol.Event{Type: protocol.Model, Model: model})
+		}
 	case "item/agentMessage/delta":
 		connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: stdio.Text(params["delta"])})
 	case "item/reasoning/summaryTextDelta":

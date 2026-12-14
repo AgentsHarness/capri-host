@@ -75,10 +75,12 @@ type SessionState struct {
 	// mid-turn turns in its own pending_inputs — so several turns can be in
 	// flight at once; only the last resolver may end the host's claim on
 	// the session. Not serialized.
-	busyCount    int
-	compact      *manualCompact
-	compactEnded bool
-	closing      bool
+	busyCount      int
+	switchingModel bool
+	modelRevision  uint64
+	compact        *manualCompact
+	compactEnded   bool
+	closing        bool
 
 	// unloaded: grok no longer holds this session resident (idle-unload
 	// called session/close). The row stays in the host roster so FE

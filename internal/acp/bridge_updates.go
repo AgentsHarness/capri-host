@@ -535,26 +535,14 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 	case "x.ai/sessions/changed":
 		b.Broadcast(Event{kType: "sessions_changed", kParams: params})
 	case "x.ai/models/update":
-		// Machine-wide catalog refresh (config.toml changed) — update the
-		// active session's catalog while preserving its current selection
-		// when still available (TUI update_catalog semantics). The raw
-		// payload is a SessionModelState; forwarding it verbatim would
-		// clobber the session's model with the machine-wide current.
+		// Each session retains its own selection. No mutable rows cross sessions.
 		b.mu.Lock()
-		if act := b.activeSessionLocked(); act != nil {
-			b.applyModelsCatalog(act, params)
-			models := act.models
-			b.mu.Unlock()
-			if models != nil {
-				ev := Event{kType: "models_update", kParams: models}
-				// raw carries the ORIGINAL notification params so no field
-				// of the machine-wide broadcast is lost to the merge.
-				ev["raw"] = params
-				b.Broadcast(withSid(ev))
-			}
-		} else {
-			b.mu.Unlock()
+
+		for id, act := range b.sessions {
+			b.applyModelsCatalog(act, cloneAny(params).(map[string]any))
+			b.Broadcast(Event{kType: "models_update", kSessionID: id, kParams: cloneAny(act.models), "raw": params})
 		}
+		b.mu.Unlock()
 	case "x.ai/announcements/update":
 		b.Broadcast(Event{kType: "announcements_update", kParams: params})
 	case "x.ai/scheduled_task_fired":

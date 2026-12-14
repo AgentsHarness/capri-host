@@ -245,3 +245,35 @@ func TestModelAutoSwitchedWithoutFallbackStillNotifies(t *testing.T) {
 		t.Error("blocked-session auto-switch must still reach the client")
 	}
 }
+
+func TestModelCatalogKeepsWindowAndEffortPerSession(t *testing.T) {
+	b, _ := metaReadyBridge(t)
+	rows := []any{
+		map[string]any{"modelId": "a", "name": "Same", "_meta": map[string]any{
+			"supportsReasoningEffort": true, "reasoningEfforts": []any{map[string]any{"id": "h", "value": "high", "label": "High"}, "low"},
+			"totalContextTokens": "256000", "contextWindows": []any{256000, 500000}, "agentType": "test"}},
+		map[string]any{"modelId": "b", "name": "Same", "_meta": map[string]any{"supportsReasoningEffort": false, "reasoningEfforts": []any{"low"}, "supportsImages": false}},
+	}
+	incoming := map[string]any{"currentModelId": "a", "availableModels": rows}
+	b.mu.Lock()
+	b.sessions["s2"] = &SessionState{SessionID: "s2"}
+	for _, id := range []string{"s1", "s2"} {
+		b.sessions[id].models = cloneAny(incoming)
+	}
+	b.patchSessionModelsWindow(b.sessions["s1"], "a", "high", 500000)
+	b.patchSessionModelsWindow(b.sessions["s2"], "a", "low", 256000)
+	b.mu.Unlock()
+	b.handleXaiNotification("x.ai/models/update", incoming)
+	first, _ := b.ModelCatalog("s1")
+	second, _ := b.ModelCatalog("s2")
+	row := first.AvailableModels[0]
+	if row.ContextWindow != 256000 || row.ContextWindowSelection != 500000 || row.AgentType != "test" || row.EffortOptions[0].ID != "h" || first.ReasoningEffort != "high" || second.ReasoningEffort != "low" || second.AvailableModels[0].ContextWindowSelection != 256000 {
+		t.Fatal(first, second)
+	}
+	b.handleSessionUpdate(map[string]any{"sessionId": "s1", "update": map[string]any{"sessionUpdate": "model_auto_switched", "new_model_id": "b"}})
+	first, _ = b.ModelCatalog("s1")
+	plain := first.AvailableModels[1]
+	if first.CurrentModelID != "b" || first.ReasoningEffort != "" || len(plain.ReasoningEfforts) > 0 || plain.SupportsImages == nil || *plain.SupportsImages {
+		t.Fatal(first)
+	}
+}

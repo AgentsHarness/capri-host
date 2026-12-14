@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ func (driver Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "pi", Name: "Pi", Available: driver.Bin != "", Capabilities: map[string]bool{
 		capri.Images: true, capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.Steer: true, capri.FollowUp: true, capri.InteractiveQuestions: true, capri.Permissions: driver.ApprovalExtension != "",
 		capri.ContextUsageCap: true, capri.SessionUsage: true, capri.ModelPreview: true,
-		"commands": true, "shell": true, "modelPreference": true, capri.Compact: true, "clone": true, "fork": true,
+		"commands": true, "shell": true, capri.ModelPreference: true, capri.Compact: true, "clone": true, "fork": true,
 		"branchTree": true, "queueEdit": true, "queueClear": true, "fileSearch": true, "gitDiff": true,
 	}}
 }
@@ -103,9 +104,13 @@ func (driver Driver) Open(ctx context.Context, record protocol.OpenOptions, sink
 		}
 	}
 	model := stdio.Map(state["model"])
+	effort := stdio.Text(state["thinkingLevel"])
+	if model["reasoning"] == false {
+		effort = ""
+	}
 	return connection, protocol.OpenResult{NativeID: record.NativeID, File: stdio.Text(state["sessionFile"]),
 		Model: modelID(model), API: stdio.Text(model["api"]), WindowSize: count(model["contextWindow"]),
-		Effort: stdio.Text(state["thinkingLevel"])}, nil
+		Effort: effort}, nil
 }
 
 func modelID(model object) string {
@@ -172,6 +177,9 @@ func modelCatalog(state, raw, levels object) capri.ModelCatalog {
 			continue
 		}
 		item := capri.CatalogModel{ModelID: id, Name: stdio.Text(model["name"]), ContextWindow: count(model["contextWindow"])}
+		if input, ok := model["input"].([]any); ok {
+			item.SupportsImages = new(slices.Contains(input, any("image")))
+		}
 		if supported, ok := model["reasoning"].(bool); ok {
 			item.SupportsReasoning = &supported
 		}
@@ -188,7 +196,13 @@ func modelCatalog(state, raw, levels object) capri.ModelCatalog {
 		}
 		models = append(models, item)
 	}
-	return capri.ModelCatalog{CurrentModelID: current, AvailableModels: models, ReasoningEffort: stdio.Text(state["thinkingLevel"])}
+	effort := stdio.Text(state["thinkingLevel"])
+	for _, item := range models {
+		if item.ModelID == current && item.SupportsReasoning != nil && !*item.SupportsReasoning {
+			effort = ""
+		}
+	}
+	return capri.ModelCatalog{CurrentModelID: current, AvailableModels: models, ReasoningEffort: effort}
 }
 
 func (connection *peer) SetModel(ctx context.Context, model, effort string) error {

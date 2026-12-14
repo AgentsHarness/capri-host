@@ -31,7 +31,12 @@ func (connection *peer) openDSH(ctx context.Context, cwd string) error {
 func (connection *peer) setOptions(result object) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
-	connection.options = stdio.List(result["configOptions"])
+	options, ok := result["configOptions"].([]any)
+	if !ok {
+		return
+	}
+	connection.options = options
+	connection.model, connection.effort = "", ""
 	for _, raw := range connection.options {
 		entry := stdio.Map(raw)
 		switch entry["id"] {
@@ -43,30 +48,54 @@ func (connection *peer) setOptions(result object) {
 	}
 }
 
+// ACP select options may be grouped by provider. The value itself is
+// opaque (DSH currently encodes a JSON tuple), including any whitespace.
+func selectOptions(entry object) []object {
+	var out []object
+	for _, v := range stdio.List(entry["options"]) {
+		option := stdio.Map(v)
+		if option["options"] != nil {
+			out = append(out, selectOptions(option)...)
+		} else if stdio.Text(option["value"]) != "" {
+			out = append(out, option)
+		}
+	}
+	return out
+}
+
 func (connection *peer) dshModels() capri.ModelCatalog {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	rows := []capri.CatalogModel{}
 	var levels []string
+	var options []capri.EffortOption
 	for _, raw := range connection.options {
 		entry := stdio.Map(raw)
-		for _, value := range stdio.List(entry["options"]) {
-			option := stdio.Map(value)
+		for _, option := range selectOptions(entry) {
 			switch entry["id"] {
 			case "model":
-				rows = append(rows, capri.CatalogModel{ModelID: stdio.Text(option["value"]), Name: stdio.Text(option["name"])})
+				rows = append(rows, capri.CatalogModel{ModelID: stdio.Text(option["value"]), Name: stdio.Text(option["name"]), Description: stdio.Text(option["description"])})
 			case "reasoning_effort":
 				levels = append(levels, stdio.Text(option["value"]))
+				options = append(options, capri.EffortOption{Value: stdio.Text(option["value"]), Label: stdio.Text(option["name"])})
 			}
 		}
 	}
 	for i := range rows {
-		rows[i].ReasoningEfforts = levels
+		// ACP only advertises the current selector. Re-read after switching.
+		if rows[i].ModelID == connection.model {
+			rows[i].ReasoningEfforts = levels
+			rows[i].EffortOptions = options
+			rows[i].SupportsReasoning = new(len(levels) > 0)
+		}
 	}
-	return capri.ModelCatalog{AvailableModels: rows, CurrentModelID: connection.model, ReasoningEffort: connection.effort}
+	return capri.ModelCatalog{SupportsImages: new(connection.images), AvailableModels: rows, CurrentModelID: connection.model, ReasoningEffort: connection.effort}
 }
 
 func (connection *peer) setDSHModel(ctx context.Context, model, effort string) error {
+	if connection.dshModels().CurrentModelID == model && effort != "" {
+		model = ""
+	}
 	for _, item := range [][2]string{{"model", model}, {"reasoning_effort", effort}} {
 		if item[1] == "" {
 			continue
@@ -125,6 +154,8 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 			connection.sink.Emit(protocol.Event{Type: protocol.Kind(stdio.Text(update["sessionUpdate"])), Tool: tool})
 		case "config_option_update":
 			connection.setOptions(update)
+			data := connection.dshModels()
+			connection.sink.Emit(protocol.Event{Type: protocol.Model, Model: data.CurrentModelID})
 		}
 	case "session/request_permission":
 		title := stdio.Text(stdio.Map(params["toolCall"])["title"])

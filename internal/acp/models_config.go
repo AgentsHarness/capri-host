@@ -133,6 +133,8 @@ func readConfigSection(table map[string]any, keys ...string) (map[string]any, bo
 // non-empty, `[models].default_reasoning_effort`. Other `[models]` keys and
 // every other section survive untouched.
 func (b *Bridge) SetDefaultModelConfig(modelID, effort string) error {
+	b.modelConfigMu.Lock()
+	defer b.modelConfigMu.Unlock()
 	path, err := b.ConfigTOMLPath()
 	if err != nil {
 		return err
@@ -191,6 +193,8 @@ func (b *Bridge) ListCustomModels() ([]map[string]any, error) {
 // slug make `default` / `/model <slug>` resolution ambiguous. Rejecting the
 // write keeps config.toml free of such collisions.
 func (b *Bridge) UpsertCustomModel(id string, values map[string]any) error {
+	b.modelConfigMu.Lock()
+	defer b.modelConfigMu.Unlock()
 	if strings.TrimSpace(id) == "" {
 		return errors.New("模型 id 不能为空")
 	}
@@ -240,6 +244,8 @@ func (b *Bridge) UpsertCustomModel(id string, values map[string]any) error {
 // cleared too so model resolution falls back instead of pointing at a
 // missing entry. Returns whether the default was cleared.
 func (b *Bridge) DeleteCustomModel(id string) (defaultCleared bool, err error) {
+	b.modelConfigMu.Lock()
+	defer b.modelConfigMu.Unlock()
 	path, err := b.ConfigTOMLPath()
 	if err != nil {
 		return false, err
@@ -315,6 +321,8 @@ func (b *Bridge) ListModelFilters() (ModelFilters, error) {
 // = []` 的空壳）。只动这两个键，[models] 其它键与其它小节原样保留。grok 侧
 // 没有配置 watcher，写完仍需 ReloadModels 才生效。
 func (b *Bridge) SetModelFilters(filters ModelFilters) error {
+	b.modelConfigMu.Lock()
+	defer b.modelConfigMu.Unlock()
 	hidden, err := normalizeFilterPatterns("hidden_models", filters.Hidden)
 	if err != nil {
 		return err

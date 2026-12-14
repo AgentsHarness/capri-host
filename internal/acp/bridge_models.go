@@ -3,8 +3,11 @@ package acp
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -18,44 +21,133 @@ func (b *Bridge) ModelCatalog(id string) (session.ModelCatalog, bool) {
 		return session.ModelCatalog{}, false
 	}
 	models, _ := state.models.(map[string]any)
-	catalog := session.ModelCatalog{AvailableModels: []session.CatalogModel{}}
-	catalog.CurrentModelID, _ = models["currentModelId"].(string)
-	if catalog.CurrentModelID == "" {
-		catalog.CurrentModelID, _ = models["current"].(string)
+	return grokCatalog(models), true
+}
+
+// Preview asks the machine-wide catalog, never a different session's selection.
+func (b *Bridge) Preview(ctx context.Context) (session.ModelCatalog, error) {
+	raw, err := b.XaiCall(ctx, "x.ai/models/list", map[string]any{})
+	if err != nil {
+		return session.ModelCatalog{}, err
 	}
-	catalog.ReasoningEffort, _ = models["reasoningEffort"].(string)
+	data, _ := raw.(map[string]any)
+	if data["error"] != nil {
+		return session.ModelCatalog{}, errors.New("读取模型目录失败")
+	}
+	if nested, ok := data["result"].(map[string]any); ok {
+		data = nested
+	}
+	if data["availableModels"] == nil && data["available_models"] == nil {
+		return session.ModelCatalog{}, protocol.ErrUnsupported
+	}
+	return grokCatalog(data), nil
+}
+
+func modelTokens(value any) int64 {
+	switch v := value.(type) {
+	case uint64:
+		return int64(v)
+	case string:
+		n, _ := strconv.ParseInt(v, 10, 64)
+		return n
+	default:
+		return toInt64(value)
+	}
+}
+
+func modelText(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if text, ok := m[k].(string); ok && text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func grokCatalog(models map[string]any) session.ModelCatalog {
+	catalog := session.ModelCatalog{
+		CurrentModelID:  modelText(models, "currentModelId", "current_model_id", "current"),
+		ReasoningEffort: modelText(models, "reasoningEffort", "reasoning_effort"),
+		AvailableModels: []session.CatalogModel{},
+	}
 	available, _ := models["availableModels"].([]any)
+	if available == nil {
+		available, _ = models["available_models"].([]any)
+	}
 	for _, raw := range available {
 		model, _ := raw.(map[string]any)
-		modelID, _ := model["modelId"].(string)
-		if modelID == "" {
+		id := modelText(model, "modelId", "model_id")
+		if id == "" {
 			continue
 		}
-		name, _ := model["name"].(string)
 		meta, _ := model[kMeta].(map[string]any)
 		if meta == nil {
 			meta, _ = model["meta"].(map[string]any)
 		}
-		row := session.CatalogModel{ModelID: modelID, Name: name, ContextWindow: toInt64(meta["totalContextTokens"])}
-		if catalog.CurrentModelID == modelID && catalog.ReasoningEffort == "" {
-			catalog.ReasoningEffort, _ = meta["reasoningEffort"].(string)
+		row := session.CatalogModel{
+			ModelID: id, Name: modelText(model, "name"), Description: modelText(model, "description"),
+			AgentType: modelText(meta, "agentType"), ContextWindow: modelTokens(meta["totalContextTokens"]),
+			ContextWindowSelection: modelTokens(meta["contextWindow"]),
+			DefaultEffort:          modelText(meta, "reasoningEffort", "reasoning_effort"),
+		}
+		for _, source := range []map[string]any{meta, model} {
+			if source["available"] == false || source["disabled"] == true || source["hidden"] == true || source["userSelectable"] == false {
+				row.Available = new(false)
+			}
+			if images, ok := source["supportsImages"].(bool); ok {
+				row.SupportsImages = &images
+			}
+		}
+		windows, _ := meta["contextWindows"].([]any)
+		for _, v := range windows {
+			if n := modelTokens(v); n > 0 {
+				row.ContextWindows = append(row.ContextWindows, n)
+			}
+		}
+		supported, known := meta["supportsReasoningEffort"].(bool)
+		if !known {
+			supported, known = meta["supports_reasoning_effort"].(bool)
+		}
+		if known {
+			row.SupportsReasoning = &supported
 		}
 		levels, _ := meta["reasoningEfforts"].([]any)
-		for _, level := range levels {
-			value, _ := level.(string)
-			if entry, ok := level.(map[string]any); ok {
-				value, _ = entry["value"].(string)
-				if value == "" {
-					value, _ = entry["id"].(string)
+		if levels == nil {
+			levels, _ = meta["reasoning_efforts"].([]any)
+		}
+		if !known || supported {
+			for _, level := range levels {
+				value, _ := level.(string)
+				opt := session.EffortOption{Value: value}
+				if entry, ok := level.(map[string]any); ok {
+					opt = session.EffortOption{ID: modelText(entry, "id"), Value: modelText(entry, "value", "id"), Label: modelText(entry, "label", "name"), Default: entry["default"] == true}
+				}
+				if opt.Value != "" {
+					row.ReasoningEfforts = append(row.ReasoningEfforts, opt.Value)
+					row.EffortOptions = append(row.EffortOptions, opt)
 				}
 			}
-			if value != "" {
-				row.ReasoningEfforts = append(row.ReasoningEfforts, value)
+			if supported && len(row.ReasoningEfforts) == 0 {
+				row.ReasoningEfforts = []string{"xhigh", "high", "medium", "low"}
+			}
+		}
+		if catalog.CurrentModelID == id {
+			for _, option := range row.EffortOptions {
+				if option.ID != "" && option.ID == catalog.ReasoningEffort {
+					catalog.ReasoningEffort = option.Value
+					break
+				}
+			}
+			if catalog.ReasoningEffort == "" {
+				catalog.ReasoningEffort = row.DefaultEffort
+			}
+			if known && !supported || len(row.ReasoningEfforts) > 0 && !slices.Contains(row.ReasoningEfforts, catalog.ReasoningEffort) {
+				catalog.ReasoningEffort = ""
 			}
 		}
 		catalog.AvailableModels = append(catalog.AvailableModels, row)
 	}
-	return catalog, true
+	return catalog
 }
 
 // handleModelSwitchKind applies model_auto_switched / model_changed
@@ -105,8 +197,9 @@ func (b *Bridge) handleModelSwitchKind(sid string, update map[string]any, tag fu
 	b.mu.Lock()
 	var models any
 	if s := b.sessions[sid]; s != nil {
+		s.modelRevision++
 		b.patchSessionModelsWindow(s, id, effort, contextWindow)
-		models = s.models
+		models = cloneAny(s.models)
 	}
 	b.mu.Unlock()
 	if models != nil {
@@ -220,7 +313,7 @@ func (b *Bridge) SetConfigOption(ctx context.Context, sessionID, configID, value
 			effort = value
 			b.patchSessionModels(act, modelID, effort)
 		}
-		models = act.models
+		models = cloneAny(act.models)
 		name = modelDisplayName(models, modelID)
 	}
 	b.mu.Unlock()
@@ -254,9 +347,8 @@ func (b *Bridge) SetConfigOption(ctx context.Context, sessionID, configID, value
 // positive token count). Omitting either leaves the session's current
 // selection in place. contextWindow == 0 means "do not send".
 //
-// The warning return stays so HTTP callers keep a field for a non-fatal
-// note. This path has nothing to warn about: the agent applies the model
-// and the meta together, and a rejection fails the whole call.
+// A native change notification can precede the RPC response. Keep its
+// effective value and publish only the missing fallback when no event came.
 func (b *Bridge) SetModel(ctx context.Context, sessionID, modelID, reasoningEffort string, contextWindow uint64) (string, error) {
 	if err := b.Boot(ctx); err != nil {
 		return "", err
@@ -267,10 +359,32 @@ func (b *Bridge) SetModel(ctx context.Context, sessionID, modelID, reasoningEffo
 	if sessionID == "" {
 		return "", &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return "", errors.New("没有活跃会话")
+	b.mu.Lock()
+	state := b.sessions[sessionID]
+	if state == nil {
+		b.mu.Unlock()
+		return "", protocol.ErrNotFound
 	}
-
+	if state.switchingModel || state.Busy || state.AwaitingInput || state.compact != nil || state.closing || queueHoldsWork(b.queueSnapshots[sessionID]) {
+		b.mu.Unlock()
+		return "", protocol.ErrBusy
+	}
+	state.switchingModel = true
+	unloaded, cwd := state.unloaded, state.Cwd
+	b.mu.Unlock()
+	defer func() { b.mu.Lock(); state.switchingModel = false; b.mu.Unlock() }()
+	if unloaded {
+		if _, err := b.LoadSession(ctx, sessionID, cwd); err != nil {
+			return "", err
+		}
+	}
+	b.mu.Lock()
+	if b.sessions[sessionID] != state || state.Busy || state.compact != nil || state.closing {
+		b.mu.Unlock()
+		return "", protocol.ErrConflict
+	}
+	revision := state.modelRevision
+	b.mu.Unlock()
 	params := map[string]any{
 		kSessionID: sessionID,
 		"modelId":  modelID,
@@ -279,7 +393,7 @@ func (b *Bridge) SetModel(ctx context.Context, sessionID, modelID, reasoningEffo
 	effortValue := reasoningEffort
 	if reasoningEffort != "" {
 		// `_meta.reasoningEffort` parses the canonical value, not an option id.
-		_, effortValue = b.resolveEffortToken(sessionID, reasoningEffort)
+		_, effortValue = b.resolveEffortToken(sessionID, reasoningEffort, modelID)
 		meta["reasoningEffort"] = effortValue
 	}
 	if contextWindow > 0 {
@@ -296,13 +410,24 @@ func (b *Bridge) SetModel(ctx context.Context, sessionID, modelID, reasoningEffo
 	// re-broadcast so every client converges without waiting for a later
 	// catalog push.
 	b.mu.Lock()
-	var models any
-	var name string
-	if act := b.sessions[sessionID]; act != nil {
-		b.patchSessionModelsWindow(act, modelID, effortValue, contextWindow)
-		models = act.models
-		name = modelDisplayName(models, modelID)
+	act := b.sessions[sessionID]
+	if act != state {
+		b.mu.Unlock()
+		return "", protocol.ErrNotFound
 	}
+	if revision != act.modelRevision {
+		snapshot, _ := act.models.(map[string]any)
+		actual := grokCatalog(snapshot)
+		b.mu.Unlock()
+		b.broadcastRosterChange()
+		if actual.CurrentModelID != modelID || effortValue != "" && actual.ReasoningEffort != effortValue {
+			return "运行时采用了不同的模型或推理强度", nil
+		}
+		return "", nil
+	}
+	b.patchSessionModelsWindow(act, modelID, effortValue, contextWindow)
+	models := cloneAny(act.models)
+	name := modelDisplayName(models, modelID)
 	b.mu.Unlock()
 	if models != nil {
 		b.Broadcast(Event{kType: "models_update", kParams: models, kSessionID: sessionID})
@@ -335,7 +460,7 @@ func (b *Bridge) SetModel(ctx context.Context, sessionID, modelID, reasoningEffo
 // The token is matched against either spelling, so callers may pass whichever
 // they hold. Unknown tokens pass through unchanged — the agent rejects them
 // and that error is reported rather than silently rewritten.
-func (b *Bridge) resolveEffortToken(sessionID, token string) (id, value string) {
+func (b *Bridge) resolveEffortToken(sessionID, token string, target ...string) (id, value string) {
 	if token == "" {
 		return "", ""
 	}
@@ -348,6 +473,9 @@ func (b *Bridge) resolveEffortToken(sessionID, token string) (id, value string) 
 	models, _ := act.models.(map[string]any)
 	avail, _ := models["availableModels"].([]any)
 	cur, _ := models["currentModelId"].(string)
+	if len(target) > 0 {
+		cur = target[0]
+	}
 	// Prefer the current model's menu; fall back to scanning all of them so a
 	// switch in flight still resolves.
 	for _, pass := range []bool{true, false} {
@@ -407,27 +535,52 @@ func (b *Bridge) patchSessionModelsWindow(s *SessionState, modelID, effort strin
 	if !ok {
 		return
 	}
+	models = cloneAny(models).(map[string]any)
+	s.models = models
+	previous := modelText(models, "currentModelId", "current_model_id")
 	models["currentModelId"] = modelID
 	if effort != "" {
 		models["reasoningEffort"] = effort
 	}
-	if avail, ok := models["availableModels"].([]any); ok {
-		for _, raw := range avail {
-			mm, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			if id, _ := mm["modelId"].(string); id == modelID {
-				if meta, ok := mm[kMeta].(map[string]any); ok {
-					if effort != "" {
-						meta["reasoningEffort"] = effort
-					}
-					if contextWindow > 0 {
-						meta["contextWindow"] = contextWindow
-					}
-				}
-			}
+	available, _ := models["availableModels"].([]any)
+	if available == nil {
+		available, _ = models["available_models"].([]any)
+	}
+	for _, raw := range available {
+		item, _ := raw.(map[string]any)
+		if modelText(item, "modelId", "model_id") != modelID {
+			continue
 		}
+		meta, _ := item[kMeta].(map[string]any)
+		if meta == nil {
+			meta, _ = item["meta"].(map[string]any)
+		}
+		if meta == nil {
+			break
+		}
+		if meta["supportsReasoningEffort"] == false || meta["supports_reasoning_effort"] == false {
+			delete(models, "reasoningEffort")
+			delete(models, "reasoning_effort")
+			delete(meta, "reasoningEffort")
+			delete(meta, "reasoning_effort")
+		} else if effort != "" {
+			meta["reasoningEffort"] = effort
+		}
+		if contextWindow > 0 {
+			meta["contextWindow"] = contextWindow
+		}
+		break
+	}
+	catalog := grokCatalog(models)
+	row := currentRow(catalog)
+	if previous != modelID && catalog.ReasoningEffort == "" {
+		delete(models, "reasoningEffort")
+	}
+	s.ReasoningEffort = catalog.ReasoningEffort
+	if row.ContextWindowSelection > 0 {
+		s.usageSize = row.ContextWindowSelection
+	} else if row.ContextWindow > 0 || previous != modelID {
+		s.usageSize = row.ContextWindow
 	}
 }
 
@@ -470,8 +623,12 @@ func (b *Bridge) applyModelsCatalog(s *SessionState, incoming map[string]any) {
 		models = map[string]any{}
 		s.models = models
 	}
+	models = cloneAny(models).(map[string]any)
+	s.models = models
 	if inAvail, ok := incoming["availableModels"].([]any); ok {
 		cur, _ := models["currentModelId"].(string)
+		previous := cur
+		old := grokCatalog(models)
 		if cur != "" {
 			still := false
 			for _, raw := range inAvail {
@@ -495,8 +652,10 @@ func (b *Bridge) applyModelsCatalog(s *SessionState, incoming map[string]any) {
 		// still offers it: clear the incoming static-default effort on that
 		// model's catalog entry (and any top-level effort copied from it by
 		// the agent) so consumers see the session's choice, not the default.
-		prevEffort, _ := models["reasoningEffort"].(string)
-		if cur != "" && prevEffort != "" && effortStillOffered(inAvail, cur, prevEffort) {
+		prevEffort := old.ReasoningEffort
+		fresh := currentRow(grokCatalog(models))
+		if previous == cur && cur != "" && prevEffort != "" && slices.Contains(fresh.ReasoningEfforts, prevEffort) {
+			models["reasoningEffort"] = prevEffort
 			for _, raw := range inAvail {
 				mm, ok := raw.(map[string]any)
 				if !ok {
@@ -514,38 +673,23 @@ func (b *Bridge) applyModelsCatalog(s *SessionState, incoming map[string]any) {
 			// falls back to the new catalog's default for the current model.
 			delete(models, "reasoningEffort")
 		}
+		if previous == cur {
+			selection := currentRow(old).ContextWindowSelection
+			if selection > 0 && slices.Contains(fresh.ContextWindows, selection) {
+				b.patchSessionModelsWindow(s, cur, "", uint64(selection))
+			}
+		}
 	} else if c, ok := incoming["currentModelId"].(string); ok {
 		// Catalog-less payload: only the current id changed.
 		models["currentModelId"] = c
 	}
 }
 
-// effortStillOffered reports whether the model's refreshed catalog entry
-// still lists effort among its reasoningEfforts values/ids.
-func effortStillOffered(avail []any, modelID, effort string) bool {
-	for _, raw := range avail {
-		mm, ok := raw.(map[string]any)
-		if !ok {
-			continue
+func currentRow(catalog session.ModelCatalog) session.CatalogModel {
+	for _, row := range catalog.AvailableModels {
+		if row.ModelID == catalog.CurrentModelID {
+			return row
 		}
-		if id, _ := mm["modelId"].(string); id != modelID {
-			continue
-		}
-		meta, _ := mm[kMeta].(map[string]any)
-		list, _ := meta["reasoningEfforts"].([]any)
-		for _, e := range list {
-			em, ok := e.(map[string]any)
-			if !ok {
-				continue
-			}
-			if v, _ := em["value"].(string); v == effort {
-				return true
-			}
-			if id, _ := em["id"].(string); id == effort {
-				return true
-			}
-		}
-		return false
 	}
-	return false
+	return session.CatalogModel{}
 }

@@ -71,6 +71,7 @@ type Bridge struct {
 	cfg GrokConfig
 
 	// Lock order: agentMessageMu → clientReqMu → mu.
+	modelConfigMu  sync.Mutex // serialize config.toml model read-modify-write operations
 	agentMessageMu sync.Mutex // serializes old stdout delivery with process reset
 	clientReqMu    sync.Mutex // serializes client request completion and retirement
 	mu             sync.Mutex

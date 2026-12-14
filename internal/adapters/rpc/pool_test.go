@@ -36,8 +36,17 @@ func serveRPC(kind string, resume bool) {
 		switch frame["method"] {
 		case "initialize":
 			result["protocolVersion"] = 1
+			result["agentCapabilities"] = object{"promptCapabilities": object{"image": true}}
 		case "initialized":
 			continue
+		case "model/list":
+			if params["cursor"] == nil {
+				result = object{"data": []any{object{"model": "hidden", "hidden": true}}, "nextCursor": "second"}
+			} else if params["cursor"] == "second" {
+				result = object{"data": []any{object{"model": "alpha", "displayName": "Alpha", "defaultReasoningEffort": "high", "inputModalities": []any{"text"}, "supportedReasoningEfforts": []any{object{"reasoningEffort": "high"}}}}}
+			} else {
+				return
+			}
 		case "thread/start", "thread/resume":
 			if kind != "codex" || resume != (frame["method"] == "thread/resume") || resume && params["threadId"] != native {
 				return
@@ -47,7 +56,11 @@ func serveRPC(kind string, resume bool) {
 			if kind != "dsh" || resume != (frame["method"] == "session/resume") || resume && params["sessionId"] != native {
 				return
 			}
-			result = object{"sessionId": native, "configOptions": []any{object{"id": "model", "currentValue": "alpha"}}}
+			models := []any{object{"value": "alpha", "name": "Alpha"}, object{"value": "beta", "name": "Alpha"}}
+			result = object{"sessionId": native, "configOptions": []any{
+				object{"id": "model", "currentValue": "alpha", "options": []any{object{"group": "p", "options": models}}},
+				object{"id": "reasoning_effort", "currentValue": "high", "options": []any{object{"value": "high", "name": "High"}}},
+			}}
 		case "turn/start":
 			if params["threadId"] != native || params["model"] != "alpha" {
 				return
@@ -101,6 +114,20 @@ func TestNativeRPCResumeAndTurn(t *testing.T) {
 			defer second.Close()
 			if restored != opened {
 				t.Fatalf("resume changed identity or model: %+v", restored)
+			}
+			catalog, err := second.(protocol.Models).Models(ctx)
+			if err != nil || catalog.CurrentModelID != "alpha" || catalog.ReasoningEffort != "high" || len(catalog.AvailableModels) == 0 {
+				t.Fatal(catalog, err)
+			}
+			firstModel := catalog.AvailableModels[0]
+			if firstModel.ModelID != "alpha" || len(firstModel.ReasoningEfforts) != 1 || firstModel.ReasoningEfforts[0] != "high" {
+				t.Fatal(firstModel)
+			}
+			if kind == "codex" && (len(catalog.AvailableModels) != 1 || firstModel.SupportsImages == nil || *firstModel.SupportsImages) {
+				t.Fatal(catalog)
+			}
+			if kind == "dsh" && (catalog.SupportsImages == nil || !*catalog.SupportsImages || len(catalog.AvailableModels) != 2 || len(catalog.AvailableModels[1].ReasoningEfforts) > 0) {
+				t.Fatal(catalog)
 			}
 			prompt := protocol.Prompt{ID: "capri-turn", Blocks: []capri.ContentBlock{{"type": "text", "text": "hello"}}}
 			if err := second.Start(ctx, prompt); err != nil {
