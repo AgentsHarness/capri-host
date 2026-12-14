@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -26,9 +27,9 @@ import (
 // msgSeq = 归一化后的名次，0 起、会话内密集。eventId 的 N 会跨进程归零、
 // 会话内也会撞车，既不当排序键也不当去重键。
 //
-// 行解析：JSON 失败的行跳过（agent 正在追加时末行半截是常态）；缺
-// agentTimestampMs 的信封同样跳过。跳过之后若没有任何带时间戳的信封 →
-// 调用方退回 agent RPC 透传。只要还能给出本地视图，就不换坐标空间。
+// JSON 失败的行跳过（agent 正在追加时末行半截是常态）。先按原生文件序
+// 应用回退，再从存活记录中取带 agentTimestampMs 的信封排序。整个文件
+// 都没有时间戳时才退回 agent RPC 透传。
 
 // errMissingAgentMeta 标记「没有任何带 params._meta.agentTimestampMs 的
 // 存储信封」，触发调用方的 agent `_x.ai/session/updates` 透传回退（响应
@@ -76,8 +77,8 @@ type updateLineMeta struct {
 
 // normalizedHistory 是一个会话 updates.jsonl 的归一化视图（行级元数据）。
 type normalizedHistory struct {
-	// lines 为文件行序的元数据（仅含解析成功且带时间戳的行）；order 为
-	// msgSeq → lines 下标（归一化序）。
+	// lines 按文件序保留解析成功的元数据，order 为存活记录在 lines 中
+	// 的下标。分页视图的 order 使用 msgSeq 顺序，原生视图使用文件序。
 	lines []updateLineMeta
 	order []int
 	// Direct actions require the same turn boundaries as native file order.
@@ -245,32 +246,31 @@ func buildNormalizedHistory(path string) (*normalizedHistory, error) {
 	if err != nil {
 		return nil, err
 	}
-	kept := meta[:0]
+	missingTimestamps := 0
 	unsafeOrder := false
-	for i, m := range meta {
-		if m.line != i || m.agentTsMs <= 0 || len(kept) > 0 && kept[len(kept)-1].agentTsMs > m.agentTsMs {
+	for i := range meta {
+		m := &meta[i]
+		if m.line != i || i > 0 && meta[i-1].agentTsMs > m.agentTsMs {
 			unsafeOrder = true
 		}
-		if m.agentTsMs > 0 {
-			kept = append(kept, m)
+		if m.agentTsMs <= 0 {
+			missingTimestamps++
 		}
 	}
-	if len(kept) == 0 {
+	if missingTimestamps == len(meta) {
 		if len(meta) == 0 {
 			// 空文件 / 只有半行：给空本地视图，不换空间。
 			return &normalizedHistory{}, nil
 		}
 		return nil, errMissingAgentMeta
 	}
-	if nskip := len(meta) - len(kept); nskip > 0 {
-		log.Printf("[Capri-host] session history skipped %d envelope(s) missing agentTimestampMs in %s", nskip, path)
+	order := survivingFileOrder(meta)
+	if missingTimestamps > 0 {
+		unsafeOrder = true
+		log.Printf("[Capri-host] session history encountered %d envelope(s) missing agentTimestampMs in %s", missingTimestamps, path)
+		order = slices.DeleteFunc(order, func(i int) bool { return meta[i].agentTsMs <= 0 })
 	}
-	meta = kept
-	view := &normalizedHistory{lines: meta, unsafeBranchOrder: unsafeOrder}
-	view.order = make([]int, len(meta))
-	for i := range view.order {
-		view.order[i] = i
-	}
+	view := &normalizedHistory{lines: meta, order: order, unsafeBranchOrder: unsafeOrder}
 	sort.SliceStable(view.order, func(a, b int) bool {
 		x, y := &meta[view.order[a]], &meta[view.order[b]]
 		if x.agentTsMs != y.agentTsMs {
@@ -278,10 +278,6 @@ func buildNormalizedHistory(path string) (*normalizedHistory, error) {
 		}
 		return x.line < y.line
 	})
-	// 回退死分支截断（在归一化序上做，msgSeq 因此是「存活序列」的名次）。
-	if filtered, hadRewind := filterRewindBranch(view.order, meta); hadRewind {
-		view.order = filtered
-	}
 	view.promptStarts, view.promptPreviews = turnIndexesOf(view)
 	view.synthToolCallIDs = resolveSyntheticToolCallIDs(view.order, view.lines)
 	return view, nil
@@ -324,7 +320,7 @@ func (t *userRunTurnTracker) onNonUser() {
 	t.hasCurrentPI = false
 }
 
-// filterRewindBranch 按 rewind_marker 截断归一化序上的「死分支」，是 agent
+// survivingFileOrder 按原生落盘顺序应用 rewind_marker，是 agent
 // 侧 session::storage::filter_rewind_by 的 Go 等价实现（agent 1.0.13 的
 // x.ai/session/updates 服务路径不做这层过滤，host 本地服务必须补上，否则
 // 回放会把已回退的回合重新画出来）。
@@ -338,21 +334,20 @@ func (t *userRunTurnTracker) onNonUser() {
 //
 // 判定 rewind_marker 只认严格解析出的 sessionUpdate 字段，不靠子串匹配
 // （工具输出正文里出现 "rewind_marker" 不得当成标记）。
-func filterRewindBranch(order []int, lines []updateLineMeta) ([]int, bool) {
+func survivingFileOrder(lines []updateLineMeta) []int {
+	order := make([]int, len(lines))
 	hasRewind := false
 	for i := range lines {
-		if lines[i].isRewind {
-			hasRewind = true
-			break
-		}
+		order[i] = i
+		hasRewind = hasRewind || lines[i].isRewind
 	}
 	if !hasRewind {
-		return order, false
+		return order
 	}
-	out := make([]int, 0, len(order))
+	out := order[:0]
 	var promptStarts []int
 	var tracker userRunTurnTracker
-	for _, idx := range order {
+	for idx := range lines {
 		m := &lines[idx]
 		if m.isRewind {
 			if m.hasRewindTarget && m.rewindTarget >= 0 && m.rewindTarget < len(promptStarts) {
@@ -371,11 +366,11 @@ func filterRewindBranch(order []int, lines []updateLineMeta) ([]int, bool) {
 		}
 		out = append(out, idx)
 	}
-	return out, true
+	return out
 }
 
 // promptStartsOf 重算「新用户 prompt」起点（契约：host 重算，不再透传
-// agent 的文件行号）。规则与 filterRewindBranch / agent UserRunTurnTracker
+// agent 的文件行号）。规则与 survivingFileOrder / agent UserRunTurnTracker
 // 相同：连续 user run + promptIndex 优先；值为 msgSeq。
 func promptStartsOf(v *normalizedHistory) []int {
 	starts, _ := turnIndexesOf(v)
@@ -531,20 +526,7 @@ func sessionLineView(path string) (*normalizedHistory, error) {
 	if !errors.Is(err, errMissingAgentMeta) {
 		return nil, err
 	}
-	meta, err := scanUpdateLineMeta(path)
-	if err != nil {
-		return nil, err
-	}
-	order := make([]int, len(meta))
-	for i := range order {
-		order[i] = i
-	}
-	if filtered, had := filterRewindBranch(order, meta); had {
-		order = filtered
-	}
-	view = &normalizedHistory{lines: meta, order: order}
-	view.promptStarts, view.promptPreviews = turnIndexesOf(view)
-	return view, nil
+	return rewindFilteredFileOrder(path)
 }
 
 func survivingFileRanks(view *normalizedHistory) map[int]bool {
@@ -567,14 +549,7 @@ func rewindFilteredFileOrder(path string) (*normalizedHistory, error) {
 }
 
 func fileOrderHistory(meta []updateLineMeta) *normalizedHistory {
-	order := make([]int, len(meta))
-	for i := range order {
-		order[i] = i
-	}
-	if filtered, had := filterRewindBranch(order, meta); had {
-		order = filtered
-	}
-	view := &normalizedHistory{lines: meta, order: order}
+	view := &normalizedHistory{lines: meta, order: survivingFileOrder(meta)}
 	view.promptStarts, view.promptPreviews = turnIndexesOf(view)
 	return view
 }

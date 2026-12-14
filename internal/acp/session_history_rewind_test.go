@@ -2,11 +2,60 @@ package acp
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+func TestSessionUpdatesRewindUsesNativeOrderBeforeTimestampProjection(t *testing.T) {
+	const sid = "sess-1"
+	for _, tc := range []struct {
+		name               string
+		promptTS, markerTS int64
+	}{
+		{"missing marker timestamp", 30, 0},
+		{"missing prompt timestamp", 0, 50},
+		{"marker clock precedes discarded prompt", 30, 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			lines := []string{
+				histEnvelope(sid, 0, 10, msgUserChunk("first")),
+				histEnvelope(sid, 1, 20, msgAgentChunk("answer")),
+				histEnvelope(sid, 2, tc.promptTS, msgUserChunk("repeat")),
+				histEnvelope(sid, 3, 40, msgAgentChunk("discarded")),
+				histEnvelope(sid, 4, tc.markerTS, msgRewindMarker(1)),
+				histEnvelope(sid, 5, 60, msgUserChunk("repeat")),
+				histEnvelope(sid, 6, 70, msgAgentChunk("kept")),
+			}
+			path := writeSessionFile(t, home, "/ws", sid, lines)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, w := historyBridge(t, home)
+			page, err := b.SessionUpdates(t.Context(), sid, "/ws", SessionUpdatesOpts{TurnIndex: intPtr(1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.TotalCount != 4 || !reflect.DeepEqual(page.PromptStarts, []int{0, 2}) ||
+				!reflect.DeepEqual(pageSeqs(t, page), []int{2, 3}) || !reflect.DeepEqual(pageTexts(t, page), []string{"repeat", "kept"}) {
+				t.Fatalf("last turn %v, starts %v, total %d", pageTexts(t, page), page.PromptStarts, page.TotalCount)
+			}
+			for _, row := range page.Updates {
+				if row.(map[string]any)["branchEntryId"] != nil {
+					t.Fatal("ambiguous timestamps require the native branch picker")
+				}
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != string(before) || len(w.lines) != 0 {
+				t.Fatalf("unexpected source edit or RPC during local paging: %v", err)
+			}
+		})
+	}
+}
 
 // 验收：/rewind 之后的「死分支」不得再服务出去。agent 1.0.13 的
 // x.ai/session/updates 不做这层过滤（updates.jsonl 只追加，rewind_marker
