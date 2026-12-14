@@ -182,8 +182,9 @@ type Bridge struct {
 	nextAgentID atomic.Int64
 	pending     sync.Map // id(float64/int) -> chan rpcResult
 
-	nextClientReqID atomic.Int64
-	clientReqs      sync.Map // requestId string -> *clientRequest
+	nextClientReqID    atomic.Int64
+	seenClientRequests map[string]struct{} // native request identities on the current pipe
+	clientReqs         sync.Map            // requestId string -> *clientRequest
 
 	// ── goal engine（host-side /goal，独立组件见 goal.go）──────────────
 	goal goalEngine
@@ -244,14 +245,16 @@ type lastSessionFile struct {
 }
 
 type clientRequest struct {
-	stdin     io.WriteCloser // bound to the originating process, never the replacement
-	retired   bool           // protected by clientReqMu
-	AgentID   any
-	SessionID string // originating session (dashboard awaiting-input state)
-	Method    string
-	Params    map[string]any
-	done      chan struct{} // closed when resolved/rejected
-	cancel    bool
+	stdin      io.WriteCloser // bound to the originating process, never the replacement
+	retired    bool           // protected by clientReqMu
+	AgentID    any
+	SessionID  string // originating session (dashboard awaiting-input state)
+	Method     string
+	Params     map[string]any
+	timer      *time.Timer
+	deadlineAt int64
+	kind       string
+	cancel     bool
 	// isPermission: session/request_permission replies with the nested
 	// {outcome:{outcome:"selected"|"cancelled"}} shape; x.ai/* requests
 	// reply with the raw result object the browser supplied.
@@ -304,7 +307,7 @@ func NewBridgeOn(cfg GrokConfig, bus *EventBus) *Bridge {
 	}
 	b.ledger = newUsageLedger(b.usageLedgerPath())
 	b.nextAgentID.Store(1)
-	b.nextClientReqID.Store(1)
+	b.nextClientReqID.Store(time.Now().UnixNano())
 	b.goal.host = b
 	if id, cwd := b.loadLastSessionFile(); id != "" {
 		b.lastSessionID = id

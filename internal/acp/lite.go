@@ -217,6 +217,12 @@ func liteProjectEnvelope(raw any) int {
 		return 0
 	}
 	var acc, metaAcc liteAcc
+	// A lite fold can remove the only evidence that a tool carried private
+	// questions. Mark the request-local copy before trimming either metadata.
+	if update, ok := params[kUpdate].(map[string]any); ok && (update[kSessionUpdate] == "tool_call" || update[kSessionUpdate] == "tool_call_update") &&
+		(session.InteractionTool(update) || session.InteractionTool(params)) {
+		update["privateInteraction"] = true
+	}
 	liteStripMap(params[kMeta], liteParamsMetaKeep, "params._meta", &metaAcc)
 	upd, ok := params[kUpdate].(map[string]any)
 	if !ok {

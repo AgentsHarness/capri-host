@@ -368,7 +368,7 @@ func handleDialog(client *stdio.Client, frame object, sink protocol.Sink) {
 	if message := stdio.Text(frame["message"]); message != "" {
 		title += "\n" + message
 	}
-	req := protocol.Interaction{Kind: protocol.Question, Title: title}
+	req := protocol.Interaction{Kind: protocol.Question, Title: title, NativeID: stdio.Text(frame["id"])}
 	timeout, _ := frame["timeout"].(float64)
 	req.Timeout = time.Duration(min(max(timeout, 0), 86400000)) * time.Millisecond
 	switch frame["method"] {
@@ -384,8 +384,13 @@ func handleDialog(client *stdio.Client, frame object, sink protocol.Sink) {
 		req.Kind, req.AllowInput = protocol.Input, true
 		req.Multiline = frame["method"] == "editor"
 		req.Prefill, req.Placeholder = stdio.Text(frame["prefill"]), stdio.Text(frame["placeholder"])
-	default:
+	case "setStatus", "setWidget", "setTitle", "set_editor_text", "setEditorText", "setWorkingMessage", "setWorkingIndicator", "setToolsExpanded", "setHiddenThinking":
 		return
+	default:
+		if frame["id"] == nil {
+			return
+		}
+		req.Kind = "unsupported"
 	}
 	sink.Ask(req, func(answer protocol.Answer) error {
 		reply := object{"type": "extension_ui_response", "id": frame["id"]}

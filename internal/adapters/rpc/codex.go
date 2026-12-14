@@ -171,7 +171,7 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 			title = "Codex 请求修改工作区文件"
 		}
 		req := protocol.Interaction{Kind: protocol.Permission, Title: title, Options: []protocol.Option{{ID: "accept", Label: "仅允许本次"}, {ID: "decline", Label: "拒绝"}}}
-		connection.sink.Ask(req, func(answer protocol.Answer) error {
+		connection.ask(id, req, func(answer protocol.Answer) error {
 			decision := "decline"
 			if !answer.Cancelled && answer.OptionID == "accept" {
 				decision = "accept"
@@ -191,7 +191,7 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 			label := stdio.Text(stdio.Map(option)["label"])
 			req.Options = append(req.Options, protocol.Option{ID: label, Label: label})
 		}
-		connection.sink.Ask(req, func(answer protocol.Answer) error {
+		connection.ask(id, req, func(answer protocol.Answer) error {
 			answers := object{}
 			if !answer.Cancelled {
 				answers[stdio.Text(question["id"])] = object{"answers": []string{answer.Value}}

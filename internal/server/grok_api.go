@@ -40,7 +40,7 @@ type sessionAPI interface {
 type permissionAPI interface {
 	SetPermissionMode(ctx context.Context, mode string) (map[string]any, error)
 	PermissionsReset(ctx context.Context, sessionID string) (map[string]any, error)
-	RespondPermissionWithMeta(requestID, optionID string, cancelled bool, scope *grokapi.PermissionScope, followupMessage string) error
+	RespondPermission(grokapi.PermissionResponse) error
 }
 
 type modelAPI interface {

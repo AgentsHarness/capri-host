@@ -73,7 +73,7 @@ func TestPermissionResponseScopeMetaRoundTrip(t *testing.T) {
 	reqID := waitPendingPermission(t, b)
 
 	rec2 := postJSON(t, s, "/api/permission-response",
-		fmt.Sprintf(`{"requestId":%q,"optionId":"allow-once","scope":{"commandParts":["gh","api"],"isGlob":false}}`, reqID))
+		fmt.Sprintf(`{"requestId":%q,"optionId":"allow-always-command","scope":{"commandParts":["gh","api"],"isGlob":false}}`, reqID))
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
@@ -84,8 +84,8 @@ func TestPermissionResponseScopeMetaRoundTrip(t *testing.T) {
 	}
 	res, _ := lines[0]["result"].(map[string]any)
 	outcome, _ := res["outcome"].(map[string]any)
-	if outcome["outcome"] != "selected" || outcome["optionId"] != "allow-once" {
-		t.Fatalf("outcome = %v, want selected/allow-once", outcome)
+	if outcome["outcome"] != "selected" || outcome["optionId"] != "allow-always-command" {
+		t.Fatalf("outcome = %v, want selected/allow-always-command", outcome)
 	}
 	meta, ok := res["_meta"].(map[string]any)
 	if !ok {

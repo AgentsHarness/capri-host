@@ -222,13 +222,14 @@ func (manager *Manager) Snapshot() capri.Status {
 	}
 	for _, current := range manager.all() {
 		row, pending, resident := current.snapshot()
+		// A driver may request input during Open, before its peer is attached.
+		status.PendingRequests = append(status.PendingRequests, pending...)
 		if !resident {
 			continue
 		}
 		counts[row.RuntimeID]++
 		status.Busy = status.Busy || row.Busy
 		status.Roster = append(status.Roster, row)
-		status.PendingRequests = append(status.PendingRequests, pending...)
 	}
 	status.Runtimes = make([]capri.RuntimeInfo, 0, len(manager.drivers))
 	for _, driver := range manager.drivers {
@@ -244,6 +245,7 @@ func (manager *Manager) Snapshot() capri.Status {
 		capabilities[capri.ReasoningEffort] = capabilities[capri.ModelSwitch] && capabilities[capri.ReasoningEffort]
 		capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
 		capabilities[capri.Commands] = info.Available && capabilities[capri.Commands]
+		capabilities[capri.ClientResponseCap] = clientResponseEnabled(info)
 		_, native := driver.(NativeBackend)
 		capabilities[capri.Billing] = native && info.Available && capabilities[capri.Billing]
 		capabilities[capri.GrokExtensions] = info.Available && capabilities[capri.GrokExtensions]

@@ -167,7 +167,7 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 			item := stdio.Map(raw)
 			req.Options = append(req.Options, protocol.Option{ID: stdio.Text(item["optionId"]), Label: stdio.Text(item["name"])})
 		}
-		connection.sink.Ask(req, func(answer protocol.Answer) error {
+		connection.ask(id, req, func(answer protocol.Answer) error {
 			outcome := object{"outcome": "cancelled"}
 			if !answer.Cancelled && answer.OptionID != "" {
 				outcome = object{"outcome": "selected", "optionId": answer.OptionID}

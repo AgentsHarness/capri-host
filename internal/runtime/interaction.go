@@ -1,8 +1,8 @@
 package runtime
 
 import (
-	"errors"
-	"strings"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -19,8 +19,25 @@ type dialog struct {
 
 func (current *session) request(generation uint64, req protocol.Interaction, reply func(protocol.Answer) error) {
 	current.mu.Lock()
-	defer current.mu.Unlock()
 	if generation != current.generation || current.closed || reply == nil {
+		current.mu.Unlock()
+		return
+	}
+	if req.NativeID != "" {
+		if current.dialogIDs == nil {
+			current.dialogIDs = map[string]bool{}
+		}
+		if current.dialogIDs[req.NativeID] {
+			current.mu.Unlock()
+			return
+		}
+		current.dialogIDs[req.NativeID] = true
+	}
+	req.Options = slices.Clone(req.Options)
+	if !response.Valid(req) || current.cancelSettled || current.settling || !clientResponseEnabled(current.manager.drivers[current.record.Runtime].Info()) {
+		current.replying++
+		current.mu.Unlock()
+		current.deliver(generation, reply, protocol.Answer{Cancelled: true})
 		return
 	}
 	id := uniqueID("dialog")
@@ -29,16 +46,20 @@ func (current *session) request(generation uint64, req protocol.Interaction, rep
 	}
 	req.Timeout = min(req.Timeout, 24*time.Hour)
 	wire := response.Pending(current.record.ID, id, req, time.Now())
-	timer := time.AfterFunc(req.Timeout, func() { current.respond(id, nil, true) })
+	timer := time.AfterFunc(time.Until(time.UnixMilli(wire.DeadlineAt)), func() {
+		current.respond(capri.ClientResponse{RequestID: id, Error: "timeout"})
+	})
 	current.pending[id] = dialog{wire: wire, request: req, reply: reply, timer: timer}
-	current.publish(capri.Event{"type": "client_request", "requestId": id, "method": wire.Method, "params": wire.Params, "receivedAt": wire.ReceivedAt})
+	current.publish(wire.Event())
+	current.mu.Unlock()
 }
 
 func (current *session) resolve(id string, cancelled bool) {
 	item := current.pending[id]
 	item.timer.Stop()
 	delete(current.pending, id)
-	current.publish(capri.Event{"type": "client_request_resolved", "requestId": id, "method": item.wire.Method, "cancelled": cancelled})
+	current.publish(capri.Event{"type": "client_request_resolved", "requestId": id, "method": item.wire.Method,
+		"receivedAt": item.wire.ReceivedAt, "interactionKind": item.wire.InteractionKind, "cancelled": cancelled})
 }
 
 func (current *session) clearPending() {
@@ -47,42 +68,107 @@ func (current *session) clearPending() {
 	}
 }
 
-// Claim under the session lock, then write to the original connection outside
-// the lock. A second tab, expiry and process exit compete for the same claim.
-func (current *session) respond(id string, result map[string]any, cancelled bool) (bool, error) {
+// A claim removes the card before I/O. Even a failed native write may have
+// reached the peer, so never restore it or retry it on a new connection.
+func (current *session) respond(body capri.ClientResponse) error {
 	current.mu.Lock()
-	item, found := current.pending[id]
-	if !found {
-		current.mu.Unlock()
-		return false, nil
+	if current.peer != nil {
+		select {
+		case <-current.peer.Done():
+			current.detachLocked("Agent 进程已退出")
+		default:
+		}
 	}
-	answer, err := response.Decode(item.request, result, cancelled)
-	if err != nil {
+	item, found := current.pending[body.RequestID]
+	if !found || body.ReceivedAt != 0 && body.ReceivedAt != item.wire.ReceivedAt {
 		current.mu.Unlock()
-		return true, err
+		return protocol.ErrNotFound
 	}
-	current.resolve(id, answer.Cancelled)
+	expired := time.Now().UnixMilli() >= item.wire.DeadlineAt
+	answer := protocol.Answer{Cancelled: true}
+	if !expired && !current.cancelSettled && !current.settling {
+		var err error
+		answer, err = response.Decode(item.request, body.Result, body.Error != "")
+		if err != nil {
+			current.mu.Unlock()
+			return err
+		}
+	} else {
+		expired = true
+	}
+	current.resolve(body.RequestID, answer.Cancelled)
 	generation := current.generation
 	current.replying++
 	current.mu.Unlock()
-	err = item.reply(answer)
+	err := current.deliver(generation, item.reply, answer)
+	if expired && err == nil {
+		return protocol.ErrNotFound
+	}
+	return err
+}
+
+func (current *session) deliver(generation uint64, reply func(protocol.Answer) error, answer protocol.Answer) error {
+	err := reply(answer)
 	current.mu.Lock()
+	defer current.mu.Unlock()
 	if current.generation == generation {
 		current.replying--
 		current.touchIdleLocked()
+		if err != nil {
+			current.publish(capri.Event{"type": "status", "text": "交互应答写入失败，请核对当前回合", "notice": true})
+			if current.peer != nil {
+				peer := current.detachLocked("交互应答写入失败")
+				go peer.Close()
+			}
+		}
 	}
-	current.mu.Unlock()
-	return true, err
+	if err != nil {
+		return fmt.Errorf("交互应答写入失败: %v", err)
+	}
+	return nil
+}
+
+func clientResponseEnabled(info capri.RuntimeInfo) bool {
+	enabled, declared := info.Capabilities[capri.ClientResponseCap]
+	return info.Available && (!declared || enabled)
 }
 
 func (manager *Manager) RespondClientRequest(id string, result map[string]any, message string) error {
-	if manager.native != nil && !strings.HasPrefix(id, "dialog_") {
-		return manager.native.RespondClientRequest(id, result, message)
-	}
-	for _, current := range manager.all() {
-		if found, err := current.respond(id, result, message != ""); found {
-			return err
+	return manager.RespondInteraction(capri.ClientResponse{RequestID: id, Result: result, Error: message})
+}
+
+// An old client only knows the request ID. Resolve it against both live
+// sources, rejecting ambiguity. Scoped requests never fall through on error.
+func (manager *Manager) RespondInteraction(body capri.ClientResponse) error {
+	if body.SessionID == "" {
+		matches := 0
+		for _, request := range manager.Snapshot().PendingRequests {
+			if request.RequestID == body.RequestID {
+				matches++
+				body.SessionID = request.SessionID
+			}
+		}
+		if matches != 1 {
+			return protocol.ErrNotFound
 		}
 	}
-	return errors.New("请求已处理或过期")
+	current, managed := manager.lookup(body.SessionID)
+	if managed {
+		if current == nil {
+			return protocol.ErrNotFound
+		}
+		return current.respond(body)
+	}
+	if !clientResponseEnabled(manager.native.Info()) {
+		return protocol.ErrUnsupported
+	}
+	if scoped, ok := manager.native.(protocol.InteractionResponder); ok {
+		return scoped.RespondInteraction(body)
+	}
+	for _, r := range manager.native.Snapshot().PendingRequests {
+		if r.SessionID == body.SessionID && r.RequestID == body.RequestID && (body.ReceivedAt == 0 || r.ReceivedAt == body.ReceivedAt) {
+			return manager.native.RespondClientRequest(body.RequestID, body.Result, body.Error)
+		}
+	}
+	return protocol.ErrNotFound
 }

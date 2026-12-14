@@ -33,7 +33,7 @@ func TestBlockedOldResponseDoesNotBlockResetOrReachNewProcess(t *testing.T) {
 	b.stdin = old
 	b.mu.Unlock()
 	b.forwardPermission(float64(7), "session/request_permission", permissionParams(allowAlwaysOption()))
-	if err := b.RespondPermissionWithMeta("acp_cr_2", "allow-always-command", false, nil, ""); err != nil {
+	if err := b.RespondPermissionWithMeta(b.Snapshot().PendingRequests[0].RequestID, "allow-always-command", false, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -72,9 +72,10 @@ func TestClientRequestTimeoutRejectsLateAnswer(t *testing.T) {
 		} else {
 			b.forwardXaiRequest(float64(7), "x.ai/ask_user_question", map[string]any{"sessionId": "s1"})
 		}
-		value, _ := b.clientReqs.Load("acp_cr_2")
+		requestID := b.Snapshot().PendingRequests[0].RequestID
+		value, _ := b.clientReqs.Load(requestID)
 		cr := value.(*clientRequest)
-		b.expireClientRequest("acp_cr_2", cr)
+		b.expireClientRequest(requestID, cr)
 		msg := w.last()
 		if msg == nil {
 			t.Fatal("timeout did not write a response")
@@ -87,10 +88,10 @@ func TestClientRequestTimeoutRejectsLateAnswer(t *testing.T) {
 		} else if msg["error"].(map[string]any)["code"] != float64(-32002) {
 			t.Fatalf("timeout error: %v", msg)
 		}
-		if err := b.RespondClientRequest("acp_cr_2", map[string]any{"answer": "late"}, ""); err == nil {
+		if err := b.RespondClientRequest(requestID, map[string]any{"answer": "late"}, ""); err == nil {
 			t.Fatal("late answer accepted")
 		}
-		b.expireClientRequest("acp_cr_2", cr)
+		b.expireClientRequest(requestID, cr)
 		w.mu.Lock()
 		n := len(w.lines)
 		w.mu.Unlock()
@@ -162,7 +163,6 @@ func TestRetiredRequestsCannotRespondToReplacementProcess(t *testing.T) {
 		t.Fatal("browser request ID reused across processes")
 	}
 	// Exercise every delayed path after a new agent reuses the same wire ID.
-	b.resolveClientRequest(id, old)
 	b.expireClientRequest(id, old)
 	if err := b.RespondPermissionWithMeta(id, "allow-always-command", false, nil, ""); err == nil {
 		t.Fatal("late click accepted")
@@ -201,7 +201,7 @@ func TestClientRequestConcurrentCompletion(t *testing.T) {
 			id = pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
 		} else {
 			b.forwardXaiRequest(float64(7), "x.ai/ask_user_question", map[string]any{"sessionId": "s1"})
-			id = "acp_cr_2"
+			id = b.Snapshot().PendingRequests[0].RequestID
 		}
 		v, ok := b.clientReqs.Load(id)
 		if !ok {
@@ -218,7 +218,7 @@ func TestClientRequestConcurrentCompletion(t *testing.T) {
 				if permission {
 					err = b.RespondPermissionWithMeta(id, "allow-always-command", false, nil, "")
 				} else {
-					err = b.RespondClientRequest(id, map[string]any{"answer": "yes"}, "")
+					err = b.RespondClientRequest(id, map[string]any{"outcome": "cancelled"}, "")
 				}
 				if err == nil {
 					accepted.Add(1)
@@ -226,7 +226,6 @@ func TestClientRequestConcurrentCompletion(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		b.resolveClientRequest(id, cr)
 		waitForWireResponse(t, b, w, 7)
 		b.expireClientRequest(id, cr)
 		b.Cancel("s1")
@@ -273,7 +272,6 @@ func TestResetRacesAnswerCancelAndTimeout(t *testing.T) {
 			go func(f func()) { defer wg.Done(); f() }(action)
 		}
 		wg.Wait()
-		b.resolveClientRequest(id, cr)
 		if replacement.last() != nil {
 			t.Fatal("stale response reached new process")
 		}

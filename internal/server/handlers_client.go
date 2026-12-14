@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -26,19 +27,8 @@ func (s *Server) handleRuntimeModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "models": models})
 }
 
-type permBody struct {
-	RequestID string `json:"requestId"`
-	OptionID  string `json:"optionId"`
-	Cancelled bool   `json:"cancelled"`
-	// Scope and FollowupMessage are optional and forwarded to the agent
-	// via the ACP response `_meta` (bash command scope / reject followup),
-	// aligned with the TUI's permission dispatch.
-	Scope           *grokapi.PermissionScope `json:"scope,omitempty"`
-	FollowupMessage string                   `json:"followupMessage,omitempty"`
-}
-
 func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
-	var body permBody
+	var body grokapi.PermissionResponse
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -47,8 +37,8 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 requestId"})
 		return
 	}
-	if err := s.grok.RespondPermissionWithMeta(body.RequestID, body.OptionID, body.Cancelled, body.Scope, body.FollowupMessage); err != nil {
-		writeJSON(w, 404, map[string]any{"ok": false, "error": err.Error()})
+	if err := s.grok.RespondPermission(body); err != nil {
+		writeAgentError(w, "permission-response", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -64,11 +54,16 @@ func (s *Server) handleClientResponse(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 requestId"})
 		return
 	}
-	if err := s.bridge.RespondClientRequest(body.RequestID, body.Result, body.Error); err != nil {
-		if writeProtocolError(w, err) {
-			return
-		}
-		writeJSON(w, 404, map[string]any{"ok": false, "error": err.Error()})
+	var err error
+	if scoped, ok := s.bridge.(protocol.InteractionResponder); ok {
+		err = scoped.RespondInteraction(body)
+	} else if body.SessionID == "" && body.ReceivedAt == 0 {
+		err = s.bridge.RespondClientRequest(body.RequestID, body.Result, body.Error)
+	} else {
+		err = protocol.ErrUnsupported
+	}
+	if err != nil {
+		writeAgentError(w, "client-response", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})

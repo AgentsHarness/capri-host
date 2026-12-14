@@ -106,7 +106,7 @@ func TestIdleEvictionProtectsWork(t *testing.T) {
 		t.Fatal("evicted a compacting peer")
 	}
 	peer.emit(protocol.Event{Type: protocol.CompactCompleted, Compaction: &protocol.Compaction{}})
-	peer.ask(protocol.Interaction{Kind: protocol.Permission}, func(protocol.Answer) error {
+	peer.ask(protocol.Interaction{Kind: protocol.Permission, Options: []protocol.Option{{ID: "once", Label: "Allow"}}}, func(protocol.Answer) error {
 		if current.evict(expired) {
 			t.Fatal("evicted during a reply")
 		}

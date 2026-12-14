@@ -90,6 +90,16 @@ func (b *Bridge) noteTurnEnd(sid string) {
 	if sid == "" {
 		return
 	}
+	b.clientReqMu.Lock()
+	defer b.clientReqMu.Unlock()
+	b.clientReqs.Range(func(key, value any) bool {
+		cr := value.(*clientRequest)
+		if cr.SessionID == sid {
+			cr.retired, cr.cancel = true, true
+			b.resolveClientRequestLocked(key.(string), cr)
+		}
+		return true
+	})
 	b.mu.Lock()
 	b.closeTurnLocked(sid)
 	flipped := false
@@ -765,12 +775,7 @@ func (b *Bridge) CancelWithMeta(sessionID string, meta map[string]any) {
 		if cr.SessionID != sid {
 			return true
 		}
-		select {
-		case <-cr.done:
-		default:
-			cr.cancel = true
-			close(cr.done)
-		}
+		cr.cancel = true
 		if msg := b.resolveClientRequestLocked(key.(string), cr); msg != nil {
 			responses = append(responses, msg)
 		}

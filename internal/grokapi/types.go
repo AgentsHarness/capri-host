@@ -9,7 +9,20 @@ const (
 	WireSessionIDS = "session_id"
 )
 
+type PermissionResponse struct {
+	RequestID       string           `json:"requestId"`
+	SessionID       string           `json:"sessionId,omitempty"`
+	ReceivedAt      int64            `json:"receivedAt,omitempty"`
+	OptionID        string           `json:"optionId"`
+	Cancelled       bool             `json:"cancelled"`
+	Scope           *PermissionScope `json:"scope,omitempty"`
+	FollowupMessage string           `json:"followupMessage,omitempty"`
+}
+
 type PermissionScope struct {
+	Kind         string   `json:"kind,omitempty"`
+	ToolName     string   `json:"tool_name,omitempty"`
+	Server       string   `json:"server,omitempty"`
 	CommandParts []string `json:"commandParts"`
 	IsGlob       bool     `json:"isGlob"`
 }

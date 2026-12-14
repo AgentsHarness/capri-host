@@ -107,6 +107,8 @@ const (
 
 type Option struct{ ID, Label string }
 type Interaction struct {
+	// NativeID, when present, is unique for this peer's lifetime.
+	NativeID             string
 	Kind                 InteractionKind
 	Title                string
 	Options              []Option
@@ -119,6 +121,12 @@ type Interaction struct {
 type Answer struct {
 	OptionID, Value string
 	Cancelled       bool
+}
+
+// InteractionResponder binds a browser response to the pending request's
+// session and creation time without adding methods to Driver or Peer.
+type InteractionResponder interface {
+	RespondInteraction(capri.ClientResponse) error
 }
 
 // Sink separates replayable data from live requests. The host claims an

@@ -142,6 +142,8 @@ func cloneAny(v any) any {
 }
 
 func (b *Bridge) Snapshot() Status {
+	b.clientReqMu.Lock()
+	defer b.clientReqMu.Unlock()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	// Read-time settle: hello / /api-status roster rows and the enriched
@@ -152,13 +154,7 @@ func (b *Bridge) Snapshot() Status {
 	var pending []PendingReq
 	b.clientReqs.Range(func(key, value any) bool {
 		cr := value.(*clientRequest)
-		pending = append(pending, PendingReq{
-			RequestID:  key.(string),
-			Method:     cr.Method,
-			Params:     cr.Params,
-			SessionID:  cr.SessionID,
-			ReceivedAt: cr.receivedAt,
-		})
+		pending = append(pending, cr.pending(key.(string)))
 		return true
 	})
 	roster := make([]session.SessionState, 0, len(b.sessions))
@@ -307,15 +303,11 @@ func (b *Bridge) resetProcessRoster(reason string, expected *exec.Cmd) (string, 
 	}
 	b.clientReqMu.Lock()
 	defer b.clientReqMu.Unlock()
+	b.seenClientRequests = nil
 	b.clientReqs.Range(func(key, value any) bool {
 		cr := value.(*clientRequest)
 		cr.retired = true
 		cr.cancel = true
-		select {
-		case <-cr.done:
-		default:
-			close(cr.done)
-		}
 		b.resolveClientRequestLocked(key.(string), cr)
 		return true
 	})

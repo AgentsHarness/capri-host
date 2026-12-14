@@ -45,7 +45,8 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `workspace/search` | `cwd`、可选 `sessionId`、`query`、可选 `limit` | `result.matches` 为工作区相对路径及匹配位置 |
 | `workspace/git/status`、`workspace/git/diff` | `cwd`、可选 `sessionId`，diff 带 `path` 和 `staged` | 当前目录只读 Git 状态和单文件补丁 |
 | `queue/status` | `sessionId` | `queue`，没有队列快照时为 `null` |
-| `client-response` | `requestId`、`result` 或 `error` | 请求已处理 |
+| `client-response` | `sessionId`、`requestId`、`receivedAt`、`result` 或 `error` | `ok:true` 表示原连接写入成功 |
+| `permission-response` | `permissionMeta:true` 的权限专用。相同身份字段及 `optionId`、`cancelled`、可选 `scope`、`followupMessage` | `ok:true` 表示原连接写入成功 |
 | `runtime-models` | `runtimeId`、可选 `sessionId` | `models`，包含 `currentModelId`、`reasoningEffort`、`availableModels` |
 | `set-model` | `sessionId`、`modelId`、可选 `runtimeId`、`reasoningEffort`、`contextWindow` | `models` 为生效目录，可选 `warning` 表示部分设置未生效 |
 | `session-updates` | `sessionId`、`cwd`、分页参数 | `totalCount`、`hasMore`、`updates`、可选轮次目录和投影信息 |
@@ -83,7 +84,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 ### Slash 命令目录
 
-直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作，从 7 起约定 `clientResponse`。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
 
 历史定位取自 `list`、`tree` 或历史信封可选的 `branchEntryId`。`forkIncludesTurn` 控制选中回合的归属，`forkCommandClones` 保留已有 `/fork` 命令语义。`rewindConversation`、`rewindFiles`、`rewindAll` 独立协商。详见[分支与回退的语义矩阵、请求示例及兼容规则](branches.md)。
 
@@ -220,9 +221,27 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 | `Done`、`Cancelled`、`Failed` | 结束当前回合，写入 `turn_completed`，广播 `done` 和 `stopReason`。失败时还会发送 `error` |
 | `Sink.Ask` | 生成 `requestId`，保存待答状态，推送 `client_request`，完成时推送 `client_request_resolved` |
 
-`Sink.Ask` 使用 `permission`、`question`、`input` 三种交互。浏览器兼容层沿用 `x.ai/ask_user_question` 卡片，在 `params` 中给出 `interactionKind`、`allowInput`、`deadlineAt`、`questions`。`receivedAt` 和 `deadlineAt` 是 Unix 毫秒。未指定超时使用 15 分钟，最长 24 小时。多标签页应答和超时竞争同一个请求，只有第一个有效应答能调用原连接的回调。
+#### 交互协商与时序
 
-选择操作时发送 `{"requestId":"R","result":{"outcome":"accepted","optionId":"once"}}`。旧客户端可用 `answers` 按问题标题传选项文案数组，重名选项需要 ID。允许输入时可通过 `annotations[标题].notes` 传文本。取消或超时传递 `Cancelled:true`。原生 Grok 的权限请求仍使用 `permission-response`，支持其特有的作用域和跟进消息。
+直连 `hello`、`status`、`runtimes` 与 Hub 转发的运行时目录共同使用 `capabilityVersion`。版本 7 起由 `clientResponse:true` 开启当前设备、当前会话的交互应答。显式 `false` 始终关闭，版本 7 以前缺键时沿用已握手的旧应答接口。握手未完成、设备或目录过期、运行时不可用、会话未锚定和访客视图都隐藏交互入口。`permissions` 表示该运行时提供工具审批策略，`interactiveQuestions` 描述原生提问能力。Pi 未安装审批扩展时，普通 `ctx.ui.confirm` 仍可应答。
+
+1. 驱动通过 `Sink.Ask(Interaction, reply)` 给出选项、文本限制和原连接回调。可提供在该连接内唯一的 `NativeID`，重复投递在连接换代前只处理一次。原生后端直接关联其 JSON-RPC ID、会话和原进程的写端。浏览器只使用 Host 分配的不透明 `requestId`。
+2. Host 在待答表登记后发布 `client_request`。实时事件和 `pendingRequests` 快照共用 `PendingReq`，包含 `sessionId`、`requestId`、`interactionKind`、`receivedAt`、可选 `deadlineAt`、`params` 及兼容用 `method`。时间均为 Unix 毫秒，重连保留原起点和截止时间。普通请求默认 15 分钟，最长 24 小时。原生权限默认 15 分钟，Grok 提问沿用 `[toolset.ask_user_question]`，默认 30 分钟。关闭超时后，类型化请求的截止时间为空或零。
+3. FE 按设备、连接代次、运行时、会话和工作目录核对结果。实时、重连和状态快照沿用同一组卡片。客户端跳过过期和已解决的请求，补拉事件通过 `status` 对账。历史回放只展示记录。未知类型显示错误或由驱动安全取消。
+4. Host 按实际归属和创建时间定位请求，校验选项和载荷后原子认领。多标签、取消、计时器和退出共享结算路径。移除待答项、更新 `awaitingInput`、广播 `client_request_resolved` 后才对原连接写一次。原进程退出时直接撤销待答项。写失败也终止认领，托管回合失败时保留后续普通待发。客户端断线期间仍可由其他标签应答。
+5. 成功返回 HTTP 200 和 `ok:true`。非法载荷或错误端点返回 400 并保留原请求，错误归属、旧时间戳、过期或重复认领返回 404，缺能力返回 422，原连接写入失败返回 502。重试复用 URI、请求体与 `Idempotency-Key`，载荷改变时换键。回执丢失或不完整时先查询 `status`，只有仍待答的同一请求才可手动重试。
+
+#### 载荷与兼容
+
+- 普通驱动的 `permission`、`question`、`input`、`editor` 走 `POST /api/client-response`。例如 `{"sessionId":"S","requestId":"R","receivedAt":1700000000000,"result":{"outcome":"accepted","optionId":"once"}}`。输入可用 `value` 传空串、缩进和尾换行。取消使用 `result.outcome="cancelled"`，协议错误使用独立的 `error`。原生回调收到 `Answer{OptionID, Value, Cancelled}`。
+- 旧 FE 可省略新增身份字段。只有唯一待答项能按 ID 兼容匹配，`dialog_` 前缀不参与路由。普通卡片保留 `x.ai/ask_user_question` 和原有 `params.questions`、`allowInput`、`prefill`、`multiline`、`interactionKind`、`deadlineAt`。旧 `answers[题干]` 可按唯一文案匹配，重名选项必须使用 ID。`Other` 配合 `annotations[题干].notes` 表示自由输入。
+- 原生 `question` 和 `questions` 按每题的 `multiSelect` 校验 `answers` 数组及 `annotations`，计划访谈保留 `skip_interview`、`chat_about_this` 和 `partial_answers`。`plan`、`diff_review`、`folder_trust` 和 `mcp_elicit` 保留专用卡片、原生结果和反馈字段。
+- 仅 `permissionMeta:true` 的权限使用 `POST /api/permission-response`。旧协议按 `session/request_permission` 识别。Host 按原始 `optionId` 精确匹配，`allow-once` 与 `enable-always-approve` 即使同为 `allow_once` 也各自独立。选择全局模式时，其他待答卡仍需用户决定。`allow-always-command` 接收非空 `commandParts` 及 `isGlob`，通配模式只接受一个模式。`allow-always-mcp` 校验 `scope.kind` 以及选项元数据中匹配的 `tool_name` 或 `server_prefix`。拒绝并跟进时使用 `reject_once` 和 `_meta.followup_message`，缺少唯一拒绝目标则取消。
+- Hub 对访客只发布授权会话的状态刷新信号，`pendingInput` 仅含最早待答类型、数量和收到时间。未知类型记为 `other`。完整历史、轻量历史和单行详情去除私有交互及工具问答载荷，保留分页与序号。Host 仅在轻量投影副本上标记 `privateInteraction`，旧数据通过工具元数据及输入输出标签识别。访客调用应答、队列和原始补拉接口返回 403。
+
+#### 阶段 08B 验证范围
+
+隔离 Host、Hub 和 Chrome 使用真实 Pi、Grok CLI 与临时会话。Pi 有无工具审批扩展分别验证工具调用和 UI 确认，多行编辑覆盖空串、缩进、预填和尾换行。审批时已有两条待发，同意、拒绝、超时和断线重连四组共 12 条输入依次各送达一次，结束后 `busy=false`、`awaitingInput=false`。两标签反向应答得到 200 和 404，仅写入一次，两个标签都清卡。丢失 HTTP 回执后只补一次状态查询。Grok 验证原始权限 ID、多题单选加多选、原生分叉及文件回退冲突。访客在待答、结算、刷新时通过 HTTP、WS、轻量与完整历史和详情均只看到允许的摘要，所有者历史保留原文。最小驱动和 RPC 驱动分别使用内存夹具及真实管道子进程验证应答归属、载荷和次数。
 
 ### 历史与统计
 

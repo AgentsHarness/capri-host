@@ -46,6 +46,7 @@ type session struct {
 	switching     bool
 	seen          map[string]bool
 	pending       map[string]dialog
+	dialogIDs     map[string]bool
 	replying      int
 	stream        strings.Builder
 	streamType    protocol.Kind
@@ -93,6 +94,7 @@ func (current *session) open(ctx context.Context) error {
 		return nil
 	}
 	current.generation++
+	current.dialogIDs = nil
 	current.replying = 0
 	generation := current.generation
 	record := current.record
@@ -621,7 +623,17 @@ func (manager *Manager) CancelWithMeta(id string, meta map[string]any) {
 	if target != nil {
 		current.cancelSettled = true
 	}
+	var cancelled []dialog
+	for key, item := range current.pending {
+		cancelled = append(cancelled, item)
+		current.resolve(key, true)
+		current.replying++
+	}
+	generation := current.generation
 	current.mu.Unlock()
+	for _, item := range cancelled {
+		current.deliver(generation, item.reply, protocol.Answer{Cancelled: true})
+	}
 	current.op.Lock()
 	defer current.endOp()
 	current.mu.Lock()

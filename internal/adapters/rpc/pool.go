@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -157,6 +158,14 @@ func (driver *Driver) receive(client *stdio.Client, frame object) {
 
 func (connection *peer) reply(id any, result object) error {
 	return connection.client.Send(object{"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+func (connection *peer) ask(id any, req protocol.Interaction, reply func(protocol.Answer) error) {
+	if id == nil {
+		return
+	}
+	req.NativeID = fmt.Sprintf("%T:%v", id, id)
+	connection.sink.Ask(req, reply)
 }
 
 func (connection *peer) Done() <-chan struct{} { return connection.client.Done() }

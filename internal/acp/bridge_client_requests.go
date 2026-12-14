@@ -1,10 +1,13 @@
 package acp
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // handleAgentRequest — minimal client: only session/request_permission is interactive.
@@ -23,90 +26,56 @@ func (b *Bridge) handleAgentRequest(id any, method string, params map[string]any
 }
 
 func (b *Bridge) forwardPermission(id any, method string, params map[string]any) {
-	b.clientReqMu.Lock()
-	defer b.clientReqMu.Unlock()
-	b.mu.Lock()
-	stdin := b.stdin
-	b.mu.Unlock()
-	reqID := fmt.Sprintf("acp_cr_%d", b.nextClientReqID.Add(1))
-	cr := &clientRequest{
-		stdin:        stdin,
-		AgentID:      id,
-		SessionID:    b.sessionIdFrom(params),
-		Method:       method,
-		Params:       params,
-		done:         make(chan struct{}),
-		isPermission: true,
-		receivedAt:   time.Now().UnixMilli(),
-	}
-	b.clientReqs.Store(reqID, cr)
-	b.setSessionAwaiting(cr.SessionID, true)
-	b.Broadcast(Event{
-		kType:        "client_request",
-		"requestId":  reqID,
-		kMethod:      method,
-		kParams:      params,
-		kSessionID:   cr.SessionID,
-		"receivedAt": cr.receivedAt,
-	})
-
-	go b.waitClientResolution(reqID, cr)
+	b.forwardInteraction(id, method, params, "permission")
 }
 
-// forwardXaiRequest forwards an agent → client extension request
-// (x.ai/ask_user_question, x.ai/exit_plan_mode, x.ai/mcp/sdk_call, …) to
-// the browser as a generic client_request; the browser's response is passed
-// back verbatim as the JSON-RPC result.
 func (b *Bridge) forwardXaiRequest(id any, method string, params map[string]any) {
+	kind := map[string]string{methodAskUserQuestion: "question", "x.ai/exit_plan_mode": "plan", "x.ai/diff_review": "diff_review", "x.ai/folder_trust/request": "folder_trust", "x.ai/mcp/elicit": "mcp_elicit"}[method]
+	if kind == "question" {
+		if questions, _ := params["questions"].([]any); len(questions) > 1 {
+			kind = "questions"
+		}
+	}
+	b.forwardInteraction(id, method, params, kind)
+}
+
+func (cr *clientRequest) pending(id string) PendingReq {
+	return PendingReq{RequestID: id, SessionID: cr.SessionID, Method: cr.Method, Params: cr.Params, PermissionMeta: cr.isPermission,
+		InteractionKind: cr.kind, ReceivedAt: cr.receivedAt, DeadlineAt: cr.deadlineAt}
+}
+
+func (b *Bridge) forwardInteraction(id any, method string, params map[string]any, kind string) {
+	now := time.Now()
 	b.clientReqMu.Lock()
 	defer b.clientReqMu.Unlock()
 	b.mu.Lock()
 	stdin := b.stdin
-	b.mu.Unlock()
-	reqID := fmt.Sprintf("acp_cr_%d", b.nextClientReqID.Add(1))
-	cr := &clientRequest{
-		stdin:      stdin,
-		AgentID:    id,
-		SessionID:  b.sessionIdFrom(params),
-		Method:     method,
-		Params:     params,
-		done:       make(chan struct{}),
-		receivedAt: time.Now().UnixMilli(),
+	sid := sessionIdExplicit(params)
+	if sid == "" && len(b.sessions) == 1 {
+		sid = b.activeSessionID
 	}
-	b.clientReqs.Store(reqID, cr)
-	b.setSessionAwaiting(cr.SessionID, true)
-	b.Broadcast(Event{
-		kType:        "client_request",
-		"requestId":  reqID,
-		kMethod:      method,
-		kParams:      params,
-		kSessionID:   cr.SessionID,
-		"receivedAt": cr.receivedAt,
-	})
-
-	go b.waitClientResolution(reqID, cr)
-}
-
-// waitClientResolution blocks until the browser resolves the request,
-// the request's own budget elapses, or the agent connection dies, then
-// writes the JSON-RPC response back to the agent.
-func (b *Bridge) waitClientResolution(reqID string, cr *clientRequest) {
-	budget, deadline := b.clientRequestBudget(cr)
-	if !deadline {
-		// No host-side deadline: only the browser or the agent's own
-		// timeout can end this request.
-		<-cr.done
-		b.resolveClientRequest(reqID, cr)
+	b.mu.Unlock()
+	key := fmt.Sprintf("%q:%T:%v", sid, id, id)
+	if b.seenClientRequests == nil {
+		b.seenClientRequests = map[string]struct{}{}
+	}
+	if _, seen := b.seenClientRequests[key]; seen {
 		return
 	}
-	timer := time.NewTimer(budget)
-	defer timer.Stop()
-	select {
-	case <-cr.done:
-		b.resolveClientRequest(reqID, cr)
-	case <-timer.C:
-		b.expireClientRequest(reqID, cr)
+	b.seenClientRequests[key] = struct{}{}
+	if kind == "" || sid == "" || paramsIsReplay(params) {
+		go writeAgentMessage(stdin, map[string]any{kJSONRPC: "2.0", kID: id, kError: map[string]any{"code": -32601, "message": "无法识别交互或所属会话"}})
+		return
 	}
+	reqID := fmt.Sprintf("acp_cr_%d", b.nextClientReqID.Add(1))
+	cr := &clientRequest{stdin: stdin, AgentID: id, SessionID: sid, Method: method, Params: params, receivedAt: now.UnixMilli(), kind: kind, isPermission: kind == "permission"}
+	if budget, ok := b.clientRequestBudget(cr); ok {
+		cr.deadlineAt = now.Add(budget).UnixMilli()
+		cr.timer = time.AfterFunc(time.Until(time.UnixMilli(cr.deadlineAt)), func() { b.expireClientRequest(reqID, cr) })
+	}
+	b.clientReqs.Store(reqID, cr)
+	b.setSessionAwaiting(sid, true)
+	b.Broadcast(cr.pending(reqID).Event())
 }
 
 // clientRequestBudget is how long the host holds a forwarded request open
@@ -152,17 +121,16 @@ func (b *Bridge) askUserQuestionBudget() (time.Duration, bool) {
 
 func (b *Bridge) expireClientRequest(reqID string, cr *clientRequest) {
 	b.clientReqMu.Lock()
-	select {
-	case <-cr.done: // An accepted answer wins over the timer.
-	default:
-		cr.errMsg = "审批超时"
-		cr.errCode = -32002
-		if cr.Method == methodAskUserQuestion {
-			cr.errMsg = "提问超时"
-		}
-		cr.cancel = cr.isPermission
-		close(cr.done)
+	if v, ok := b.clientReqs.Load(reqID); !ok || v != cr {
+		b.clientReqMu.Unlock()
+		return
 	}
+	cr.errMsg = "审批超时"
+	cr.errCode = -32002
+	if cr.Method == methodAskUserQuestion {
+		cr.errMsg = "提问超时"
+	}
+	cr.cancel = cr.isPermission
 	msg := b.resolveClientRequestLocked(reqID, cr)
 	b.clientReqMu.Unlock()
 	if msg != nil {
@@ -185,6 +153,7 @@ func (b *Bridge) broadcastClientRequestResolved(reqID string, cr *clientRequest)
 		b.Broadcast(ev)
 		return
 	}
+	ev["receivedAt"], ev["interactionKind"] = cr.receivedAt, cr.kind
 	if cr.SessionID != "" {
 		ev[kSessionID] = cr.SessionID
 	}
@@ -206,22 +175,13 @@ func (b *Bridge) broadcastClientRequestResolved(reqID string, cr *clientRequest)
 	b.Broadcast(ev)
 }
 
-// resolveClientRequest writes the JSON-RPC response for a client request
-// the browser resolved before the approval timeout (cancel / error /
-// permission outcome / raw result).
-func (b *Bridge) resolveClientRequest(reqID string, cr *clientRequest) {
-	b.clientReqMu.Lock()
-	msg := b.resolveClientRequestLocked(reqID, cr)
-	b.clientReqMu.Unlock()
-	if msg != nil {
-		_ = writeAgentMessage(cr.stdin, msg)
-	}
-}
-
 // Bookkeeping finishes before I/O: a blocked old pipe must not block restart.
 func (b *Bridge) resolveClientRequestLocked(reqID string, cr *clientRequest) map[string]any {
 	if !b.clientReqs.CompareAndDelete(reqID, cr) {
 		return nil
+	}
+	if cr.timer != nil {
+		cr.timer.Stop()
 	}
 	defer b.broadcastClientRequestResolved(reqID, cr)
 	// Another request in the same session may still be awaiting input.
@@ -271,103 +231,142 @@ func permissionResult(outcome map[string]any, meta map[string]any) map[string]an
 	}
 }
 
-// RespondPermissionWithMeta resolves a pending session/request_permission,
-// forwarding the client's bash scope and/or followup message to the agent
-// via the ACP response `_meta` — the same wire shape the TUI sends:
-//
-//   - scope (Selected replies): {command_parts: [...], is_glob: bool}
-//     (BashCommandSelectedTerms, word-scope or authored glob).
-//   - followupMessage on a cancelled reply: resolved with the request's
-//     RejectOnce option + {followup_message: text} — the TUI
-//     dispatch_permission_followup semantics, because the agent only reads
-//     followup text off the RejectOnce branch. Without a RejectOnce option
-//     it falls back to a plain Cancelled outcome (TUI does the same).
-//
-// Both fields are optional; with none set the response carries no `_meta`.
+// The legacy in-process caller expects asynchronous I/O. HTTP callers wait
+// for the original pipe write so they can distinguish acceptance from failure.
 func (b *Bridge) RespondPermissionWithMeta(requestID, optionID string, cancelled bool, scope *PermissionScope, followupMessage string) error {
+	return b.respondPermission(grokapi.PermissionResponse{RequestID: requestID, OptionID: optionID, Cancelled: cancelled, Scope: scope, FollowupMessage: followupMessage}, true)
+}
+
+func (b *Bridge) RespondPermission(body grokapi.PermissionResponse) error {
+	return b.respondPermission(body, false)
+}
+
+func (b *Bridge) respondPermission(body grokapi.PermissionResponse, async bool) error {
+	return b.claim(body.RequestID, body.SessionID, body.ReceivedAt, async, func(cr *clientRequest) error {
+		if !cr.isPermission {
+			return protocol.ErrInvalid
+		}
+		return cr.applyPermission(body)
+	})
+}
+
+func (b *Bridge) RespondClientRequest(requestID string, result map[string]any, errMsg string) error {
+	return b.RespondInteraction(capri.ClientResponse{RequestID: requestID, Result: result, Error: errMsg})
+}
+
+func (b *Bridge) RespondInteraction(body capri.ClientResponse) error {
+	return b.claim(body.RequestID, body.SessionID, body.ReceivedAt, false, func(cr *clientRequest) error {
+		if cr.isPermission || (body.Result != nil) == (body.Error != "") {
+			return protocol.ErrInvalid
+		}
+		if body.Error == "" && !cr.validResult(body.Result) {
+			return protocol.ErrInvalid
+		}
+		cr.errMsg, cr.result = body.Error, body.Result
+		return nil
+	})
+}
+
+func (b *Bridge) claim(id, sid string, receivedAt int64, async bool, validate func(*clientRequest) error) error {
 	b.clientReqMu.Lock()
-	defer b.clientReqMu.Unlock()
-	v, ok := b.clientReqs.Load(requestID)
+	raw, ok := b.clientReqs.Load(id)
 	if !ok {
-		return errors.New("审批请求不存在或已过期")
+		b.clientReqMu.Unlock()
+		return protocol.ErrNotFound
 	}
-	cr := v.(*clientRequest)
-	select {
-	case <-cr.done:
-		return errors.New("审批请求不存在或已过期")
-	default:
+	cr := raw.(*clientRequest)
+	if sid != "" && cr.SessionID != sid || receivedAt != 0 && receivedAt != cr.receivedAt || cr.deadlineAt != 0 && time.Now().UnixMilli() >= cr.deadlineAt {
+		b.clientReqMu.Unlock()
+		return protocol.ErrNotFound
 	}
-	if cancelled {
-		if msg := strings.TrimSpace(followupMessage); msg != "" {
-			if rejectOnce := rejectOnceOptionID(cr.Params); rejectOnce != "" {
-				cr.outcome = map[string]any{
-					"outcome":  "selected",
-					"optionId": rejectOnce,
-				}
-				cr.meta = map[string]any{"followup_message": msg}
-				close(cr.done)
+	if err := validate(cr); err != nil {
+		b.clientReqMu.Unlock()
+		return err
+	}
+	msg := b.resolveClientRequestLocked(id, cr)
+	b.clientReqMu.Unlock()
+	if async {
+		go writeAgentMessage(cr.stdin, msg)
+		return nil
+	}
+	return writeAgentMessage(cr.stdin, msg)
+}
+
+func (cr *clientRequest) applyPermission(body grokapi.PermissionResponse) error {
+	var selected, reject string
+	var optionMeta map[string]any
+	matches, rejects := 0, 0
+	options, _ := cr.Params["options"].([]any)
+	for _, raw := range options {
+		opt, _ := raw.(map[string]any)
+		id, _ := opt["optionId"].(string)
+		kind, _ := opt["kind"].(string)
+		if id == body.OptionID && id != "" {
+			selected = kind
+			optionMeta, _ = opt["meta"].(map[string]any)
+			matches++
+		}
+		if kind == "reject_once" || kind == "rejectOnce" {
+			reject = id
+			rejects++
+		}
+	}
+	if body.OptionID != "" && matches != 1 {
+		return protocol.ErrInvalid
+	}
+	followup := strings.TrimSpace(body.FollowupMessage)
+	if body.Cancelled {
+		if body.Scope != nil || body.OptionID != "" && !strings.HasPrefix(selected, "reject") {
+			return protocol.ErrInvalid
+		}
+		if followup != "" {
+			if selected == "reject_once" || selected == "rejectOnce" {
+				reject = body.OptionID
+			} else if rejects != 1 {
+				reject = ""
+			}
+			if reject != "" {
+				cr.outcome = map[string]any{"outcome": "selected", "optionId": reject}
+				cr.meta = map[string]any{"followup_message": followup}
 				return nil
 			}
 		}
 		cr.cancel = true
-		close(cr.done)
 		return nil
 	}
-	cr.outcome = map[string]any{
-		"outcome":  "selected",
-		"optionId": optionID,
+	if matches != 1 || followup != "" {
+		return protocol.ErrInvalid
 	}
-	if scope != nil && len(scope.CommandParts) > 0 {
-		cr.meta = map[string]any{
-			"command_parts": scope.CommandParts,
-			"is_glob":       scope.IsGlob,
+	if scope := body.Scope; scope != nil {
+		if strings.HasPrefix(selected, "reject") {
+			return protocol.ErrInvalid
+		}
+		switch scope.Kind {
+		case "":
+			if body.OptionID != "allow-always-command" || len(scope.CommandParts) == 0 || scope.IsGlob && len(scope.CommandParts) != 1 || scope.Server != "" || scope.ToolName != "" {
+				return protocol.ErrInvalid
+			}
+			for _, part := range scope.CommandParts {
+				if strings.TrimSpace(part) == "" {
+					return protocol.ErrInvalid
+				}
+			}
+			cr.meta = map[string]any{"command_parts": scope.CommandParts, "is_glob": scope.IsGlob}
+		case "tool", "server":
+			if len(scope.CommandParts) != 0 || scope.IsGlob || body.OptionID != "allow-always-mcp" {
+				return protocol.ErrInvalid
+			}
+			if scope.Kind == "tool" && scope.ToolName != "" && scope.Server == "" && scope.ToolName == optionMeta["tool_name"] {
+				cr.meta = map[string]any{"kind": "tool", "tool_name": scope.ToolName}
+			} else if scope.Kind == "server" && scope.Server != "" && scope.ToolName == "" && scope.Server == optionMeta["server_prefix"] {
+				cr.meta = map[string]any{"kind": "server", "server": scope.Server}
+			} else {
+				return protocol.ErrInvalid
+			}
+		default:
+			return protocol.ErrInvalid
 		}
 	}
-	close(cr.done)
-	return nil
-}
-
-// rejectOnceOptionID returns the optionId of the request's RejectOnce
-// option ("" when absent). The agent serializes PermissionOptionKind as
-// snake_case ("reject_once"); the camelCase form is tolerated defensively.
-func rejectOnceOptionID(params map[string]any) string {
-	raw, _ := params["options"].([]any)
-	for _, item := range raw {
-		opt, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		kind, _ := opt["kind"].(string)
-		if kind != "reject_once" && kind != "rejectOnce" {
-			continue
-		}
-		id, _ := opt["optionId"].(string)
-		return id
-	}
-	return ""
-}
-
-// RespondClientRequest resolves a forwarded x.ai/* request with either a
-// raw result object (passed through as the JSON-RPC result) or an error
-// message.
-func (b *Bridge) RespondClientRequest(requestID string, result map[string]any, errMsg string) error {
-	b.clientReqMu.Lock()
-	defer b.clientReqMu.Unlock()
-	v, ok := b.clientReqs.Load(requestID)
-	if !ok {
-		return errors.New("审批请求不存在或已过期")
-	}
-	cr := v.(*clientRequest)
-	select {
-	case <-cr.done:
-		return errors.New("审批请求不存在或已过期")
-	default:
-	}
-	if errMsg != "" {
-		cr.errMsg = errMsg
-	} else {
-		cr.result = result
-	}
-	close(cr.done)
+	cr.outcome = map[string]any{"outcome": "selected", "optionId": body.OptionID}
 	return nil
 }

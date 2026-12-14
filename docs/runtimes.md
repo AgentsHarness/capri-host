@@ -73,6 +73,10 @@ Grok 的 `/rewind` 直接修改当前会话或目录。可选仅对话、仅文�
 
 ## Pi 工具审批
 
+运行时目录从版本 7 开始单独声明 `clientResponse`。普通驱动继续使用 `Driver` 和 `Peer` 的六个必要方法。Host 为可用驱动提供 `Sink.Ask` 的标准应答通道，显式设置 `clientResponse:false` 可以关闭。驱动将原生请求转换成 `Interaction`，为选项保留稳定 ID，按连接传入唯一 `NativeID` 去重，以闭包绑定原始连接，并用 `Answer.Cancelled` 处理取消或超时。多行编辑通过 `Input`、`AllowInput`、`Multiline` 和 `Prefill` 表达。原生后端可实现可选 `InteractionResponder`，在同一个临界区核对会话、创建时间、选项、截止时间并认领。新增复合表单或专用授权范围需要同步定义载荷校验、可交互视图及访客投影。详见[交互协商与时序](capri-protocol.md#交互协商与时序)。
+
+Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均可通过 `clientResponse` 处理普通 UI 的 `select`、`confirm`、`input` 和 `editor`。无法识别的双向 UI 请求按取消处理。
+
 未配置扩展时，Pi 使用本机原有策略，通常直接执行工具。随附扩展通过 `tool_call` 逐次请求确认，显示工具、工作目录及主要参数。拒绝、取消和超时都不会批准本次调用。配置了该扩展但未收到就绪信号时，Host 拒绝启动这个 Pi 会话。该机制覆盖经过 Pi 工具钩子的调用。其他扩展自身执行的代码仍受操作系统账户权限约束，建议只在受信任的项目中使用。
 
 ## 支持范围

@@ -576,6 +576,7 @@ func emitPermissionRequest(out *bufio.Writer) {
 			"toolCall":  map[string]any{"id": "tc-1", "fields": map[string]any{}},
 			"options": []any{
 				map[string]any{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+				map[string]any{"optionId": "allow-always-command", "name": "Always allow command", "kind": "allow_always"},
 				map[string]any{"optionId": "reject-once", "name": "Reject once", "kind": "reject_once"},
 			},
 		},

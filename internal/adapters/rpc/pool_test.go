@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -34,6 +35,17 @@ func serveRPC(kind string, resume bool) {
 		params, _ := frame["params"].(object)
 		result := object{}
 		switch frame["method"] {
+		case "fixture/ask":
+			for _, item := range params["requests"].([]any) {
+				request := item.(object)
+				if out.Encode(request["frame"]) != nil || !scanner.Scan() {
+					return
+				}
+				var answer object
+				if json.Unmarshal(scanner.Bytes(), &answer) != nil || !reflect.DeepEqual(answer, request["want"]) {
+					return
+				}
+			}
 		case "initialize":
 			result["protocolVersion"] = 1
 			result["agentCapabilities"] = object{"promptCapabilities": object{"image": true}}
@@ -81,6 +93,59 @@ func serveRPC(kind string, resume bool) {
 		if out.Encode(object{"jsonrpc": "2.0", "id": frame["id"], "result": result}) != nil {
 			return
 		}
+	}
+}
+
+func TestNativeRPCInteractions(t *testing.T) {
+	for _, kind := range []string{"codex", "dsh"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			bin, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			driver := &Driver{Kind: kind, Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=" + kind}}
+			asked := make(chan protocol.Interaction, 3)
+			sink := protocol.Sink{Ask: func(req protocol.Interaction, reply func(protocol.Answer) error) {
+				asked <- req
+				answer := protocol.Answer{Cancelled: true}
+				if req.Kind == protocol.Question {
+					answer = protocol.Answer{Value: "custom"}
+				}
+				if kind == "dsh" {
+					answer = protocol.Answer{OptionID: req.Options[1].ID}
+				}
+				if err := reply(answer); err != nil {
+					t.Error(err)
+				}
+			}}
+			p, opened, err := driver.Open(ctx, protocol.OpenOptions{ID: "capri", Cwd: t.TempDir()}, sink)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			request := func(id any, method string, params, result object) object {
+				return object{"frame": object{"id": id, "method": method, "params": params}, "want": object{"jsonrpc": "2.0", "id": id, "result": result}}
+			}
+			requests := []object{request(7, "session/request_permission", object{"sessionId": opened.NativeID, "options": []object{{"optionId": "a", "name": "same"}, {"optionId": "b", "name": "same"}}}, object{"outcome": object{"outcome": "selected", "optionId": "b"}})}
+			if kind == "codex" {
+				requests = []object{
+					request(7, "item/commandExecution/requestApproval", object{"threadId": opened.NativeID}, object{"decision": "decline"}),
+					request("7", "item/tool/requestUserInput", object{"threadId": opened.NativeID, "questions": []object{{"id": "q", "question": "which?"}}}, object{"answers": object{"q": object{"answers": []string{"custom"}}}}),
+				}
+			}
+			if _, err := call(driver.client, ctx, "fixture/ask", object{"requests": requests}); err != nil {
+				t.Fatal(err)
+			}
+			if len(asked) != len(requests) {
+				t.Fatal("unexpected native reply count")
+			}
+			first := <-asked
+			if first.Kind != protocol.Permission || first.NativeID == "" || len(asked) > 0 && (<-asked).NativeID == first.NativeID {
+				t.Fatal(first)
+			}
+		})
 	}
 }
 
