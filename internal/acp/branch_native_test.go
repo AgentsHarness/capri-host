@@ -145,6 +145,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$TEST_DIR" GROK_HOME="$TEST_DIR/.g
 			compacting.Store(false)
 		}
 		turn.Store(int32(i + 1))
+		approved := false
 		done := make(chan error, 1)
 		go func(bridge *Bridge) {
 			stop, _, err := bridge.PromptWithOpts(ctx, id, []ContentBlock{{"type": "text", "text": q}}, PromptOpts{})
@@ -170,23 +171,29 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$TEST_DIR" GROK_HOME="$TEST_DIR/.g
 				params := event["params"].(map[string]any)
 				tool := params["toolCall"].(map[string]any)
 				input := tool["rawInput"].(map[string]any)
-				if params["sessionId"] != id || input["variant"] != "Write" || input["file_path"] != file {
+				if approved || params["sessionId"] != id || input["variant"] != "Write" || input["file_path"] != file || input["content"] != fmt.Sprint(i+1) {
 					t.Fatal("unexpected permission scope", input)
 				}
-				var once string
+				// Grok can also tag enable-always-approve as allow_once.
+				const once = "allow-once"
+				matches := 0
 				for _, raw := range params["options"].([]any) {
 					opt := raw.(map[string]any)
-					if opt["kind"] == "allow_once" {
-						once = opt["optionId"].(string)
+					if opt["optionId"] == once && opt["kind"] == "allow_once" {
+						matches++
 					}
 				}
-				if once == "" {
-					t.Fatal("missing one-time grant")
+				if matches != 1 {
+					t.Fatal("expected exactly one one-time grant")
 				}
+				approved = true
 				if err := b.RespondPermissionWithMeta(event["requestId"].(string), once, false, nil, ""); err != nil {
 					t.Fatal(err)
 				}
 			}
+		}
+		if !approved {
+			t.Fatalf("turn %d wrote without a one-time grant", i+1)
 		}
 		if got := string(read(file)); got != fmt.Sprint(i+1) {
 			t.Fatal("unexpected file", got)
