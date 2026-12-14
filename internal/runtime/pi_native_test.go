@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +13,9 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/pi"
+	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/server"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -253,9 +256,16 @@ func TestPiNativeSessionOperations(t *testing.T) {
 	}
 	events, unsubscribe := host.Subscribe()
 	defer unsubscribe()
-	result, err := host.CompactSession(ctx, id, "preserve names")
-	if err != nil || result["summary"] != "preserve names" || !bytes.Contains(read(path), []byte(`"type":"compaction"`)) {
-		t.Fatal("compact", result, err)
+	body, _ := json.Marshal(map[string]string{"sessionId": id, "customInstructions": "preserve names"})
+	req := httptest.NewRequestWithContext(ctx, "POST", "http://127.0.0.1"+capri.CompactPath, bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	server.New(config.Config{}, host).Handler().ServeHTTP(rec, req)
+	var reply struct {
+		OK     bool
+		Result struct{ Summary string }
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || !reply.OK || reply.Result.Summary != "preserve names" || !bytes.Contains(read(path), []byte(`"type":"compaction"`)) {
+		t.Fatal("compact", rec.Code, rec.Body)
 	}
 	if state := host.SessionStateOf(id); state.Busy || state.Context == nil || state.Context.Used != nil || state.Context.Size != 64000 {
 		t.Fatal("live context not reset", state)

@@ -374,10 +374,13 @@ func (manager *Manager) SessionDelete(ctx context.Context, id string) (map[strin
 	if current == nil {
 		return nil, missing
 	}
+	if state, _, _ := current.snapshot(); state.Compacting {
+		return nil, protocol.ErrBusy
+	}
 	current.op.Lock()
 	defer current.op.Unlock()
 	current.mu.Lock()
-	if current.active != nil || len(current.pending) > 0 {
+	if current.active != nil || !current.compactAt.IsZero() || len(current.pending) > 0 {
 		current.mu.Unlock()
 		return nil, protocol.ErrBusy
 	}

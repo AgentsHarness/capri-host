@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -9,41 +10,87 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+type manualCompact struct {
+	cancel context.CancelFunc
+	end    protocol.Event
+}
+
 func (manager *Manager) CompactSession(ctx context.Context, id, instructions string) (map[string]any, error) {
-	current, err := manager.controlSession(id)
-	if err != nil {
-		return nil, err
+	if id == "" {
+		return nil, protocol.ErrInvalid
 	}
-	// Directory/model reads can be in flight while a user submits /compact.
-	// Reject an actual running turn, then recheck after the read releases op.
-	if state, _, _ := current.snapshot(); state.Busy || state.AwaitingInput {
-		return nil, protocol.ErrBusy
-	}
-	current.op.Lock()
-	defer current.endOp()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	state, _, _ := current.snapshot()
-	if !manager.drivers[state.RuntimeID].Info().Capabilities["compact"] {
-		return nil, unsupported
-	}
-	// Pi's manual compact aborts any running turn before starting.
-	if state.Busy || state.AwaitingInput {
-		return nil, protocol.ErrBusy
+	current, managed := manager.lookup(id)
+	if managed && current == nil {
+		return nil, missing
 	}
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	if !managed {
+		// Open binds a borrowed peer. Closing it would close the native session.
+		if !manager.native.HasSession(id) {
+			return nil, missing
+		}
+		info := manager.native.Info()
+		if !info.Available || !info.Capabilities[capri.Compact] {
+			return nil, unsupported
+		}
+		peer, _, err := manager.native.Open(deadline, protocol.OpenOptions{ID: id, NativeID: id}, protocol.Sink{})
+		if err != nil {
+			return nil, err
+		}
+		controller, ok := peer.(protocol.Compactor)
+		if !ok {
+			return nil, unsupported
+		}
+		return controller.Compact(deadline, instructions)
+	}
+	return current.compact(deadline, cancel, instructions)
+}
+
+func (current *session) compact(deadline context.Context, cancel context.CancelFunc, instructions string) (map[string]any, error) {
+	// Reserve before waiting for a concurrent model read or reopening an idle
+	// peer. A second write must never queue up behind the first compaction.
+	job := &manualCompact{cancel: cancel}
+	current.mu.Lock()
+	if current.closed {
+		current.mu.Unlock()
+		return nil, missing
+	}
+	info := current.manager.drivers[current.record.Runtime].Info()
+	if !info.Available || !info.Capabilities[capri.Compact] {
+		current.mu.Unlock()
+		return nil, unsupported
+	}
+	if current.manual != nil || current.compactBusyLocked() {
+		current.mu.Unlock()
+		return nil, protocol.ErrBusy
+	}
+	current.manual = job
+	current.mu.Unlock()
+	current.op.Lock()
+	defer current.endOp()
+	defer func() {
+		current.mu.Lock()
+		current.manual = nil
+		current.mu.Unlock()
+	}()
+	if err := deadline.Err(); err != nil {
+		return nil, err
+	}
 	if err := current.open(deadline); err != nil {
 		return nil, err
 	}
 	current.mu.Lock()
 	controller, ok := current.peer.(protocol.Compactor)
+	if current.peer == nil {
+		current.mu.Unlock()
+		return nil, errors.New("Agent 进程已退出")
+	}
 	if !ok {
 		current.mu.Unlock()
 		return nil, unsupported
 	}
-	if !current.compactAt.IsZero() || len(current.pending) > 0 {
+	if current.compactBusyLocked() {
 		current.mu.Unlock()
 		return nil, protocol.ErrBusy
 	}
@@ -51,43 +98,53 @@ func (manager *Manager) CompactSession(ctx context.Context, id, instructions str
 	current.compactionLocked(protocol.Event{Type: protocol.CompactStarted, Compaction: manual})
 	current.mu.Unlock()
 	result, err := controller.Compact(deadline, instructions)
-	if err != nil && deadline.Err() != nil {
-		// The synchronous command may still be running after the caller disconnects.
-		current.stop()
-		return nil, err
-	}
-	var metrics protocol.Metrics
-	if reader, ok := controller.(protocol.LiveStats); ok && err == nil {
-		// The stdout reader must stay available to deliver the stats response.
-		probe, stop := context.WithTimeout(deadline, 3*time.Second)
-		if reader.RefreshStats(probe, &metrics) != nil {
-			metrics.Stats.Context = nil
-		}
-		stop()
-	}
 	current.mu.Lock()
-	defer current.mu.Unlock()
-	// A native end event normally precedes the reply. Handle RPC-only peers too.
-	if !current.compactAt.IsZero() {
-		end := protocol.Event{Type: protocol.CompactCompleted, Compaction: manual, Context: &capri.ContextUsage{}}
-		if err != nil {
-			end.Type, end.Text = protocol.CompactFailed, err.Error()
-		}
-		current.compactionLocked(end)
+	if current.compactAt.IsZero() {
+		// The attachment exited during the RPC and already published failure.
+		current.mu.Unlock()
+		return nil, errors.New("Agent 进程已退出")
 	}
-	if window := metrics.Stats.Context; window != nil && (window.Used != nil || current.record.Context == nil || window.Size != current.record.Context.Size) {
-		current.usageLocked(protocol.Event{Type: protocol.Usage, Context: window})
-		if err := current.saveLocked(); err != nil {
-			return nil, err
-		}
+	end := job.end
+	if end.Compaction != nil {
+		*manual = *end.Compaction
+		manual.Reason = "manual"
+	}
+	end.Compaction = manual
+	if err != nil && deadline.Err() != nil {
+		err = deadline.Err()
+	}
+	end.Type, err = protocol.CompactOutcome(end.Type, end.Text, err)
+	if end.Type == protocol.CompactFailed {
+		end.Text = err.Error()
+	}
+	if end.Type == protocol.CompactCompleted && end.Context == nil {
+		end.Context = &capri.ContextUsage{}
+	}
+	current.compactionLocked(end)
+	current.mu.Unlock()
+	if err != nil && deadline.Err() != nil {
+		// A cancelled stdio call can leave the agent working. Detach that peer
+		// before releasing op, invalidating all subsequent callbacks.
+		current.stop()
 	}
 	return result, err
 }
 
-func (current *session) interruptCompactionLocked() {
-	if !current.compactAt.IsZero() {
-		current.compactionLocked(protocol.Event{Type: protocol.CompactCancelled, Compaction: &protocol.Compaction{}})
+func (current *session) compactBusyLocked() bool {
+	return current.active != nil || len(current.pending) > 0 || len(current.queue) > 0 || current.settling || !current.compactAt.IsZero()
+}
+
+func (current *session) interruptCompactionLocked(reason string) {
+	if current.compactAt.IsZero() {
+		return
 	}
+	end := protocol.Event{Type: protocol.CompactCancelled, Compaction: &protocol.Compaction{}}
+	if current.manual != nil {
+		current.manual.cancel()
+		end.Compaction.Reason = "manual"
+		end.Type, end.Text = protocol.CompactFailed, reason
+	}
+	current.compactionLocked(end)
 }
 
 func (current *session) compactionLocked(event protocol.Event) {

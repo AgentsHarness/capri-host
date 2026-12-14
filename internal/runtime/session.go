@@ -33,6 +33,7 @@ type session struct {
 	active        *protocol.Prompt
 	started       int64
 	compactAt     time.Time
+	manual        *manualCompact
 	queue         []queueEntry
 	settling      bool
 	cancelSettled bool
@@ -60,7 +61,7 @@ func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool
 	state := capri.SessionState{SessionID: record.ID, RuntimeID: record.Runtime, Cwd: record.Cwd, Title: cmp.Or(record.Title, current.preview),
 		Context: record.Context, ReasoningEffort: record.Effort,
 		CreatedAt: record.Created, LastActiveAt: record.Updated, UpdatedAt: time.UnixMilli(record.Updated).UTC().Format(time.RFC3339Nano),
-		Busy: current.active != nil || !current.compactAt.IsZero(), AwaitingInput: len(current.pending) > 0}
+		Compacting: current.manual != nil && !current.compactAt.IsZero(), Busy: current.active != nil || !current.compactAt.IsZero(), AwaitingInput: len(current.pending) > 0}
 	var pending []capri.PendingReq
 	for _, item := range current.pending {
 		pending = append(pending, item.wire)
@@ -163,7 +164,7 @@ func (current *session) detachLocked(reason string) protocol.Peer {
 		close(current.detach)
 		current.detach = nil
 	}
-	current.interruptCompactionLocked()
+	current.interruptCompactionLocked(reason)
 	current.finish("error", reason)
 	current.endReplay()
 	current.clearPending()
@@ -326,7 +327,19 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		return
 	}
 	if event.Compaction != nil {
-		current.compactionLocked(event)
+		if current.manual != nil && !current.compactAt.IsZero() {
+			if event.Type != protocol.CompactStarted && current.manual.end.Type == "" {
+				current.manual.end = event
+			}
+			return
+		}
+		// Ignore late manual events and orphaned terminals after the RPC.
+		if event.Compaction.Reason == "manual" {
+			return
+		}
+		if event.Type == protocol.CompactStarted || current.active != nil || !current.compactAt.IsZero() {
+			current.compactionLocked(event)
+		}
 		return
 	}
 	if event.Type == protocol.Model {
@@ -532,6 +545,13 @@ func (manager *Manager) CancelWithMeta(id string, meta map[string]any) {
 	if current == nil {
 		return
 	}
+	current.mu.Lock()
+	if current.manual != nil {
+		current.manual.cancel()
+		current.mu.Unlock()
+		return
+	}
+	current.mu.Unlock()
 	current.op.Lock()
 	defer current.endOp()
 	current.mu.Lock()

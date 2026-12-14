@@ -221,6 +221,8 @@ func (manager *Manager) Snapshot() capri.Status {
 		info := driver.Info()
 		capabilities := map[string]bool{capri.SessionInfo: true, capri.SessionStats: true}
 		maps.Copy(capabilities, info.Capabilities)
+		info.CapabilityVersion = capri.CapabilityVersion
+		capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
 		info.Capabilities = capabilities
 		info.RunningSessions = counts[info.ID]
 		status.Runtimes = append(status.Runtimes, info)
@@ -405,7 +407,7 @@ func (manager *Manager) LoadSession(ctx context.Context, id, cwd string, meta ..
 	if current.peer != nil {
 		current.lastUse = time.Now()
 	}
-	return map[string]any{"busy": current.active != nil || !current.compactAt.IsZero(), "runtimeId": current.record.Runtime}, nil
+	return map[string]any{"busy": current.active != nil || !current.compactAt.IsZero(), "compacting": current.manual != nil && !current.compactAt.IsZero(), "runtimeId": current.record.Runtime}, nil
 }
 
 func (manager *Manager) ResumeSession(ctx context.Context, id, cwd string, meta ...map[string]any) (map[string]any, error) {
@@ -427,6 +429,9 @@ func (manager *Manager) CloseSession(ctx context.Context, id string) (map[string
 	if current == nil {
 		return nil, missing
 	}
+	if state, _, _ := current.snapshot(); state.Compacting {
+		return nil, protocol.ErrBusy
+	}
 	current.op.Lock()
 	defer current.op.Unlock()
 	if state, _, _ := current.snapshot(); state.Busy || state.AwaitingInput {
@@ -447,11 +452,14 @@ func (manager *Manager) Shutdown() {
 	var group sync.WaitGroup
 	for _, current := range manager.all() {
 		group.Go(func() {
-			current.op.Lock()
-			defer current.op.Unlock()
 			current.mu.Lock()
 			current.closed = true
+			if current.manual != nil {
+				current.manual.cancel()
+			}
 			current.mu.Unlock()
+			current.op.Lock()
+			defer current.op.Unlock()
 			current.stop()
 		})
 	}

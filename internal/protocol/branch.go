@@ -1,12 +1,17 @@
 package protocol
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // A driver opts in to native names. Other drivers keep host-only titles.
 type NativeRenamer interface {
 	Rename(context.Context, Peer, string) (string, error)
 }
 
+// Compact returns after completion. An optional native end event enriches
+// the result before return. The session owner publishes the manual lifecycle.
 type Compactor interface {
 	Compact(context.Context, string) (map[string]any, error)
 }
@@ -17,6 +22,23 @@ const (
 	CompactFailed    Kind = "auto_compact_failed"
 	CompactCancelled Kind = "auto_compact_cancelled"
 )
+
+// CompactOutcome keeps the synchronous reply and the single terminal event in sync.
+func CompactOutcome(native Kind, message string, err error) (Kind, error) {
+	switch {
+	case native == CompactCancelled || errors.Is(err, context.Canceled):
+		return CompactCancelled, ErrConflict
+	case err != nil:
+		return CompactFailed, err
+	case native == CompactFailed:
+		if message == "" {
+			message = "压缩失败"
+		}
+		return CompactFailed, errors.New(message)
+	default:
+		return CompactCompleted, nil
+	}
+}
 
 type Compaction struct {
 	Reason                    string

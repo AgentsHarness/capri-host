@@ -28,7 +28,7 @@ func (driver Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "pi", Name: "Pi", Available: driver.Bin != "", Capabilities: map[string]bool{
 		capri.Images: true, capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.Steer: true, capri.FollowUp: true, capri.InteractiveQuestions: true, capri.Permissions: driver.ApprovalExtension != "",
 		capri.ContextUsageCap: true, capri.SessionUsage: true, capri.ModelPreview: true,
-		"commands": true, "shell": true, "modelPreference": true, "compact": true, "clone": true, "fork": true,
+		"commands": true, "shell": true, "modelPreference": true, capri.Compact: true, "clone": true, "fork": true,
 		"branchTree": true, "queueEdit": true, "queueClear": true, "fileSearch": true, "gitDiff": true,
 	}}
 }
