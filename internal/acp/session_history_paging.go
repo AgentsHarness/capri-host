@@ -6,23 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
-)
 
-// sessionBtwFile 返回会话的 btw_history.jsonl 路径（/btw 侧问日志，agent
-// 的 storage::append_btw 写在 updates.jsonl 同目录）。
-func sessionBtwFile(grokHome, cwd, sessionID string) string {
-	dir := sessionsCwdDir(grokHome, cwd)
-	if dir == "" || sessionID == "" {
-		return ""
-	}
-	return filepath.Join(dir, sessionID, "btw_history.jsonl")
-}
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+)
 
 // btwHistoryRecord 是 btw_history.jsonl 的一行（BtwEntry，camelCase）。
 type btwHistoryRecord struct {
@@ -48,12 +41,8 @@ func btwAnchorSeq(view *normalizedHistory, askedMs int64) int {
 // 切片（窗口互斥划分，锚点落在哪个窗口就由哪页携带；置顶锚点归最老已
 // 加载页）。文件不存在/解析失败 → 无记录（不报错；agent 透传路径本就
 // 无该文件）。
-func btwWindowRecords(grokHome, cwd, sessionID string, view *normalizedHistory, start, end int) []SessionBtw {
-	path := sessionBtwFile(grokHome, cwd, sessionID)
-	if path == "" {
-		return nil
-	}
-	data, err := os.ReadFile(path)
+func btwWindowRecords(dir string, view *normalizedHistory, start, end int) []SessionBtw {
+	data, err := readSessionFile(dir, "btw_history.jsonl")
 	if err != nil {
 		return nil
 	}
@@ -104,7 +93,7 @@ func btwWindowRecords(grokHome, cwd, sessionID string, view *normalizedHistory, 
 // safeSessionID 判断 sessionId 能否安全参与路径拼接（空、分隔符、
 // `..` 一律拒绝，绝不允许穿越到 sessions 目录之外）。
 func safeSessionID(sessionID string) bool {
-	return sessionID != "" &&
+	return sessionID != "" && sessionID != "." &&
 		!strings.ContainsAny(sessionID, `/\`) &&
 		!strings.Contains(sessionID, "..")
 }
@@ -121,13 +110,9 @@ func resolveSessionUpdatesFile(grokHome, cwd, sessionID string) (string, bool) {
 		return "", false
 	}
 	if path := sessionUpdatesFile(grokHome, cwd, sessionID); path != "" {
-		// 打开一次确认可读：stat 成功但无读权限同样算不可用。
-		if f, err := os.Open(path); err == nil {
-			st, statErr := f.Stat()
-			f.Close()
-			if statErr == nil && !st.IsDir() {
-				return path, true
-			}
+		// 这里只定位文件。打开时统一验证路径和文件身份。
+		if st, err := os.Lstat(path); err == nil && !st.IsDir() {
+			return path, true
 		}
 	}
 	root := filepath.Join(grokHome, "sessions")
@@ -141,7 +126,7 @@ func resolveSessionUpdatesFile(grokHome, cwd, sessionID string) (string, bool) {
 			continue
 		}
 		candidate := filepath.Join(root, e.Name(), sessionID, "updates.jsonl")
-		st, err := os.Stat(candidate)
+		st, err := os.Lstat(candidate)
 		if err != nil || st.IsDir() {
 			continue
 		}
@@ -157,6 +142,25 @@ func resolveSessionUpdatesFile(grokHome, cwd, sessionID string) (string, bool) {
 	return best, true
 }
 
+// An unsafe local timeline must not be reopened by the agent fallback.
+func (b *Bridge) openHistoryUpdates(sessionID, cwd string) (*os.File, error) {
+	if !safeSessionID(sessionID) || cwd == "." || cwd == ".." {
+		return nil, protocol.ErrInvalid
+	}
+	path, found := resolveSessionUpdatesFile(b.grokHome(), cwd, sessionID)
+	if !found {
+		return nil, errLocalHistoryUnavailable
+	}
+	f, err := openSessionFile(filepath.Dir(path), path)
+	if errors.Is(err, protocol.ErrInvalid) || errors.Is(err, protocol.ErrConflict) {
+		return nil, fmt.Errorf("%w，无法核实原生会话文件 updates.jsonl", protocol.ErrConflict)
+	}
+	if err != nil {
+		return nil, errLocalHistoryUnavailable
+	}
+	return f, nil
+}
+
 // localUpdatesPage 在本地归一化可用时从 msgSeq 空间分页服务。分页语义
 // （契约）：turnIndex/offset/limit/promptStarts 一律在 msgSeq 空间解释——
 // turnIndex:N = 归一化序列的最后 N 个 prompt 轮；offset/limit 切
@@ -167,11 +171,12 @@ func resolveSessionUpdatesFile(grokHome, cwd, sessionID string) (string, bool) {
 // 顶层带 msgSeq；promptStarts 由 host 重算；totalCount = 存活条数。
 // opts.Detail == meta 时只算窗口与锚点、不读信封（见 lite.go）。
 func (b *Bridge) localUpdatesPage(sessionID, cwd string, opts SessionUpdatesOpts) (UpdatesPage, error) {
-	path, found := resolveSessionUpdatesFile(b.grokHome(), cwd, sessionID)
-	if !found {
-		return UpdatesPage{}, errLocalHistoryUnavailable
+	f, err := b.openHistoryUpdates(sessionID, cwd)
+	if err != nil {
+		return UpdatesPage{}, err
 	}
-	view, ok := b.normalizedSessionHistory(path)
+	defer f.Close()
+	view, ok := b.normalizedHistoryFile(f)
 	if !ok {
 		return UpdatesPage{}, errLocalHistoryUnavailable
 	}
@@ -229,12 +234,12 @@ func (b *Bridge) localUpdatesPage(sessionID, cwd string, opts SessionUpdatesOpts
 		for seq := start; seq < end; seq++ {
 			want[view.lines[view.order[seq]].line] = true
 		}
-		envs, err := readEnvelopesByRank(path, want)
+		envs, err := readEnvelopesByRank(f, want)
 		if err != nil {
 			return UpdatesPage{}, fmt.Errorf("%w: %v", errLocalHistoryRead, err)
 		}
 		updates = make([]any, 0, end-start)
-		canAnchor := !view.unsafeBranchOrder && path == sessionUpdatesFile(b.grokHome(), cwd, sessionID)
+		canAnchor := !view.unsafeBranchOrder && f.Name() == sessionUpdatesFile(b.grokHome(), cwd, sessionID)
 		turn := sort.SearchInts(view.promptStarts, start) - 1
 		entryID := ""
 		if canAnchor && turn >= 0 {
@@ -269,14 +274,14 @@ func (b *Bridge) localUpdatesPage(sessionID, cwd string, opts SessionUpdatesOpts
 		HasMore:        end < total,
 		PromptStarts:   view.promptStarts,
 		PromptPreviews: view.promptPreviews,
-		Btw:            btwWindowRecords(b.grokHome(), cwd, sessionID, view, start, end),
+		Btw:            btwWindowRecords(filepath.Dir(f.Name()), view, start, end),
 	}, nil
 }
 
 // readEnvelopesByRank 读出文件里行名次命中 want 的存储信封（JSON 对象），
 // 以 行名次 → 信封 返回；缺行时调用方据 nil 判断回退。流式扫描 + 超长
 // 行整文件兜底，与 scanUpdateLineMeta 同款。
-func readEnvelopesByRank(path string, want map[int]bool) (map[int]any, error) {
+func readEnvelopesByRank(f *os.File, want map[int]bool) (map[int]any, error) {
 	out := make(map[int]any, len(want))
 	collect := func(line []byte, rank int) {
 		if !want[rank] {
@@ -287,11 +292,9 @@ func readEnvelopesByRank(path string, want map[int]bool) (map[int]any, error) {
 			out[rank] = env
 		}
 	}
-	f, err := os.Open(path)
-	if err != nil {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	rank := 0
 	tooLong := false
 	sc := bufio.NewScanner(f)
@@ -311,7 +314,10 @@ func readEnvelopesByRank(path string, want map[int]bool) (map[int]any, error) {
 		tooLong = true
 	}
 	if tooLong {
-		raw, err := os.ReadFile(path)
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		raw, err := io.ReadAll(f)
 		if err != nil {
 			return nil, err
 		}

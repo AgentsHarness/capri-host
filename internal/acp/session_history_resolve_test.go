@@ -8,7 +8,73 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
+
+func TestSessionUpdatesReplacedFileInvalidatesPreviewsAndAnchors(t *testing.T) {
+	home := t.TempDir()
+	b, _ := historyBridge(t, home)
+	source := protocol.HistorySource{ID: "sess-1", Cwd: "/ws"}
+	line := func(text string) string { return histEnvelope(source.ID, 1, 1, msgUserChunk(text)) }
+	path := writeSessionFile(t, home, source.Cwd, source.ID, []string{line("old")})
+	first, err := b.SessionUpdates(t.Context(), source.ID, source.Cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePaddedSession(t, path+".new", []string{line("new")}, st.ModTime())
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	page, err := b.SessionUpdates(t.Context(), source.ID, source.Cwd)
+	if err != nil || !reflect.DeepEqual(pageTexts(t, page), []string{"new"}) || !reflect.DeepEqual(page.PromptPreviews, []string{"new"}) {
+		t.Fatal("replaced timeline mixed preview and body", page, err)
+	}
+	list, err := b.Branch(t.Context(), source, "list", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := page.Updates[0].(map[string]any)["branchEntryId"]
+	if anchor == first.Updates[0].(map[string]any)["branchEntryId"] || anchor != list.Data["messages"].([]any)[0].(map[string]any)["entryId"] {
+		t.Fatal("branch locator does not match native prompt", anchor, list.Data)
+	}
+}
+
+func TestSessionFilesRejectLinkedPlansAndSideQuestions(t *testing.T) {
+	for name, link := range map[string]func(string, string) error{"symlink": os.Symlink, "hardlink": os.Link} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			b, w := historyBridge(t, home)
+			const id = "sess-1"
+			path := writeSessionFile(t, home, "/ws", id, []string{histEnvelope(id, 1, 10, msgUserChunk("public"))})
+			writeBtwFile(t, home, "/ws", "private", []string{btwLine("private", 20, "question", "answer")})
+			origin := filepath.Dir(sessionUpdatesFile(home, "/ws", "private"))
+			if err := os.WriteFile(filepath.Join(origin, "plan.md"), []byte("private plan"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{"plan.md", "btw_history.jsonl"} {
+				if err := link(filepath.Join(origin, file), filepath.Join(filepath.Dir(path), file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if plan, ok := b.SessionPlan(id, "/ws"); ok || plan != "" {
+				t.Error("read another session's plan")
+			}
+			if page, err := b.SessionUpdates(t.Context(), id, "/ws"); err != nil || len(page.Updates) != 1 || len(page.Btw) != 0 {
+				t.Error("expected public timeline without private side questions", page, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := b.ForkSession(ctx, id, nil); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+				t.Error("forwarded fork with a shared plan", err)
+			}
+		})
+	}
+}
 
 func TestSessionUpdatesWindowReadFailureDoesNotPassthrough(t *testing.T) {
 	home := t.TempDir()
@@ -22,7 +88,7 @@ func TestSessionUpdatesWindowReadFailureDoesNotPassthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 缓存一份指向不存在行名次的视图：读窗口必然缺信封。
-	b.hist.put(path, st.Size(), st.ModTime(), &normalizedHistory{
+	b.hist.put(path, st, &normalizedHistory{
 		lines:        []updateLineMeta{{line: 99, agentTsMs: 10, isUserChunk: true}},
 		order:        []int{0},
 		promptStarts: []int{0},
@@ -59,6 +125,8 @@ func TestSessionUpdatesResolvesSubagentSessionByID(t *testing.T) {
 		histEnvelope(sid, 0, 100, msgUserChunk("child-q")),
 		histEnvelope(sid, 1, 200, msgAgentChunk("child-a")),
 	})
+	writeBtwFile(t, home, childCwd, sid, []string{btwLine("child", 120, "child side question", "answer")})
+	writeBtwFile(t, home, parentCwd, sid, []string{btwLine("wrong", 120, "other side question", "answer")})
 
 	b, w := historyBridge(t, home)
 	// 若回退透传，request 会等 agent 直到 ctx 超时——用有界 ctx 让缺陷
@@ -85,6 +153,9 @@ func TestSessionUpdatesResolvesSubagentSessionByID(t *testing.T) {
 	}
 	if got := pageTexts(t, page); !reflect.DeepEqual(got, []string{"child-q", "child-a"}) {
 		t.Errorf("服务内容 = %v, want 子会话内容", got)
+	}
+	if len(page.Btw) != 1 || page.Btw[0].BtwSessionId != "child" {
+		t.Fatal("side questions must come from the resolved child directory", page.Btw)
 	}
 }
 

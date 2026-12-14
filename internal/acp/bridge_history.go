@@ -340,7 +340,15 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	if !o.Stream {
+	if o.Stream {
+		// Streaming is agent-owned, but the same local file checks apply.
+		file, err := b.openHistoryUpdates(sessionID, cwd)
+		if err == nil {
+			file.Close()
+		} else if !errors.Is(err, errLocalHistoryUnavailable) {
+			return UpdatesPage{}, err
+		}
+	} else {
 		page, err := b.localUpdatesPage(sessionID, cwd, o)
 		if err == nil {
 			ApplyUpdatesDetail(&page, o)

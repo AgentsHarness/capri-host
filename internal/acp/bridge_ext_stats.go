@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -99,16 +101,14 @@ type sessionStatsAccumulator struct {
 // SessionStats 聚合指定会话的统计。cwd/sessionId 必填；文件不存在返回
 // 零值统计（不报错，前端按无数据显示）。
 //
-// 结果按 updates.jsonl 的 (size, mtime) 缓存：一次聚合要把整份文件读三遍
-// （行视图、rewind 过滤、逐行累计），32 MB 的会话实测 0.2 s；而前端只在
-// 回合终态与切换会话时问。源文件没变就不可能产生新答案，直接返回上一次的
-// 结果即可。
+// 结果按 updates.jsonl 的文件身份、大小和修改时间缓存。一次聚合在同一个
+// 文件描述符上提取行视图和回退边界，再按存活行累计。
 func (b *Bridge) SessionStats(ctx context.Context, cwd, sessionID string) (*SessionStats, error) {
 	p := sessionUpdatesFile(b.grokHome(), cwd, sessionID)
 	if p == "" {
 		return nil, fmt.Errorf("无法解析会话目录 (cwd=%q)", cwd)
 	}
-	st, err := os.Stat(p)
+	f, err := openSessionFile(filepath.Dir(p), p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			b.stats.drop(p)
@@ -116,38 +116,43 @@ func (b *Bridge) SessionStats(ctx context.Context, cwd, sessionID string) (*Sess
 		}
 		return nil, err
 	}
-	size, mod := st.Size(), st.ModTime()
-	if cached, ok := b.stats.get(p, size, mod); ok {
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if cached, ok := b.stats.get(p, st); ok {
 		out := *cached
 		return &out, nil
 	}
 
-	stats, err := computeSessionStats(ctx, p)
+	stats, err := computeSessionStats(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	b.stats.put(p, size, mod, stats)
+	b.stats.put(p, st, stats)
 	return stats, nil
 }
 
-// computeSessionStats is the uncached aggregation (three passes over the
-// file: the turn view, the rewind-filtered order, and the accumulator).
-func computeSessionStats(ctx context.Context, p string) (*SessionStats, error) {
-	turnView, err := sessionLineView(p)
+func computeSessionStats(ctx context.Context, f *os.File) (*SessionStats, error) {
+	meta, err := scanUpdateLineMeta(f, false)
 	if err != nil {
 		return nil, err
 	}
-	scanView, err := rewindFilteredFileOrder(p)
-	if err != nil {
+	// Preserve untimed completions for usage. Count turns in replay order,
+	// falling back to native order only for entirely untimed histories.
+	scanView := fileOrderHistory(meta)
+	turnView, err := normalizeHistory(f.Name(), meta)
+	if errors.Is(err, errMissingAgentMeta) {
+		turnView = scanView
+	} else if err != nil {
 		return nil, err
 	}
 	want := survivingFileRanks(scanView)
 
-	f, err := os.Open(p)
-	if err != nil {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	defer f.Close()
 
 	acc := &sessionStatsAccumulator{
 		toolStarts:    make(map[string]int64),
@@ -179,12 +184,9 @@ func computeSessionStats(ctx context.Context, p string) (*SessionStats, error) {
 	return &acc.stats, nil
 }
 
-// sessionStatsEntry is one session's cached aggregation keyed by the source
-// file's (size, mtime).
 type sessionStatsEntry struct {
-	size    int64
-	modTime time.Time
-	stats   *SessionStats
+	file  os.FileInfo
+	stats *SessionStats
 }
 
 // sessionStatsCache memoizes SessionStats the same way historyCache does for
@@ -196,23 +198,23 @@ type sessionStatsCache struct {
 	entries map[string]*sessionStatsEntry
 }
 
-func (sc *sessionStatsCache) get(path string, size int64, mod time.Time) (*SessionStats, bool) {
+func (sc *sessionStatsCache) get(path string, file os.FileInfo) (*SessionStats, bool) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	ent, ok := sc.entries[path]
-	if !ok || ent.size != size || !ent.modTime.Equal(mod) {
+	if !ok || !sameHistoryFile(ent.file, file) {
 		return nil, false
 	}
 	return ent.stats, true
 }
 
-func (sc *sessionStatsCache) put(path string, size int64, mod time.Time, stats *SessionStats) {
+func (sc *sessionStatsCache) put(path string, file os.FileInfo, stats *SessionStats) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	if sc.entries == nil {
 		sc.entries = make(map[string]*sessionStatsEntry)
 	}
-	sc.entries[path] = &sessionStatsEntry{size: size, modTime: mod, stats: stats}
+	sc.entries[path] = &sessionStatsEntry{file: file, stats: stats}
 }
 
 // drop forgets path after its file disappeared.
@@ -276,7 +278,7 @@ func (a *sessionStatsAccumulator) line(l []byte) {
 		if hostTurnUpdate(upd) {
 			return
 		}
-		// 回合数由 sessionLineView.promptStarts 在扫描结束后覆盖；这里
+		// 回合数由 turnView.promptStarts 在扫描结束后覆盖；这里
 		// 只维护 firstToken 用的回合起点。
 		if agentTsMs > 0 {
 			if turnStartMs > 0 {

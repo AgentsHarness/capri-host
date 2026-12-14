@@ -112,7 +112,10 @@ func (b *Bridge) checkHistorySource(source protocol.HistorySource) error {
 // Native rewinds can update more than the visible timeline, including when
 // rebuilding a compacted fork. Some older sessions lack optional logs.
 func checkHistoryFiles(dir string) error {
-	for _, name := range []string{"updates.jsonl", "chat_history.jsonl", "rewind_points.jsonl", "events.jsonl", "summary.json"} {
+	for _, name := range []string{
+		"updates.jsonl", "chat_history.jsonl", "rewind_points.jsonl", "events.jsonl", "summary.json",
+		"plan.md", "plan.json", "plan_mode.json", "signals.json", "usage.json", "tool_state.json", "announcement_state.json",
+	} {
 		file, err := openSessionFile(dir, filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -398,7 +401,7 @@ func (b *Bridge) rebuildChild(ctx context.Context, source protocol.HistorySource
 		Parent string `json:"parent_session_id"`
 		Kind   string `json:"session_kind"`
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	raw, err := readSessionFile(dir, "summary.json")
 	if err != nil || json.Unmarshal(raw, &summary) != nil || summary.Parent != source.ID || summary.Kind != "fork" {
 		return protocol.ErrConflict
 	}

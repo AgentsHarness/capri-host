@@ -124,6 +124,17 @@ func TestBranchAndRewindRejectAliasedSessionFiles(t *testing.T) {
 			b.sessions[source.ID].Cwd = source.Cwd
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
+			for _, opts := range []SessionUpdatesOpts{{}, {Detail: DetailMeta}, {Detail: DetailLite}, {Stream: true}} {
+				if _, err := b.SessionUpdates(ctx, source.ID, source.Cwd, opts); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+					t.Errorf("shared timeline read or forwarded with %+v: %v", opts, err)
+				}
+			}
+			if _, _, err := scanTaskCensus(path); err == nil {
+				t.Error("task badge accepted a shared timeline")
+			}
+			if _, err := b.SessionStats(t.Context(), source.Cwd, source.ID); err == nil {
+				t.Error("stats accepted a shared timeline")
+			}
 			if _, err := b.ForkSession(ctx, source.ID, nil); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
 				t.Fatal("legacy fork ignored unsafe local history", err)
 			}

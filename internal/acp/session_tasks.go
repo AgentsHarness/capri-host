@@ -118,7 +118,7 @@ func EncodeCwdDirname(cwd string) string {
 // slug-hash dirname with a `.cwd` metadata file — fall back to scanning
 // those when the plain encoded name does not exist.
 func sessionsCwdDir(grokHome, cwd string) string {
-	if grokHome == "" {
+	if grokHome == "" || cwd == "" || cwd == "." || cwd == ".." {
 		return ""
 	}
 	root := filepath.Join(grokHome, "sessions")
@@ -149,7 +149,7 @@ func sessionsCwdDir(grokHome, cwd string) string {
 // sessionUpdatesFile returns the path of a session's updates.jsonl.
 func sessionUpdatesFile(grokHome, cwd, sessionID string) string {
 	dir := sessionsCwdDir(grokHome, cwd)
-	if dir == "" || sessionID == "" {
+	if dir == "" || !safeSessionID(sessionID) {
 		return ""
 	}
 	return filepath.Join(dir, sessionID, "updates.jsonl")
@@ -160,15 +160,11 @@ func sessionUpdatesFile(grokHome, cwd, sessionID string) string {
 // （文件不存在 / 目录定位不到 / sessionId 形状可疑）——不是错误，FE 据此
 // 显示空态。sessionId 参与路径拼接，这里挡掉分隔符与 .. 防越界。
 func (b *Bridge) SessionPlan(sessionID, cwd string) (string, bool) {
-	if sessionID == "" || cwd == "" ||
-		strings.ContainsAny(sessionID, `/\`) || strings.Contains(sessionID, "..") {
+	path := sessionUpdatesFile(b.grokHome(), cwd, sessionID)
+	if path == "" {
 		return "", false
 	}
-	dir := sessionsCwdDir(b.grokHome(), cwd)
-	if dir == "" {
-		return "", false
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, sessionID, "plan.md"))
+	raw, err := readSessionFile(filepath.Dir(path), "plan.md")
 	if err != nil {
 		return "", false
 	}
@@ -186,6 +182,10 @@ func parseTaskEvents(path string) ([]TaskEvent, error) {
 		return nil, err
 	}
 	defer file.Close()
+	return readTaskEvents(file)
+}
+
+func readTaskEvents(file *os.File) ([]TaskEvent, error) {
 	reader := bufio.NewReader(file)
 	var meta []updateLineMeta
 	byRank := map[int]TaskEvent{}

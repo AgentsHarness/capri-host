@@ -144,28 +144,20 @@ func parseUpdateLineMeta(line []byte) (updateLineMeta, bool) {
 	return m, true
 }
 
-// scanUpdateLineMeta 逐行扫描 updates.jsonl 提取行级元数据（bufio.Scanner
-// 流式；单行超过 maxUsageLineBytes 时从同一文件描述符重新读取并
-// 全扫）。空行不计入行名次。JSON 解析失败的行跳过（保留行名次，供
-// readEnvelopesByRank 对账），末行半截因此不会把整会话打去透传。
-func scanUpdateLineMeta(path string) ([]updateLineMeta, error) {
-	return readUpdateLineMeta(path, false)
-}
-
 // A partial tail is normal during live replay, but a branch or rewind must
 // stop until every record is readable, including the very last marker.
 func readUpdateLineMeta(path string, strict bool) ([]updateLineMeta, error) {
-	var f *os.File
-	var err error
-	if strict {
-		f, err = openSessionFile(filepath.Dir(path), path)
-	} else {
-		f, err = os.Open(path)
-	}
+	f, err := openSessionFile(filepath.Dir(path), path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	return scanUpdateLineMeta(f, strict)
+}
+
+// 超长行从同一文件描述符重新读取。宽松回放跳过坏行并保留行名次，
+// 供 readEnvelopesByRank 对账。空行不计入行名次。
+func scanUpdateLineMeta(f *os.File, strict bool) ([]updateLineMeta, error) {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), maxUsageLineBytes)
 	var meta []updateLineMeta
@@ -198,7 +190,7 @@ func readUpdateLineMeta(path string, strict bool) ([]updateLineMeta, error) {
 		}
 		return scanUpdateLineMetaReadAll(f, strict)
 	}
-	logSkippedJSONL(path, skipped, lastSkipped)
+	logSkippedJSONL(f.Name(), skipped, lastSkipped)
 	return meta, nil
 }
 
@@ -253,10 +245,14 @@ func scanUpdateLineMetaReadAll(file *os.File, strict bool) ([]updateLineMeta, er
 // buildNormalizedHistory 归一化一个会话的 updates.jsonl（排序 + 分配密集
 // msgSeq + 重算 promptStarts）。
 func buildNormalizedHistory(path string) (*normalizedHistory, error) {
-	meta, err := scanUpdateLineMeta(path)
+	meta, err := readUpdateLineMeta(path, false)
 	if err != nil {
 		return nil, err
 	}
+	return normalizeHistory(path, meta)
+}
+
+func normalizeHistory(path string, meta []updateLineMeta) (*normalizedHistory, error) {
 	missingTimestamps := 0
 	unsafeOrder := false
 	for i := range meta {
@@ -526,37 +522,12 @@ func truncateRunes(s string, maxBytes int) string {
 	return cut
 }
 
-// sessionLineView 返回 rewind 截断后的行视图。优先走时间戳归一化（与
-// msgSeq 同一套）；全部信封缺时间戳时退回文件序，让旧日志的任务时间线
-// / 状态条仍能按 tracker 截死分支。
-func sessionLineView(path string) (*normalizedHistory, error) {
-	view, err := buildNormalizedHistory(path)
-	if err == nil {
-		return view, nil
-	}
-	if !errors.Is(err, errMissingAgentMeta) {
-		return nil, err
-	}
-	return rewindFilteredFileOrder(path)
-}
-
 func survivingFileRanks(view *normalizedHistory) map[int]bool {
 	want := make(map[int]bool, len(view.order))
 	for _, idx := range view.order {
 		want[view.lines[idx].line] = true
 	}
 	return want
-}
-
-// rewindFilteredFileOrder 保留缺时间戳的信封（如无 _meta 的 turn_completed
-// usage），按文件序做 rewind 截断。状态条的 token/工具耗时走这一套，避免
-// 把「有 ts 的 chunk + 无 ts 的终态」拆丢；回合数仍用 sessionLineView。
-func rewindFilteredFileOrder(path string) (*normalizedHistory, error) {
-	meta, err := scanUpdateLineMeta(path)
-	if err != nil {
-		return nil, err
-	}
-	return fileOrderHistory(meta), nil
 }
 
 func fileOrderHistory(meta []updateLineMeta) *normalizedHistory {

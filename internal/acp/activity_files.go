@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,15 @@ func openSessionFile(dir, path string) (*os.File, error) {
 		return nil, protocol.ErrConflict
 	}
 	return file, nil
+}
+
+func readSessionFile(dir, name string) ([]byte, error) {
+	file, err := openSessionFile(dir, filepath.Join(dir, name))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
 }
 
 func validActivityLog(updates, path string) bool {

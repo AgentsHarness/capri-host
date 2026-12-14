@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -174,18 +175,22 @@ func probeOrphans(ctx context.Context, orphans []TaskEvent) ([]TaskEvent, error)
 // bufio.Scanner like parseTaskEvents; a line longer than
 // maxUsageLineBytes falls back to the whole-file path.
 func scanTaskCensus(path string) (sum TaskSummary, orphanPaths []string, err error) {
-	f, err := os.Open(path)
+	f, err := openActivityFile(path, path)
 	if err != nil {
 		return TaskSummary{}, nil, err
 	}
 	defer f.Close()
+	return readTaskCensus(f)
+}
+
+func readTaskCensus(f *os.File) (TaskSummary, []string, error) {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), maxUsageLineBytes)
 	var events []TaskEvent
 	for sc.Scan() {
 		l := sc.Bytes()
 		if bytes.Contains(l, []byte(`"rewind_marker"`)) {
-			return survivingTaskCensus(path)
+			return survivingTaskCensus(f)
 		}
 		if !bytes.Contains(l, tagBackgroundedB) &&
 			!bytes.Contains(l, tagCompletedB) &&
@@ -202,15 +207,18 @@ func scanTaskCensus(path string) (sum TaskSummary, orphanPaths []string, err err
 		if !errors.Is(err, bufio.ErrTooLong) {
 			return TaskSummary{}, nil, err
 		}
-		return survivingTaskCensus(path)
+		return survivingTaskCensus(f)
 	}
-	sum, orphanPaths = censusEvents(events)
+	sum, orphanPaths := censusEvents(events)
 	return sum, orphanPaths, nil
 }
 
 // Oversized lines and rewound histories need the native branch filter.
-func survivingTaskCensus(path string) (TaskSummary, []string, error) {
-	events, err := parseTaskEvents(path)
+func survivingTaskCensus(f *os.File) (TaskSummary, []string, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return TaskSummary{}, nil, err
+	}
+	events, err := readTaskEvents(f)
 	if err != nil {
 		return TaskSummary{}, nil, err
 	}
@@ -427,22 +435,17 @@ func sessionTaskCensus(grokHome, cwd, sessionID string) (TaskSummary, []string) 
 	return sum, orphanPaths
 }
 
-// censusEntry is one session's cached census keyed by the source file's
-// (size, mtime). An updated file always changes size, and mtime catches the
-// rewrite-with-same-size case, so a hit means "this is the same timeline we
-// already reduced".
 type censusEntry struct {
-	size    int64
-	modTime time.Time
+	file    os.FileInfo
 	sum     TaskSummary
 	orphans []string
 }
 
 // taskCensusCache memoizes sessionTaskCensus against updates.jsonl's
-// (size, mtime). ListSessions used to re-parse every session's whole
+// identity, size and mtime. ListSessions used to re-parse every session's whole
 // timeline on every call: 30 sessions / 92 MB took ~0.5 s, and every
 // sessions_changed event paid it again. The badge is derived data — a cache
-// hit costs one stat per session.
+// hit skips scanning the verified file.
 //
 // The cache is bounded by the roster, except that a deleted session file's
 // entry is dropped on the next stat failure (see sessionTaskCensusCached).
@@ -451,23 +454,23 @@ type taskCensusCache struct {
 	entries map[string]*censusEntry
 }
 
-func (tc *taskCensusCache) get(path string, size int64, mod time.Time) (TaskSummary, []string, bool) {
+func (tc *taskCensusCache) get(path string, file os.FileInfo) (TaskSummary, []string, bool) {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 	ent, ok := tc.entries[path]
-	if !ok || ent.size != size || !ent.modTime.Equal(mod) {
+	if !ok || !sameHistoryFile(ent.file, file) {
 		return TaskSummary{}, nil, false
 	}
 	return ent.sum, ent.orphans, true
 }
 
-func (tc *taskCensusCache) put(path string, size int64, mod time.Time, sum TaskSummary, orphans []string) {
+func (tc *taskCensusCache) put(path string, file os.FileInfo, sum TaskSummary, orphans []string) {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 	if tc.entries == nil {
 		tc.entries = make(map[string]*censusEntry)
 	}
-	tc.entries[path] = &censusEntry{size: size, modTime: mod, sum: sum, orphans: orphans}
+	tc.entries[path] = &censusEntry{file: file, sum: sum, orphans: orphans}
 }
 
 // drop forgets path after its file disappeared.
@@ -477,7 +480,7 @@ func (tc *taskCensusCache) drop(path string) {
 	delete(tc.entries, path)
 }
 
-// sessionTaskCensusCached is sessionTaskCensus with the (size, mtime) cache.
+// sessionTaskCensusCached is sessionTaskCensus with a per-file cache.
 // A genuinely missing file drops its cached entry; other stat errors return
 // the zero summary without touching the cache.
 func (b *Bridge) sessionTaskCensusCached(grokHome, cwd, sessionID string) (TaskSummary, []string) {
@@ -485,22 +488,26 @@ func (b *Bridge) sessionTaskCensusCached(grokHome, cwd, sessionID string) (TaskS
 	if path == "" {
 		return TaskSummary{}, nil
 	}
-	st, err := os.Stat(path)
+	f, err := openActivityFile(path, path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			b.census.drop(path)
 		}
 		return TaskSummary{}, nil
 	}
-	size, mod := st.Size(), st.ModTime()
-	if sum, orphans, ok := b.census.get(path, size, mod); ok {
-		return sum, orphans
-	}
-	sum, orphanPaths, err := scanTaskCensus(path)
+	defer f.Close()
+	st, err := f.Stat()
 	if err != nil {
 		return TaskSummary{}, nil
 	}
-	b.census.put(path, size, mod, sum, orphanPaths)
+	if sum, orphans, ok := b.census.get(path, st); ok {
+		return sum, orphans
+	}
+	sum, orphanPaths, err := readTaskCensus(f)
+	if err != nil {
+		return TaskSummary{}, nil
+	}
+	b.census.put(path, st, sum, orphanPaths)
 	return sum, orphanPaths
 }
 

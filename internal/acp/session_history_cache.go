@@ -3,18 +3,22 @@ package acp
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"sync"
-	"time"
 )
 
 // ── 归一化视图缓存 ──────────────────────────────────────────────────────
 
-// historyCacheEntry 按 (size, mtime) 失效的缓存条目；只存行级元数据，
+// historyCacheEntry 按文件身份、大小和修改时间失效。只存行级元数据，
 // 不缓存信封内容（信封每次按窗口从文件现读）。
 type historyCacheEntry struct {
-	size    int64
-	modTime time.Time
-	view    *normalizedHistory
+	file os.FileInfo
+	view *normalizedHistory
+}
+
+// A restored or atomically replaced history can retain both size and mtime.
+func sameHistoryFile(a, b os.FileInfo) bool {
+	return a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && os.SameFile(a, b)
 }
 
 // historyCache 缓存会话 updates.jsonl 的归一化视图。Bridge 持有一个
@@ -24,45 +28,51 @@ type historyCache struct {
 	entries map[string]*historyCacheEntry
 }
 
-// get 命中返回视图；未命中或 (size, mtime) 已变化返回 false。
-func (hc *historyCache) get(path string, size int64, mod time.Time) (*normalizedHistory, bool) {
+func (hc *historyCache) get(path string, file os.FileInfo) (*normalizedHistory, bool) {
 	hc.mu.Lock()
 	defer hc.mu.Unlock()
-	if ent, ok := hc.entries[path]; ok && ent.size == size && ent.modTime.Equal(mod) {
+	if ent, ok := hc.entries[path]; ok && sameHistoryFile(ent.file, file) {
 		return ent.view, true
 	}
 	return nil, false
 }
 
-func (hc *historyCache) put(path string, size int64, mod time.Time, view *normalizedHistory) {
+func (hc *historyCache) put(path string, file os.FileInfo, view *normalizedHistory) {
 	hc.mu.Lock()
 	defer hc.mu.Unlock()
 	if hc.entries == nil {
 		hc.entries = make(map[string]*historyCacheEntry)
 	}
-	hc.entries[path] = &historyCacheEntry{size: size, modTime: mod, view: view}
+	hc.entries[path] = &historyCacheEntry{file: file, view: view}
 }
 
-// normalizedSessionHistory 返回该会话 updates.jsonl 的归一化视图（带
-// (size, mtime) 缓存）。ok=false = 触发回退（文件不可读 / 没有任何带
-// agentTimestampMs 的信封），调用方走 agent RPC 透传。
+// 直播恢复工具调用时只需要视图，分页还要在同一文件上读取信封。
 func (b *Bridge) normalizedSessionHistory(path string) (*normalizedHistory, bool) {
-	st, err := os.Stat(path)
-	if err != nil || st.IsDir() {
-		return nil, false
-	}
-	size, mod := st.Size(), st.ModTime()
-
-	if view, ok := b.hist.get(path, size, mod); ok {
-		return view, true
-	}
-
-	view, err := buildNormalizedHistory(path)
+	f, err := openSessionFile(filepath.Dir(path), path)
 	if err != nil {
 		return nil, false
 	}
+	defer f.Close()
+	return b.normalizedHistoryFile(f)
+}
 
-	b.hist.put(path, size, mod, view)
+func (b *Bridge) normalizedHistoryFile(f *os.File) (*normalizedHistory, bool) {
+	st, err := f.Stat()
+	if err != nil {
+		return nil, false
+	}
+	if view, ok := b.hist.get(f.Name(), st); ok {
+		return view, true
+	}
+	meta, err := scanUpdateLineMeta(f, false)
+	if err != nil {
+		return nil, false
+	}
+	view, err := normalizeHistory(f.Name(), meta)
+	if err != nil {
+		return nil, false
+	}
+	b.hist.put(f.Name(), st, view)
 	return view, true
 }
 
