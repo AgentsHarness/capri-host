@@ -30,7 +30,8 @@ func (driver Driver) Info() capri.RuntimeInfo {
 		capri.Images: true, capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.Steer: true, capri.FollowUp: true, capri.InteractiveQuestions: true, capri.Permissions: driver.ApprovalExtension != "",
 		capri.ContextUsageCap: true, capri.SessionUsage: true, capri.ModelPreview: true,
 		capri.Commands: true, "shell": true, capri.ModelPreference: true, capri.Compact: true, capri.Clone: true, capri.Fork: true,
-		capri.BranchTree: true, "queueEdit": true, "queueClear": true, "fileSearch": true, "gitDiff": true,
+		capri.BranchTree: true, capri.HostQueue: true, capri.QueueEdit: true, capri.QueueClear: true,
+		capri.QueueRemove: true, capri.QueueReorder: true, capri.QueueInterject: true, "fileSearch": true, "gitDiff": true,
 	}}
 }
 

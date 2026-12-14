@@ -137,6 +137,9 @@ func (s *Server) handleInterject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 text"})
 		return
 	}
+	if !s.allowQueue(w, capri.QueueRequest{Target: capri.Target{SessionID: body.SessionID}}, capri.Interject) {
+		return
+	}
 	params := sessionKey(grokapi.WireSessionID, body.SessionID)
 	params["text"] = body.Text
 	s.xaiCall(w, r, "x.ai/interject", params)

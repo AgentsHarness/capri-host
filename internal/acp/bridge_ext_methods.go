@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -77,6 +78,9 @@ func (b *Bridge) XaiNotify(ctx context.Context, method string, params map[string
 			}
 			params[k] = sid
 		}
+	}
+	if strings.HasPrefix(method, "x.ai/queue/") {
+		return b.notifyQueue(method, params)
 	}
 	if err := b.write(map[string]any{
 		kJSONRPC: "2.0",

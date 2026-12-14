@@ -50,6 +50,9 @@ func TestXaiNotificationTypedEvents(t *testing.T) {
 			if ev["type"] != c.want {
 				t.Fatalf("event type = %v, want %s", ev["type"], c.want)
 			}
+			if c.want == "queue_changed" {
+				params["queueRevision"] = uint64(1)
+			}
 			if !reflect.DeepEqual(ev["params"], params) {
 				t.Errorf("params = %v, want verbatim %v", ev["params"], params)
 			}

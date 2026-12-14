@@ -112,7 +112,7 @@ func TestIndependentBranchCapabilities(t *testing.T) {
 			}
 			info := host.Snapshot().Runtimes[0]
 			for _, key := range []string{capri.Fork, capri.BranchTree, capri.Clone, capri.WorktreeResume, capri.RewindFiles} {
-				if enabled, ok := info.Capabilities[key]; !ok || enabled != (key == capability) || info.CapabilityVersion != 5 {
+				if enabled, ok := info.Capabilities[key]; !ok || enabled != (key == capability) || info.CapabilityVersion != capri.CapabilityVersion {
 					t.Fatal(info)
 				}
 			}

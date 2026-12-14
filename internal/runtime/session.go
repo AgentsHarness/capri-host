@@ -36,6 +36,10 @@ type session struct {
 	compactAt     time.Time
 	manual        *manualCompact
 	queue         []queueEntry
+	queueRevision uint64
+	settledIDs    []string
+	drainedSteers []string
+	clearing      bool
 	settling      bool
 	cancelSettled bool
 	hosted        bool
@@ -53,8 +57,11 @@ type session struct {
 }
 
 func (manager *Manager) newSession(record Record) *session {
-	native, _ := manager.drivers[record.Runtime].(protocol.NativeHistory)
-	return &session{manager: manager, record: record, nativeHistory: native, seen: map[string]bool{}, pending: map[string]dialog{}}
+	driver := manager.drivers[record.Runtime]
+	native, _ := driver.(protocol.NativeHistory)
+	return &session{manager: manager, record: record, nativeHistory: native,
+		hosted: driver != nil && driver.Info().Capabilities[capri.HostQueue],
+		seen:   map[string]bool{}, pending: map[string]dialog{}}
 }
 
 func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool) {
@@ -126,7 +133,13 @@ func (current *session) open(ctx context.Context) error {
 		return err
 	}
 	current.peer = peer
-	_, current.hosted = peer.(protocol.HostQueue)
+	// Older drivers opted into HostQueue through their peer interface.
+	if _, declared := driver.Info().Capabilities[capri.HostQueue]; !declared {
+		_, current.hosted = peer.(protocol.HostQueue)
+		if current.hosted {
+			current.manager.legacyQueues.Store(current.record.Runtime, true)
+		}
+	}
 	detach := make(chan struct{})
 	current.detach = detach
 	oldModel, oldEffort := current.record.Model, current.record.Effort
@@ -200,6 +213,7 @@ func promptText(prompt protocol.Prompt) string {
 }
 
 func (current *session) queueChanged() {
+	current.queueRevision++
 	current.publish(capri.Event{"type": "queue_changed", "params": current.queueState()})
 }
 
@@ -234,6 +248,13 @@ func (current *session) begin(prompt protocol.Prompt) {
 
 func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
 	steer := prompt.Behavior == capri.Steer
+	// The interjection ID identifies the whole message. Keep the original
+	// block boundaries in history, but publish one live text event per ID.
+	if text := promptText(prompt); steer && text != "" {
+		current.publish(capri.Event{"type": "session_interjection", "params": map[string]any{
+			"sessionId": current.record.ID, "interjectionId": prompt.ID, "text": text,
+		}})
+	}
 	for _, block := range prompt.Blocks {
 		update := map[string]any{"sessionUpdate": "user_message_chunk", "content": block}
 		if steer {
@@ -242,16 +263,10 @@ func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
 		current.appendUpdate(update, stamp)
 		if block["type"] == "image" {
 			current.publish(capri.Event{"type": "image", "role": "user", "data": block["data"], "mimeType": block["mimeType"]})
-		} else if text, _ := block["text"].(string); text != "" {
-			if steer {
-				current.publish(capri.Event{"type": "session_interjection", "params": map[string]any{
-					"sessionId": current.record.ID, "interjectionId": prompt.ID, "text": text,
-				}})
-			} else {
-				meta, _ := block["_meta"].(map[string]any)
-				_, shell := meta["bash_command"].(string)
-				current.publish(capri.Event{"type": "user_chunk", "text": text, "streamStartMs": current.started, "isShell": shell})
-			}
+		} else if text, _ := block["text"].(string); !steer && text != "" {
+			meta, _ := block["_meta"].(map[string]any)
+			_, shell := meta["bash_command"].(string)
+			current.publish(capri.Event{"type": "user_chunk", "text": text, "streamStartMs": current.started, "isShell": shell})
 		}
 	}
 }
@@ -283,6 +298,7 @@ func (current *session) completeTurn(reason, message string) {
 	current.record.Updated = now.UnixMilli()
 	current.refreshNativeSize()
 	id := current.active.ID
+	current.markSettled(id)
 	meta := map[string]any{"promptId": id, "agentTimestampMs": now.UnixMilli()}
 	update := map[string]any{"sessionUpdate": "turn_completed", "prompt_id": id, "stop_reason": reason, "elapsed_ms": now.UnixMilli() - current.started}
 	if message != "" {
@@ -293,6 +309,7 @@ func (current *session) completeTurn(reason, message string) {
 	current.publish(capri.Event{"type": "turn_completed", "update": update, "meta": meta, "stopReason": reason})
 	current.publish(capri.Event{"type": "done", "stopReason": reason, "meta": meta})
 	current.active = nil
+	current.drainedSteers = nil
 	current.endReplay()
 }
 
@@ -416,8 +433,12 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		}
 		current.publish(capri.Event{"type": string(event.Type), key: update})
 	case protocol.SteerDrained:
-		if current.hosted && !current.settling && event.Drained > 0 {
+		if current.hosted && !current.settling && !current.clearing && event.Drained > 0 {
 			n := min(current.steerCount(), event.Drained)
+			current.noteDrained(n)
+			for _, row := range current.queue[:n] {
+				current.markSettled(row.ID)
+			}
 			current.queue = slices.Delete(current.queue, 0, n)
 			current.queueChanged()
 		}
@@ -426,6 +447,9 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 	case protocol.Failed, protocol.Cancelled, protocol.Done:
 		if current.settling {
 			return
+		}
+		if current.cancelSettled {
+			event.Type = protocol.Cancelled
 		}
 		if current.hosted && len(current.queue) > 0 {
 			// The stdout reader also delivers RPC replies; don't block it on op or Start.
@@ -463,6 +487,21 @@ func (current *session) start(ctx context.Context, prompt protocol.Prompt) error
 		current.mu.Unlock()
 		return errors.New("进程已退出")
 	}
+	if prompt.Behavior != "" && prompt.Behavior != capri.Steer && prompt.Behavior != capri.FollowUp {
+		current.mu.Unlock()
+		return protocol.ErrInvalid
+	}
+	if current.active != nil || prompt.Behavior != "" {
+		behavior := cmp.Or(prompt.Behavior, capri.FollowUp)
+		if !current.queueCapabilities()[behavior] {
+			current.mu.Unlock()
+			return unsupported
+		}
+		if behavior == capri.Steer && (current.active == nil || current.settling) {
+			current.mu.Unlock()
+			return protocol.ErrBusy
+		}
+	}
 	current.seen[prompt.ID] = true
 	if current.active != nil {
 		hosted := current.hosted
@@ -477,7 +516,7 @@ func (current *session) start(ctx context.Context, prompt protocol.Prompt) error
 				}
 			}
 		}
-		if prompt.Behavior != capri.Steer || current.settling {
+		if prompt.Behavior != capri.Steer {
 			prompt.Behavior = capri.FollowUp
 		}
 		index := len(current.queue)
@@ -568,23 +607,27 @@ func (manager *Manager) CancelWithMeta(id string, meta map[string]any) {
 		return
 	}
 	current.mu.Lock()
+	if current.settling {
+		current.cancelSettled = true
+		current.mu.Unlock()
+		return
+	}
 	if current.manual != nil {
 		current.manual.cancel()
 		current.mu.Unlock()
 		return
+	}
+	target := current.active
+	if target != nil {
+		current.cancelSettled = true
 	}
 	current.mu.Unlock()
 	current.op.Lock()
 	defer current.endOp()
 	current.mu.Lock()
 	peer, active := current.peer, current.active
-	if current.settling {
-		current.cancelSettled = true
-		current.mu.Unlock()
-		return
-	}
 	current.mu.Unlock()
-	if peer != nil && active != nil {
+	if peer != nil && active != nil && active == target {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := peer.Cancel(ctx); err != nil {

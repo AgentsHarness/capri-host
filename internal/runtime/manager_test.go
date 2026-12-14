@@ -28,7 +28,7 @@ type testPeer struct {
 }
 
 func (driver *testDriver) Info() capri.RuntimeInfo {
-	return capri.RuntimeInfo{ID: driver.kind, Name: driver.kind, Available: true}
+	return capri.RuntimeInfo{ID: driver.kind, Name: driver.kind, Available: true, Capabilities: map[string]bool{capri.FollowUp: true, capri.Steer: true}}
 }
 func (driver *testDriver) Open(_ context.Context, record protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
 	peer := &testPeer{opened: record, done: make(chan struct{}), emit: sink.Emit, ask: sink.Ask}

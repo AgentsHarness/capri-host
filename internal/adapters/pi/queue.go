@@ -3,6 +3,7 @@ package pi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -41,11 +42,15 @@ func (connection *peer) Steer(ctx context.Context, prompt protocol.Prompt) (bool
 	}
 	command, err := promptCommand(prompt)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %v", protocol.ErrInvalid, err)
 	}
 	command["type"] = "steer"
 	delete(command, "streamingBehavior")
 	reply, err := connection.Call(ctx, command)
+	var rejected *stdio.Rejection
+	if errors.As(err, &rejected) {
+		return false, fmt.Errorf("%w: %v", protocol.ErrConflict, err)
+	}
 	if err != nil {
 		return false, err
 	}

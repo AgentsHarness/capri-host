@@ -39,9 +39,34 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.SessionID != "" {
-		if state := s.bridge.SessionStateOf(body.SessionID); state != nil && state.Compacting {
+		state := s.bridge.SessionStateOf(body.SessionID)
+		if state != nil && state.Compacting {
 			writeProtocolError(w, protocol.ErrBusy)
 			return
+		}
+		behavior, _ := body.Meta["streamingBehavior"].(string)
+		if behavior != "" && behavior != capri.FollowUp && behavior != capri.Steer {
+			writeProtocolError(w, protocol.ErrInvalid)
+			return
+		}
+		if behavior != "" || state != nil && state.Busy {
+			if behavior == "" {
+				behavior = capri.FollowUp
+			}
+			if !s.allowQueue(w, capri.QueueRequest{Target: capri.Target{SessionID: body.SessionID}}, behavior) {
+				return
+			}
+			if s.managed(body.SessionID) && s.promptFn == nil {
+				// This is admission to a queue, not a wait for turn completion.
+				// Serialize against settlement and expose a definite rejection.
+				_, _, err := s.bridge.PromptWithOpts(context.WithoutCancel(r.Context()), body.SessionID, body.Blocks, body.PromptOpts)
+				if err != nil {
+					writeAgentError(w, "prompt", err)
+					return
+				}
+				writeJSON(w, 200, map[string]any{"ok": true})
+				return
+			}
 		}
 	}
 	// 受理即返回：POST 只确认"已受理"（{ok:true}），回合在后台跑，结果

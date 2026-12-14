@@ -345,6 +345,7 @@ func (b *Bridge) resetProcessRoster(reason string, expected *exec.Cmd) (string, 
 	// Agent 进程已死：队列是 agent 内存态，重启即清空 —— 快照缓存
 	// 一并作废，避免 /api/queue/status 回放过期队列。
 	b.queueSnapshots = nil
+	b.queueEdits = nil
 	// 重试去重记忆随 agent 进程一起作废：上一个进程里的回合已经不存在，
 	// 此时 FE 的重试应当真的跑一次，而不是被当成重复静默吞掉。
 	b.promptedIDs = nil

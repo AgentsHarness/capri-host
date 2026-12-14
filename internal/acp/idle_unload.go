@@ -266,6 +266,7 @@ func (b *Bridge) markUnloadedLocked(sessionID string) {
 	b.closeTurnLocked(sessionID)
 	if b.queueSnapshots != nil {
 		delete(b.queueSnapshots, sessionID)
+		delete(b.queueEdits, sessionID)
 	}
 	if b.usageLastUsed != nil {
 		delete(b.usageLastUsed, sessionID)

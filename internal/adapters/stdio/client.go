@@ -21,6 +21,12 @@ import (
 
 type Object = map[string]any
 
+// Rejection is an explicit negative RPC reply. A transport error has no
+// such guarantee and a caller must not assume that the write was rejected.
+type Rejection struct{ Message string }
+
+func (e *Rejection) Error() string { return e.Message }
+
 func Text(value any) string { text, _ := value.(string); return text }
 func Map(value any) Object  { obj, _ := value.(Object); return obj }
 func List(value any) []any  { list, _ := value.([]any); return list }
@@ -170,7 +176,7 @@ func (client *Client) BeginCall(ctx context.Context, frame Object) (wait func(co
 				if strings.TrimSpace(message) == "" {
 					message = "Agent 拒绝了请求"
 				}
-				return nil, errors.New(message)
+				return nil, &Rejection{Message: message}
 			}
 			if reply["type"] == "response" {
 				return Map(reply["data"]), nil

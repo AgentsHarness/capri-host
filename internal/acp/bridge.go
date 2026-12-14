@@ -159,6 +159,8 @@ type Bridge struct {
 	// forever. Every forwarded queue_changed is stashed here and served on
 	// demand via /api/queue/status for the FE to re-align after load.
 	queueSnapshots map[string]map[string]any
+	queueRevision  uint64
+	queueEdits     map[string]map[string]int64
 
 	// promptedIDs remembers recently accepted promptIds (prompt opts
 	// Meta["promptId"], minted by the FE per turn) so a client retrying a

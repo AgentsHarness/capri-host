@@ -86,6 +86,8 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 		switch r.URL.Path {
 		case capri.BranchPath, capri.RewindPath, capri.WorktreeResumePath, "/api/session-fork", "/api/rewind-execute",
 			capri.PromptPath, capri.CompactPath, "/api/compact", capri.CreatePath, capri.SetModelPath,
+			capri.CancelPath, "/api/interject", "/api/queue/edit", "/api/queue/remove", "/api/queue/clear",
+			"/api/queue/reorder", "/api/queue/interject", "/api/queue/hold-edit", "/api/queue/release-edit",
 			"/api/skills/toggle", "/api/hooks/action",
 			"/api/set-default-model", "/api/custom-model", "/api/custom-model-delete", "/api/set-model-filters":
 			// The local owner can switch routes between attempts. Match the

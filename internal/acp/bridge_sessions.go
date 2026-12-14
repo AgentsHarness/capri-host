@@ -697,6 +697,7 @@ func (b *Bridge) forgetSessionLocked(sessionID string) {
 	}
 	if b.queueSnapshots != nil {
 		delete(b.queueSnapshots, sessionID)
+		delete(b.queueEdits, sessionID)
 	}
 	if b.usageLastUsed != nil {
 		delete(b.usageLastUsed, sessionID)

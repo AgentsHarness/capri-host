@@ -24,6 +24,13 @@ type queuePeer struct {
 	clear   func() (int, error)
 }
 
+func (d *queueDriver) Info() capri.RuntimeInfo {
+	info := d.testDriver.Info()
+	for _, key := range []string{capri.HostQueue, capri.QueueEdit, capri.QueueRemove, capri.QueueReorder, capri.QueueClear, capri.QueueInterject} {
+		info.Capabilities[key] = true
+	}
+	return info
+}
 func (d *queueDriver) Open(ctx context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
 	peer, result, err := d.testDriver.Open(ctx, opts, sink)
 	d.p = &queuePeer{testPeer: peer.(*testPeer), started: make(chan protocol.Prompt, 10), steered: make(chan protocol.Prompt, 10)}
@@ -205,7 +212,7 @@ func TestHostQueueSteerAndLateImage(t *testing.T) {
 	for _, kind := range []string{"session_interjection", "image"} {
 		select {
 		case event := <-events:
-			if event["type"] != kind || kind == "image" && event["data"] != "BBB" {
+			if event["type"] != kind || kind == "image" && event["data"] != "BBB" || kind == "session_interjection" && event["params"].(map[string]any)["interjectionId"] != "b" {
 				t.Fatal(event)
 			}
 		case <-time.After(time.Second):
@@ -258,5 +265,135 @@ func TestHostQueuePauseOnCancelOrError(t *testing.T) {
 				t.Fatal(got)
 			}
 		})
+	}
+}
+
+func TestDeliveryBeforeClearReceipt(t *testing.T) {
+	for _, settle := range []bool{false, true} {
+		t.Run(fmt.Sprintf("settling=%t", settle), func(t *testing.T) {
+			m, id, p := queueFixture(t)
+			queuedImage(t, m, id, "first", "A")
+			if err := m.ControlQueue(t.Context(), id, protocol.QueueCommand{Action: "interject", ID: "first"}); err != nil {
+				t.Fatal(err)
+			}
+			first := nextQueued(t, p.steered)
+			events, unsubscribe := m.Subscribe()
+			defer unsubscribe()
+			p.clear = func() (int, error) {
+				p.emit(protocol.Event{Type: protocol.SteerDrained, Drained: 1})
+				p.emit(protocol.Event{Type: protocol.Dequeue, Steered: first.Blocks})
+				return 0, nil
+			}
+			if settle {
+				p.emit(protocol.Event{Type: protocol.Done})
+				waitQueueIdle(t, m, id)
+			} else if err := m.ControlQueue(t.Context(), id, protocol.QueueCommand{Action: "clear"}); err != nil {
+				t.Fatal(err)
+			}
+			current, _ := m.lookup(id)
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			if len(current.drainedSteers) != 0 || len(current.queue) != 0 || len(p.started) > 0 {
+				t.Fatal("ghost delivery", current.drainedSteers, current.queue)
+			}
+			for {
+				select {
+				case event := <-events:
+					if event["type"] != "session_interjection" {
+						continue
+					}
+					if event["params"].(map[string]any)["interjectionId"] != "first" {
+						t.Fatal(event)
+					}
+					return
+				case <-time.After(time.Second):
+					t.Fatal("missing delivery")
+				}
+			}
+		})
+	}
+}
+
+func TestHostedSteerTimeoutNeverReplays(t *testing.T) {
+	m, id, p := queueFixture(t)
+	queuedImage(t, m, id, "keep", "A")
+	queuedImage(t, m, id, "maybe", "B")
+	p.steer = func() (bool, error) { return false, context.DeadlineExceeded }
+	if err := m.ControlQueue(t.Context(), id, protocol.QueueCommand{Action: "interject", ID: "maybe"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	p.emit(protocol.Event{Type: protocol.Done})
+	rows := m.QueueStatus(id)["entries"].([]any)
+	if len(p.started) != 0 || len(p.steered) != 1 || len(rows) != 1 || rows[0].(map[string]any)["id"] != "keep" {
+		t.Fatal(rows)
+	}
+}
+
+type capabilityDriver struct {
+	queueDriver
+	caps map[string]bool
+}
+
+func (d *capabilityDriver) Info() capri.RuntimeInfo {
+	return capri.RuntimeInfo{ID: "custom", Name: "custom", Available: true, Capabilities: d.caps}
+}
+
+func TestManagedQueueNegotiation(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		follow, steer, legacy bool
+	}{
+		{"follow", true, false, false}, {"steer", false, true, false}, {"both", true, true, false}, {"none", false, false, false}, {"legacy", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			caps := map[string]bool{capri.FollowUp: tc.follow, capri.Steer: tc.steer, capri.QueueEdit: true, capri.QueueRemove: false}
+			if !tc.legacy {
+				caps[capri.HostQueue] = true
+			}
+			d := &capabilityDriver{caps: caps}
+			m := newTestManager(dir, d)
+			t.Cleanup(m.Shutdown)
+			id := createForTest(t, m, "custom", dir)
+			sendForTest(t, m, id, "running")
+			<-d.p.started
+			info := m.Snapshot().Runtimes[0]
+			for key, want := range map[string]bool{capri.HostQueue: tc.follow || tc.steer, capri.FollowUp: tc.follow, capri.Steer: tc.steer, capri.QueueEdit: tc.follow, capri.QueueRemove: false, capri.QueueReorder: tc.legacy, capri.QueueEditLock: false} {
+				if got := info.Capabilities[key]; got != want || (m.QueueAccess(id, "custom", dir, key) == nil) != want {
+					t.Fatalf("%s want %t, advertised %v", key, want, info)
+				}
+			}
+			if m.QueueAccess(id, "other", dir, "status") == nil || m.QueueAccess(id, "custom", dir+"-bad", "status") == nil {
+				t.Fatal("wrong owner")
+			}
+			for _, behavior := range []string{capri.FollowUp, capri.Steer} {
+				_, _, err := m.PromptWithOpts(t.Context(), id, []capri.ContentBlock{{"type": "text", "text": "same"}}, capri.PromptOpts{Meta: map[string]any{"promptId": behavior, "streamingBehavior": behavior}})
+				if (err == nil) != caps[behavior] {
+					t.Fatalf("%s %v", behavior, err)
+				}
+			}
+			if len(d.p.started) > 0 || (len(d.p.steered) == 1) != tc.steer {
+				t.Fatal("wrong delivery count")
+			}
+		})
+	}
+}
+
+func TestCancelDuringAdvancePausesFollowUps(t *testing.T) {
+	m, id, p := queueFixture(t)
+	queuedImage(t, m, id, "steer", "A")
+	queuedImage(t, m, id, "later", "B")
+	if err := m.ControlQueue(t.Context(), id, protocol.QueueCommand{Action: "interject", ID: "steer"}); err != nil {
+		t.Fatal(err)
+	}
+	p.clear = func() (int, error) {
+		m.CancelWithMeta(id, nil)
+		return 1, nil
+	}
+	p.emit(protocol.Event{Type: protocol.Done})
+	waitQueueIdle(t, m, id)
+	rows := m.QueueStatus(id)["entries"].([]any)
+	if len(p.started) != 0 || len(rows) != 2 || rows[0].(map[string]any)["id"] != "steer" || rows[1].(map[string]any)["id"] != "later" {
+		t.Fatal(rows)
 	}
 }

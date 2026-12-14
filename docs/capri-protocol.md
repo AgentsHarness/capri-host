@@ -11,7 +11,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
-`wire/session` 中的 `requests.go`、`host.go`、`runtime.go`、`history.go`、`session.go` 和 `usage.go` 定义路径、JSON 字段、可选性和单位。新增字段保持向后兼容。客户端应容忍未知字段、事件和能力键。驱动 SPI 当前位于 Go 的 `internal` 目录中，接入方式是随 Host 编译。
+`wire/session` 中的 `requests.go`、`host.go`、`runtime.go`、`queue.go`、`history.go`、`session.go` 和 `usage.go` 定义路径、JSON 字段、可选性和单位。新增字段保持向后兼容。客户端应容忍未知字段、事件和能力键。驱动 SPI 当前位于 Go 的 `internal` 目录中，接入方式是随 Host 编译。
 
 ## 从一个最小会话开始
 
@@ -60,11 +60,30 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 `commands`、`shell`、`modelPreference`、`compact`、`clone`、`fork`、`branchTree`、`queueEdit`、`queueClear` 分别控制运行时入口。`shell` 仅接受单一文本块，块的 `_meta.bash_command` 与 `text` 必须一致。
 
-托管队列使用 `queue_changed` 和 `queue/status` 的 `hostQueue: true`，条目带 `behavior`、`version` 和 `imageCount`。沿用 `queue/edit`、`queue/remove`、`queue/reorder`、`queue/interject`、`queue/clear`，传入显式 `sessionId`。托管的 `followUp` 可编辑，已交付给原生队列的 `steer` 固定在前部。新回合先广播带 `runningPromptId` 的快照，再广播 `busy` 和输入回显。
+### 队列与运行中引导
+
+`capabilityVersion >= 6` 时，每项操作都需运行时显式支持。`hostQueue` 标明 Host 托管普通待发消息。原生后端保有自己的身份、排队顺序、锁和生命周期。普通 `Peer` 也可通过 `Start` 和 `Dequeue` 自行消费忙时输入。Host 按实际会话归属校验能力，拒绝跨运行时或目录的请求。访客不能读取队列或写入。新客户端在设备握手完成、目录匹配且会话可写时开放相应入口。
+
+| 操作 | 原生队列 | Host 托管 `followUp` | 已提交的 `steer` |
+| --- | --- | --- | --- |
+| 忙时 Enter | `followUp`，按原生偏好处理 | `followUp` 等待当前回合结束 | `steer` 注入当前回合 |
+| Ctrl+L 新输入 | `interject` 走 `/api/interject`，只传正文 | 有 `steer` 时走 `prompt`，允许模型支持的图片 | 新 ID，原行保持只读 |
+| 编辑、删除、排序 | `queueEdit`、`queueRemove`、`queueReorder` 独立授权 | 同名能力，编辑只改正文，保留块元信息和图片 | 固定在队首，不能单独改动 |
+| 立即发送已有行 | `queueInterject`，由提供者决定交接 | `queueInterject`，忙时还需 `steer`，空闲时以原 ID 开始 | 禁止再次提升 |
+| 清空 | `queueClear` 交给原生队列 | `queueClear` 清除待发消息 | 清除尚未送达的部分 |
+| 锁定与释放 | `queueEditLock` 控制 `hold-edit`、`release-edit` | 无 | 无 |
+
+`POST /api/prompt` 的 `meta.promptId` 与幂等键一致，单次引导带 `meta.streamingBehavior: "steer"`。只支持一种忙时行为时选用该行为，两种都支持时按设备与运行时保存偏好，`nativeFollowUpPreference` 使用原生设置。均未声明时保留草稿。Ctrl+Enter 先取消当前回合，确认原回合结束且视图仍匹配后才发新输入。托管队列在取消和失败时暂停。Host 只在运行时明确清退尚未送达的引导后，才可按能力转成普通待发消息。清空与实际送达交错时，按原先的 FIFO 身份关联 `session_interjection.interjectionId` 和实际送达的图片块。
+
+`POST /api/queue/status` 与 `queue_changed` 使用相同快照，`queue: null` 表示尚无权威快照，`entries: []` 表示队列为空。`queueRevision` 在同一进程和会话内递增。切换设备、连接代次、运行时、会话或目录后重新对账。托管条目有 `behavior`、`version`、`imageCount` 和 `editable`，多正文块及命令行仅保留原内容。新回合先广播 `runningPromptId`，再发 `busy` 和输入回显。托管快照的 `settledPromptIds` 只保留最近 64 个已处理的身份。Host 内存队列随进程结束清除。
+
+`queue/edit`、`queue/remove` 和 `queue/interject` 传 `sessionId`、`id` 和快照中的 `expectedVersion`，包括原生初始版本 0。两标签争用时，已生效或等待通知确认的版本返回 409。原生通知的 200 只确认写入，后续快照确认结果。`queue/reorder` 传完整 `ids`，`queue/clear` 作用于目标会话。所有写操作重试复用原 URI、原请求体和幂等键，所有者的直连与 Hub 路径共享幂等结果。交付未知先回读快照或核对历史，按 ID 对账，同文输入分别保留。明确拒绝才允许本地修改并手动发送。
+
+旧 FE 可省略 `expectedVersion`，相应请求仅具备原先的并发保护。旧 Host 以显式能力为先，早期 Pi 用 `queueEdit` 表示一组行操作，旧 Grok 沿用原生队列和锁，旧版没有 `queueRevision` 时客户端依赖当前视图的通知与拉取次序。旧驱动通过 `HostQueue` 接口选择托管且省略 `hostQueue` 时，Host 在首次打开该驱动后补充目录能力。显式 `false` 始终优先。
 
 ### Slash 命令目录
 
-直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
 
 历史定位取自 `list`、`tree` 或历史信封可选的 `branchEntryId`。`forkIncludesTurn` 控制选中回合的归属，`forkCommandClones` 保留已有 `/fork` 命令语义。`rewindConversation`、`rewindFiles`、`rewindAll` 独立协商。详见[分支与回退的语义矩阵、请求示例及兼容规则](branches.md)。
 

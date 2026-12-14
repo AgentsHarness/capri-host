@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,6 +18,15 @@ type queueEntry struct {
 	version int64
 }
 
+// Bound reconciliation history to this in-memory queue. A missing ID alone
+// does not distinguish a lost enqueue from a completed or removed prompt.
+func (current *session) markSettled(id string) {
+	current.settledIDs = append(current.settledIDs, id)
+	if len(current.settledIDs) > 64 {
+		current.settledIDs = current.settledIDs[1:]
+	}
+}
+
 func (current *session) queueState() map[string]any {
 	entries := make([]any, 0, len(current.queue))
 	hosted := current.hosted
@@ -30,10 +40,18 @@ func (current *session) queueState() map[string]any {
 				}
 			}
 			item["behavior"], item["version"], item["imageCount"] = next.Behavior, next.version, images
+			item["editable"] = next.Behavior == capri.FollowUp && next.editable()
 		}
 		entries = append(entries, item)
 	}
-	state := map[string]any{"sessionId": current.record.ID, "entries": entries}
+	state := map[string]any{"sessionId": current.record.ID, "entries": entries, "queueRevision": current.queueRevision}
+	if len(current.settledIDs) > 0 {
+		state["settledPromptIds"] = slices.Clone(current.settledIDs)
+	}
+	if hosted && current.peer != nil {
+		_, acceptsSteer := current.peer.(protocol.HostQueue)
+		state["steer"] = acceptsSteer
+	}
 	if hosted {
 		state["hostQueue"] = true
 	}
@@ -58,6 +76,12 @@ func (current *session) discardSteers() {
 	current.queue = slices.Delete(current.queue, 0, current.steerCount())
 }
 
+func (current *session) noteDrained(n int) {
+	for _, row := range current.queue[:n] {
+		current.drainedSteers = append(current.drainedSteers, row.ID)
+	}
+}
+
 func (current *session) dequeue(event protocol.Event) {
 	if current.hosted {
 		if len(event.Steered) == 0 {
@@ -66,7 +90,19 @@ func (current *session) dequeue(event protocol.Event) {
 		// A native message can still arrive after clear_queue. The delivered
 		// blocks are authoritative, never borrow a subsequent row's images.
 		current.flush()
-		current.publishInput(protocol.Prompt{ID: uniqueID("steer"), Behavior: capri.Steer, Blocks: event.Steered}, time.Now().UnixMilli())
+		id := uniqueID("steer")
+		if len(current.drainedSteers) > 0 {
+			id = current.drainedSteers[0]
+			current.drainedSteers = current.drainedSteers[1:]
+		} else if current.steerCount() > 0 {
+			// During a clear, the provider can report delivery before the
+			// RPC returns. Remove exactly this FIFO head from the candidates.
+			id = current.queue[0].ID
+			current.markSettled(id)
+			current.queue = slices.Delete(current.queue, 0, 1)
+			current.queueChanged()
+		}
+		current.publishInput(protocol.Prompt{ID: id, Behavior: capri.Steer, Blocks: event.Steered}, time.Now().UnixMilli())
 		return
 	}
 	if len(current.queue) == 0 {
@@ -75,6 +111,7 @@ func (current *session) dequeue(event protocol.Event) {
 	next := current.queue[0].Prompt
 	current.queue = slices.Delete(current.queue, 0, 1)
 	if next.Behavior == capri.Steer {
+		current.markSettled(next.ID)
 		current.flush()
 		current.queueChanged()
 		current.publishInput(next, time.Now().UnixMilli())
@@ -116,12 +153,18 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 			current.mu.Unlock()
 			return
 		}
-		if err != nil || removed != n || current.steerCount() != n {
+		n = current.steerCount()
+		if err != nil || removed != n {
 			current.finish("error", "无法确认引导消息是否已送达，已暂停后续队列")
 			current.mu.Unlock()
 			if err != nil {
 				current.stop()
 			}
+			return
+		}
+		if n > 0 && !current.queueCapabilities()[capri.FollowUp] {
+			current.finish("error", "引导未送达，当前运行时不支持后续排队")
+			current.mu.Unlock()
 			return
 		}
 		for i := range n {
@@ -162,7 +205,7 @@ func (current *session) sendSteer(ctx context.Context, peer protocol.HostQueue, 
 	if err == nil && queued {
 		return nil
 	}
-	if deadline.Err() != nil {
+	if err != nil && !errors.Is(err, protocol.ErrBusy) && !errors.Is(err, protocol.ErrInvalid) && !errors.Is(err, protocol.ErrUnsupported) && !errors.Is(err, protocol.ErrConflict) {
 		// Acceptance is unknown. Replaying it as a follow-up could double-send.
 		current.stop()
 		return err
@@ -174,13 +217,12 @@ func (current *session) sendSteer(ctx context.Context, peer protocol.HostQueue, 
 			continue
 		}
 		current.queue = slices.Delete(current.queue, i, i+1)
-		if err != nil {
-			original.Behavior = capri.FollowUp
-			if restore < 0 {
-				restore = len(current.queue) - current.steerCount()
-				current.publish(capri.Event{"type": "log", "text": fmt.Sprintf("引导失败，已改为排队：%v", err)})
-			}
+		if err != nil && restore >= 0 {
 			current.queue = slices.Insert(current.queue, current.steerCount()+restore, original)
+		} else if err != nil {
+			delete(current.seen, item.ID)
+		} else {
+			current.markSettled(item.ID)
 		}
 		current.queueChanged()
 		break
@@ -203,7 +245,7 @@ func (manager *Manager) ControlQueue(ctx context.Context, id string, command pro
 		current.mu.Unlock()
 		return missing
 	}
-	if !current.hosted {
+	if !current.hosted || !current.queueCapabilities()[command.Capability()] {
 		current.mu.Unlock()
 		return unsupported
 	}
@@ -214,20 +256,32 @@ func (manager *Manager) ControlQueue(ctx context.Context, id string, command pro
 		}
 		current.mu.Lock()
 	}
-	peer, ok := current.peer.(protocol.HostQueue)
-	if !ok && (current.peer != nil || command.Action == "interject") {
-		current.mu.Unlock()
-		return unsupported
-	}
+	peer, _ := current.peer.(protocol.HostQueue)
 	if command.Action == "clear" {
 		if peer != nil {
+			// clear_queue can itself emit queue_update before its reply.
+			// Only the RPC count identifies the cleared suffix. Earlier rows
+			// may already be on their way to message_start.
+			generation := current.generation
+			current.clearing = true
 			current.mu.Unlock()
 			deadline, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			if _, err := peer.ClearQueue(deadline); err != nil {
-				return err
-			}
+			removed, err := peer.ClearQueue(deadline)
+			cancel()
 			current.mu.Lock()
+			current.clearing = false
+			n := current.steerCount()
+			if generation != current.generation || err != nil || removed < 0 || removed > n {
+				current.mu.Unlock()
+				if err != nil {
+					return err
+				}
+				return protocol.ErrConflict
+			}
+			current.noteDrained(n - removed)
+		}
+		for _, row := range current.queue {
+			current.markSettled(row.ID)
 		}
 		current.queue = nil
 		current.queueChanged()
@@ -243,7 +297,7 @@ func (manager *Manager) ControlQueue(ctx context.Context, id string, command pro
 		return unsupported
 	}
 	index := slices.IndexFunc(current.queue, func(row queueEntry) bool { return row.ID == command.ID })
-	if index < 0 || command.ExpectedVersion != 0 && current.queue[index].version != command.ExpectedVersion {
+	if index < 0 || (command.CheckVersion || command.ExpectedVersion != 0) && current.queue[index].version != command.ExpectedVersion {
 		current.mu.Unlock()
 		return fmt.Errorf("%w：队列消息已变更或已出队", protocol.ErrConflict)
 	}
@@ -263,6 +317,7 @@ func (manager *Manager) ControlQueue(ctx context.Context, id string, command pro
 	case "edit":
 		current.queue[index] = item
 	case "remove":
+		current.markSettled(item.ID)
 		current.queue = slices.Delete(current.queue, index, index+1)
 	case "interject":
 		if current.settling {
@@ -272,6 +327,10 @@ func (manager *Manager) ControlQueue(ctx context.Context, id string, command pro
 		if current.active == nil {
 			current.queue[index] = item
 			return current.startQueued(index)
+		}
+		if peer == nil || !current.queueCapabilities()[capri.Steer] {
+			current.mu.Unlock()
+			return unsupported
 		}
 		first := current.steerCount()
 		item.Behavior = capri.Steer
@@ -309,30 +368,38 @@ func (current *session) reorder(ids []string) error {
 	return nil
 }
 
-func (item *queueEntry) edit(text string) error {
-	if strings.TrimSpace(text) == "" {
-		return protocol.ErrInvalid
-	}
-	blocks := make([]capri.ContentBlock, 0, len(item.Blocks)+1)
+func (item queueEntry) editable() bool {
 	seen := false
 	for _, block := range item.Blocks {
 		switch block["type"] {
 		case "text":
 			meta, _ := block["_meta"].(map[string]any)
 			if _, shell := meta["bash_command"]; shell || seen {
-				return unsupported
+				return false
 			}
 			seen = true
-			block = maps.Clone(block)
-			block["text"] = text
 		case "image":
 		default:
-			return unsupported
+			return false
 		}
-		blocks = append(blocks, block)
 	}
-	if !seen {
+	return true
+}
+
+func (item *queueEntry) edit(text string) error {
+	if strings.TrimSpace(text) == "" {
+		return protocol.ErrInvalid
+	}
+	if !item.editable() {
+		return unsupported
+	}
+	blocks := slices.Clone(item.Blocks)
+	index := slices.IndexFunc(blocks, func(block capri.ContentBlock) bool { return block["type"] == "text" })
+	if index < 0 {
 		blocks = slices.Insert(blocks, 0, capri.ContentBlock{"type": "text", "text": text})
+	} else {
+		blocks[index] = maps.Clone(blocks[index])
+		blocks[index]["text"] = text
 	}
 	item.Blocks = blocks
 	item.version++

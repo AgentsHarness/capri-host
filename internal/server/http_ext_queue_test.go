@@ -28,6 +28,8 @@ func TestQueueEndpointsSendNotifications(t *testing.T) {
 	t.Setenv(ACPHostFakeAgentRecordNotifs, notifPath)
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
+	wantOK(t, postJSON(t, s, "/api/session-load", `{"sessionId":"sess-B","cwd":"/tmp"}`))
+	wantOK(t, postJSON(t, s, "/api/session-load", `{"sessionId":"sess-new","cwd":"/ws"}`))
 
 	calls := []struct {
 		path string
@@ -126,17 +128,24 @@ func TestQueueEndpointsValidation(t *testing.T) {
 		t.Fatalf("no-session status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
 	}
 
-	// 无活动会话 + 显式 sessionId：通知带显式 id 直达，无需活动会话。
+	// An explicit ID must belong to a loaded native session.
 	s3, _ := newFakeAgentServer(t)
 	rec = postJSON(t, s3, "/api/queue/clear", `{"sessionId":"sess-B"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("no-session-with-explicit-sid status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("no-session-with-explicit-sid status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
 	}
 }
 
 type queueHTTPDriver struct{ minimalDriver }
 type queueHTTPPeer struct{ *minimalPeer }
 
+func (queueHTTPDriver) Info() capri.RuntimeInfo {
+	info := minimalDriver{}.Info()
+	for _, key := range []string{capri.FollowUp, capri.Steer, capri.HostQueue, capri.QueueEdit, capri.QueueRemove, capri.QueueReorder, capri.QueueClear, capri.QueueInterject} {
+		info.Capabilities[key] = true
+	}
+	return info
+}
 func (queueHTTPDriver) Open(_ context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
 	return &queueHTTPPeer{&minimalPeer{sink: sink, done: make(chan struct{})}}, protocol.OpenResult{NativeID: opts.ID}, nil
 }

@@ -579,13 +579,24 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 		// /api/queue/status 在 FE load 会话后主动拉取对齐镜像
 		// （断线期间错过的广播靠它补上）。cloneAny 隔离副本，快照
 		// 与后续 broadcast 序列化互不共享存储。
+		if replay {
+			return
+		}
 		if sid != "" {
 			b.mu.Lock()
 			if b.queueSnapshots == nil {
 				b.queueSnapshots = map[string]map[string]any{}
 			}
 			if snap, ok := cloneAny(params).(map[string]any); ok {
+				b.queueRevision++
+				snap["queueRevision"] = b.queueRevision
+				params = cloneAny(snap).(map[string]any)
 				b.queueSnapshots[sid] = snap
+				for id, version := range b.queueEdits[sid] {
+					if v, found := nativeQueueVersion(snap, id); !found || v != version {
+						delete(b.queueEdits[sid], id)
+					}
+				}
 			}
 			b.mu.Unlock()
 		}

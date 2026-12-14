@@ -115,6 +115,10 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 
 ### 接入新 Agent
 
+### 忙时输入与托管队列
+
+六个必要方法足以接入普通驱动。通过 `Driver.Info` 单独声明 `followUp`、`steer`。自管输入的 `Peer` 用 `Start` 接收消息，在接手下一条时经 `Sink.Emit` 发布 `Dequeue`。只需 Host 保管普通待发消息的驱动可声明 `hostQueue`、`followUp`，再按需开放 `queueEdit`、`queueRemove`、`queueReorder`、`queueClear`、`queueInterject`。需要引导时同时实现 `protocol.HostQueue`，由 `Steer` 报告是否排队、`ClearQueue` 返回实际移除数量，依次报告 `SteerDrained` 和含实际内容块的 `Dequeue`。明确拒绝返回相应协议错误，结果未知时 Host 暂停后续派发。`queueEditLock` 和原生偏好仅供具备对应语义的原生后端使用。新增此类普通驱动只需适配器与注册，既有通用路由和输入框按能力接入。详见[队列与运行中引导](capri-protocol.md#队列与运行中引导)。
+
 新增运行时优先复用已有的输入框、快捷键、队列和模型菜单。通过运行时能力声明支持的操作，只有现有交互无法表达的新功能才增加专用入口。
 
 1. 实现 `internal/protocol.Driver`、`Peer`，在 `Info()` 中声明可选能力。Host 从普通消息、工具开始和完成事件计算基础统计。模型控制实现 `Models`，支持离线模型目录时声明 `modelPreview` 并实现 `ModelPreviewer`。
