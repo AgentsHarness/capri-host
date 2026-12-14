@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // http_ext_mcp.go — MCP 工具直通端点（读资源/认证/安装/开关/调用）。
@@ -47,6 +48,7 @@ func (s *Server) handleMCPAuthStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMCPSetup(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		SessionID  string            `json:"sessionId"`
 		ServerName string            `json:"serverName"`
 		Values     map[string]string `json:"values"`
 	}
@@ -59,7 +61,7 @@ func (s *Server) handleMCPSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	// camelCase wire：sessionId / serverName / values。
 	s.xaiCall(w, r, "x.ai/mcp/setup", map[string]any{
-		"sessionId":  "",
+		"sessionId":  body.SessionID,
 		"serverName": body.ServerName,
 		"values":     body.Values,
 	})
@@ -69,6 +71,7 @@ func (s *Server) handleMCPToggleTool(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ServerName string `json:"serverName"`
 		ToolName   string `json:"toolName"`
+		SessionID  string `json:"sessionId"`
 		Enabled    *bool  `json:"enabled"`
 	}
 	if !readBody(w, r, &body) {
@@ -80,7 +83,7 @@ func (s *Server) handleMCPToggleTool(w http.ResponseWriter, r *http.Request) {
 	}
 	// snake wire：session_id / server_name / tool_name / enabled。
 	s.xaiCall(w, r, "x.ai/mcp/toggle_tool", map[string]any{
-		"session_id":  "",
+		"session_id":  body.SessionID,
 		"server_name": body.ServerName,
 		"tool_name":   body.ToolName,
 		"enabled":     *body.Enabled,
@@ -121,9 +124,9 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 
 // registerExtMCPRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtMCPRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/mcp/read-resource", s.handleMCPReadResource)
-	mux.HandleFunc("POST /api/mcp/auth-status", s.handleMCPAuthStatus)
-	mux.HandleFunc("POST /api/mcp/setup", s.handleMCPSetup)
-	mux.HandleFunc("POST /api/mcp/toggle-tool", s.handleMCPToggleTool)
-	mux.HandleFunc("POST /api/mcp/call", s.handleMCPCall)
+	mux.HandleFunc("POST /api/mcp/read-resource", capri.GrokMcp, s.handleMCPReadResource)
+	mux.HandleFunc("POST /api/mcp/auth-status", capri.GrokMcp, s.handleMCPAuthStatus)
+	mux.HandleFunc("POST /api/mcp/setup", capri.GrokMcpManage, s.handleMCPSetup)
+	mux.HandleFunc("POST /api/mcp/toggle-tool", capri.GrokMcpManage, s.handleMCPToggleTool)
+	mux.HandleFunc("POST /api/mcp/call", capri.GrokMcpCall, s.handleMCPCall)
 }

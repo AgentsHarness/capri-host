@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── /api/goal/* — host-side goal engine control (TUI /goal parity) ──
@@ -103,9 +105,9 @@ func (s *Server) handleGoalClear(w http.ResponseWriter, r *http.Request) {
 // registerGoalRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerGoalRoutes(mux extensionRoutes) {
 	// ── goal engine (TUI /goal parity; host-side, see http_goal.go) ──
-	mux.HandleFunc("POST /api/goal/set", s.handleGoalSet)
-	mux.HandleFunc("POST /api/goal/status", s.handleGoalStatus)
-	mux.HandleFunc("POST /api/goal/pause", s.handleGoalPause)
-	mux.HandleFunc("POST /api/goal/resume", s.handleGoalResume)
-	mux.HandleFunc("POST /api/goal/clear", s.handleGoalClear)
+	mux.HandleFunc("POST /api/goal/set", capri.HostGoalManage, s.handleGoalSet)
+	mux.HandleFunc("POST /api/goal/status", capri.HostGoal, s.handleGoalStatus)
+	mux.HandleFunc("POST /api/goal/pause", capri.HostGoalManage, s.handleGoalPause)
+	mux.HandleFunc("POST /api/goal/resume", capri.HostGoalManage, s.handleGoalResume)
+	mux.HandleFunc("POST /api/goal/clear", capri.HostGoalManage, s.handleGoalClear)
 }

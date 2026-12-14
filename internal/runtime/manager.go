@@ -131,6 +131,15 @@ func (manager *Manager) ManagedSession(id string) bool {
 	return managed
 }
 
+// NativeInfo binds private requests to the installed backend, never to a
+// client-supplied runtime or the current default driver.
+func (manager *Manager) NativeInfo() capri.RuntimeInfo {
+	if manager.native == nil {
+		return capri.RuntimeInfo{}
+	}
+	return manager.native.Info()
+}
+
 // Billing is an extension of the native provider. Legacy clients may omit
 // the target to use that provider's active session.
 func (manager *Manager) BillingAllowed(id string) bool {
@@ -138,7 +147,7 @@ func (manager *Manager) BillingAllowed(id string) bool {
 		return false
 	}
 	info := manager.native.Info()
-	if !info.Available || !info.Capabilities[capri.Billing] {
+	if !info.Available || !capri.NativeExtensionAllowed(info.Capabilities, capri.GrokBilling) {
 		return false
 	}
 	return id == "" || (!manager.ManagedSession(id) && manager.native.SessionStateOf(id) != nil)
@@ -249,7 +258,16 @@ func (manager *Manager) Snapshot() capri.Status {
 		capabilities[capri.ClientResponseCap] = clientResponseEnabled(info)
 		_, native := driver.(NativeBackend)
 		capabilities[capri.Billing] = native && info.Available && capabilities[capri.Billing]
-		capabilities[capri.GrokExtensions] = info.Available && capabilities[capri.GrokExtensions]
+		// Only the native backend has a binding to the in-process private API.
+		for key := range capabilities {
+			if strings.HasPrefix(key, "grok.") || key == capri.HostGoal || key == capri.HostGoalManage {
+				capabilities[key] = native && info.Available && capri.NativeExtensionAllowed(info.Capabilities, key)
+			}
+		}
+		if !native || !info.Available {
+			capabilities[capri.GrokExtensions] = false
+		}
+		capabilities[capri.Billing] = capabilities[capri.Billing] && capabilities[capri.GrokBilling]
 		setBranchCapabilities(driver, info.Available, capabilities)
 		setActivityCapabilities(driver, info.Available, capabilities)
 		if _, known := manager.legacyQueues.Load(info.ID); known {
@@ -303,6 +321,10 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	}
 	choice := capri.SetModelRequest{RuntimeID: kind, ModelID: cfg.RuntimeModel, ReasoningEffort: cfg.RuntimeEffort, ContextWindow: cfg.RuntimeContextWindow}
 	if native, ok := driver.(NativeBackend); ok {
+		caps := native.Info().Capabilities
+		if len(cfg.MCPServers) > 0 && !capri.NativeExtensionAllowed(caps, capri.GrokMcpManage) || !allowNativeSeeds(caps, cfg.Meta) {
+			return "", result, unsupported
+		}
 		_, opened, err := native.Open(ctx, protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}, protocol.Sink{})
 		if err != nil || cfg.RuntimeModel == "" {
 			return opened.NativeID, result, err
@@ -437,6 +459,9 @@ var unsupported = protocol.ErrUnsupported
 func (manager *Manager) LoadSession(ctx context.Context, id, cwd string, meta ...map[string]any) (map[string]any, error) {
 	current, managed := manager.lookup(id)
 	if !managed {
+		if manager.native == nil || !allowNativeSeeds(manager.native.Info().Capabilities, meta...) {
+			return nil, unsupported
+		}
 		result, err := manager.native.LoadSession(ctx, id, cwd, meta...)
 		if err == nil && result != nil {
 			result["runtimeId"] = manager.native.Info().ID
@@ -465,6 +490,9 @@ func (manager *Manager) LoadSession(ctx context.Context, id, cwd string, meta ..
 func (manager *Manager) ResumeSession(ctx context.Context, id, cwd string, meta ...map[string]any) (map[string]any, error) {
 	if _, managed := manager.lookup(id); managed {
 		return manager.LoadSession(ctx, id, cwd, meta...)
+	}
+	if manager.native == nil || !allowNativeSeeds(manager.native.Info().Capabilities, meta...) {
+		return nil, unsupported
 	}
 	result, err := manager.native.ResumeSession(ctx, id, cwd, meta...)
 	if err == nil && result != nil {

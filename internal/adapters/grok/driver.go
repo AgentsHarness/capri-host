@@ -18,7 +18,23 @@ type Driver struct {
 
 func (d *Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
-		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true,
+		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true, capri.Shell: true,
+			capri.LiteralSlashBlock: true, capri.QueueShell: true,
+			capri.GrokAgents: true, capri.GrokAgentsManage: true, capri.GrokPersonas: true,
+			capri.GrokPersonasManage: true, capri.GrokMemory: true, capri.GrokMemoryManage: true,
+			capri.GrokSettings: true, capri.GrokSettingsManage: true, capri.GrokModels: true,
+			capri.GrokModelsManage: true, capri.GrokMcp: true, capri.GrokMcpManage: true,
+			capri.GrokSkills: true, capri.GrokSkillsManage: true, capri.GrokHooks: true,
+			capri.GrokHooksManage: true, capri.GrokWorkflows: true, capri.GrokWorkflowsManage: true,
+			capri.GrokFs: true, capri.GrokFsManage: true, capri.GrokGit: true,
+			capri.GrokGitManage: true, capri.GrokSessions: true, capri.GrokSessionsManage: true,
+			capri.HostGoal: true, capri.HostGoalManage: true, capri.GrokMcpCall: true,
+			capri.GrokMcpAuth: true, capri.GrokPlugins: true, capri.GrokBilling: true,
+			capri.GrokHistorySearch: true, capri.GrokMode: true, capri.GrokBtw: true,
+			capri.GrokRecap: true, capri.GrokScheduler: true, capri.GrokMedia: true,
+			capri.GrokLoop: true, capri.GrokRestart: true, capri.GrokFeedback: true,
+			capri.GrokPlan: true, capri.GrokSearch: true,
+
 			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true,
 			capri.TaskList: true, capri.SubagentList: true, capri.TaskProbe: true,
 			capri.TaskKill: true, capri.SubagentCancel: true, capri.TerminalBackground: true, capri.TaskOutput: true,
@@ -67,7 +83,8 @@ type peer struct {
 func (p *peer) Done() <-chan struct{} { return p.done }
 
 func (p *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
-	return p.driver.CommandCatalog(ctx, p.id)
+	caps := p.driver.Info().Capabilities
+	return p.driver.CommandCatalog(ctx, p.id, capri.NativeExtensionAllowed(caps, capri.GrokSkills))
 }
 
 func (p *peer) Compact(ctx context.Context, instructions string) (map[string]any, error) {

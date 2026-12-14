@@ -22,6 +22,7 @@ import (
 // 注册表）。
 func (s *Server) handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		SessionID               string   `json:"sessionId"`
 		SourcePath              string   `json:"sourcePath"`
 		WorktreePath            string   `json:"worktreePath,omitempty"`
 		CopyMode                string   `json:"copyMode,omitempty"`
@@ -39,8 +40,8 @@ func (s *Server) handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := map[string]any{"sourcePath": body.SourcePath}
-	sid := ""
-	if info := s.bridge.SessionInfo(""); info != nil {
+	sid := body.SessionID
+	if info := s.bridge.SessionInfo(""); sid == "" && info != nil {
 		sid = info.SessionID
 	}
 	if sid == "" {
@@ -103,6 +104,7 @@ func (s *Server) handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 // 必填；mode 缺省 "overwrite"）。
 func (s *Server) handleWorktreeApply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		SessionID    string `json:"sessionId"`
 		WorktreePath string `json:"worktreePath"`
 		Mode         string `json:"mode,omitempty"`
 	}
@@ -113,7 +115,7 @@ func (s *Server) handleWorktreeApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 worktreePath"})
 		return
 	}
-	params := map[string]any{"sessionId": "", "worktreePath": body.WorktreePath}
+	params := map[string]any{"sessionId": body.SessionID, "worktreePath": body.WorktreePath}
 	if body.Mode != "" {
 		params["mode"] = body.Mode
 	}

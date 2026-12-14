@@ -3,6 +3,8 @@ package server
 import (
 	"log"
 	"net/http"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── 默认模型 / 自定义模型配置（~/.grok/config.toml 的 [models]/[model.*]）──
@@ -178,11 +180,11 @@ func (s *Server) handleModelsList(w http.ResponseWriter, r *http.Request) {
 
 // registerModelRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerModelRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/models/list", s.handleModelsList)
-	mux.HandleFunc("POST /api/set-default-model", s.handleSetDefaultModel)
-	mux.HandleFunc("POST /api/custom-models", s.handleCustomModels)
-	mux.HandleFunc("POST /api/custom-model", s.handleCustomModelUpsert)
-	mux.HandleFunc("POST /api/custom-model-delete", s.handleCustomModelDelete)
-	mux.HandleFunc("POST /api/model-filters", s.handleModelFilters)
-	mux.HandleFunc("POST /api/set-model-filters", s.handleSetModelFilters)
+	mux.HandleFunc("POST /api/models/list", capri.ModelCatalogCap, s.handleModelsList)
+	mux.HandleFunc("POST /api/set-default-model", capri.GrokModelsManage, s.handleSetDefaultModel)
+	mux.HandleFunc("POST /api/custom-models", capri.GrokModels, s.handleCustomModels)
+	mux.HandleFunc("POST /api/custom-model", capri.GrokModelsManage, s.handleCustomModelUpsert)
+	mux.HandleFunc("POST /api/custom-model-delete", capri.GrokModelsManage, s.handleCustomModelDelete)
+	mux.HandleFunc("POST /api/model-filters", capri.GrokModels, s.handleModelFilters)
+	mux.HandleFunc("POST /api/set-model-filters", capri.GrokModelsManage, s.handleSetModelFilters)
 }

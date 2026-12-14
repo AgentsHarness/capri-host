@@ -1,6 +1,10 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
 
 // http_ext_git.go — git 与 worktree 端点（状态/暂存/提交/stash、worktree CRUD、PR 状态）。
 
@@ -299,6 +303,7 @@ func (s *Server) handleGitStageContent(w http.ResponseWriter, r *http.Request) {
 // stashIfDirty?}（sessionId 必填 → 填活动会话）。
 func (s *Server) handleGitCheckoutSessionHead(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		SessionID    string `json:"sessionId"`
 		Cwd          string `json:"cwd"`
 		StashIfDirty *bool  `json:"stashIfDirty,omitempty"`
 	}
@@ -306,7 +311,7 @@ func (s *Server) handleGitCheckoutSessionHead(w http.ResponseWriter, r *http.Req
 		return
 	}
 	params := gitRootParams(body.Cwd)
-	params["sessionId"] = ""
+	params["sessionId"] = body.SessionID
 	if body.StashIfDirty != nil {
 		params["stashIfDirty"] = *body.StashIfDirty
 	}
@@ -315,34 +320,34 @@ func (s *Server) handleGitCheckoutSessionHead(w http.ResponseWriter, r *http.Req
 
 // registerExtGitRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtGitRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/git/status", s.handleGitStatus)
-	mux.HandleFunc("POST /api/git/diffs", s.handleGitDiffs)
-	mux.HandleFunc("POST /api/git/stage", s.handleGitStage)
-	mux.HandleFunc("POST /api/git/unstage", s.handleGitUnstage)
-	mux.HandleFunc("POST /api/git/discard", s.handleGitDiscard)
-	mux.HandleFunc("POST /api/git/commit", s.handleGitCommit)
-	mux.HandleFunc("POST /api/git/checkout", s.handleGitCheckout)
-	mux.HandleFunc("POST /api/git/checkout-commit", s.handleGitCheckoutCommit)
-	mux.HandleFunc("POST /api/git/stash", s.handleGitStash)
-	mux.HandleFunc("POST /api/git/branches", s.handleGitBranches)
-	mux.HandleFunc("POST /api/git/current-commit", s.handleGitCurrentCommit)
-	mux.HandleFunc("POST /api/git/repo-root", s.handleGitRepoRoot)
-	mux.HandleFunc("POST /api/pr/status", s.handlePRStatus)
-	mux.HandleFunc("POST /api/git/files", s.handleGitFiles)
-	mux.HandleFunc("POST /api/git/stage-content", s.handleGitStageContent)
-	mux.HandleFunc("POST /api/git/checkout-session-head", s.handleGitCheckoutSessionHead)
-	mux.HandleFunc("POST /api/git/worktree/create", s.handleWorktreeCreate)
-	mux.HandleFunc("POST /api/git/worktree/remove", s.handleWorktreeRemove)
-	mux.HandleFunc("POST /api/git/worktree/apply", s.handleWorktreeApply)
-	mux.HandleFunc("POST /api/git/worktree/create-from-worktree", s.handleWorktreeCreateFromWorktree)
-	mux.HandleFunc("POST /api/git/worktree/create-from-worktree-sync", s.handleWorktreeCreateFromWorktreeSync)
-	mux.HandleFunc("POST /api/git/worktree/list", s.handleWorktreeList)
-	mux.HandleFunc("POST /api/git/worktree/show", s.handleWorktreeShow)
-	mux.HandleFunc("POST /api/git/worktree/detach", s.handleWorktreeDetach)
-	mux.HandleFunc("POST /api/git/worktree/salvage", s.handleWorktreeSalvage)
-	mux.HandleFunc("POST /api/git/worktree/clean-artifacts", s.handleWorktreeCleanArtifacts)
-	mux.HandleFunc("POST /api/git/worktree/gc", s.handleWorktreeGc)
-	mux.HandleFunc("POST /api/git/worktree/db/stats", s.handleWorktreeDbStats)
-	mux.HandleFunc("POST /api/git/worktree/db/rebuild", s.handleWorktreeDbRebuild)
-	mux.HandleFunc("POST /api/git/worktree/db/path", s.handleWorktreeDbPath)
+	mux.HandleFunc("POST /api/git/status", capri.GrokGit, s.handleGitStatus)
+	mux.HandleFunc("POST /api/git/diffs", capri.GrokGit, s.handleGitDiffs)
+	mux.HandleFunc("POST /api/git/stage", capri.GrokGitManage, s.handleGitStage)
+	mux.HandleFunc("POST /api/git/unstage", capri.GrokGitManage, s.handleGitUnstage)
+	mux.HandleFunc("POST /api/git/discard", capri.GrokGitManage, s.handleGitDiscard)
+	mux.HandleFunc("POST /api/git/commit", capri.GrokGitManage, s.handleGitCommit)
+	mux.HandleFunc("POST /api/git/checkout", capri.GrokGitManage, s.handleGitCheckout)
+	mux.HandleFunc("POST /api/git/checkout-commit", capri.GrokGitManage, s.handleGitCheckoutCommit)
+	mux.HandleFunc("POST /api/git/stash", capri.GrokGitManage, s.handleGitStash)
+	mux.HandleFunc("POST /api/git/branches", capri.GrokGit, s.handleGitBranches)
+	mux.HandleFunc("POST /api/git/current-commit", capri.GrokGit, s.handleGitCurrentCommit)
+	mux.HandleFunc("POST /api/git/repo-root", capri.GrokGit, s.handleGitRepoRoot)
+	mux.HandleFunc("POST /api/pr/status", capri.GrokGit, s.handlePRStatus)
+	mux.HandleFunc("POST /api/git/files", capri.GrokGit, s.handleGitFiles)
+	mux.HandleFunc("POST /api/git/stage-content", capri.GrokGitManage, s.handleGitStageContent)
+	mux.HandleFunc("POST /api/git/checkout-session-head", capri.GrokGitManage, s.handleGitCheckoutSessionHead)
+	mux.HandleFunc("POST /api/git/worktree/create", capri.GrokGitManage, s.handleWorktreeCreate)
+	mux.HandleFunc("POST /api/git/worktree/remove", capri.GrokGitManage, s.handleWorktreeRemove)
+	mux.HandleFunc("POST /api/git/worktree/apply", capri.GrokGitManage, s.handleWorktreeApply)
+	mux.HandleFunc("POST /api/git/worktree/create-from-worktree", capri.GrokGitManage, s.handleWorktreeCreateFromWorktree)
+	mux.HandleFunc("POST /api/git/worktree/create-from-worktree-sync", capri.GrokGitManage, s.handleWorktreeCreateFromWorktreeSync)
+	mux.HandleFunc("POST /api/git/worktree/list", capri.GrokGit, s.handleWorktreeList)
+	mux.HandleFunc("POST /api/git/worktree/show", capri.GrokGit, s.handleWorktreeShow)
+	mux.HandleFunc("POST /api/git/worktree/detach", capri.GrokGitManage, s.handleWorktreeDetach)
+	mux.HandleFunc("POST /api/git/worktree/salvage", capri.GrokGitManage, s.handleWorktreeSalvage)
+	mux.HandleFunc("POST /api/git/worktree/clean-artifacts", capri.GrokGitManage, s.handleWorktreeCleanArtifacts)
+	mux.HandleFunc("POST /api/git/worktree/gc", capri.GrokGitManage, s.handleWorktreeGc)
+	mux.HandleFunc("POST /api/git/worktree/db/stats", capri.GrokGit, s.handleWorktreeDbStats)
+	mux.HandleFunc("POST /api/git/worktree/db/rebuild", capri.GrokGitManage, s.handleWorktreeDbRebuild)
+	mux.HandleFunc("POST /api/git/worktree/db/path", capri.GrokGit, s.handleWorktreeDbPath)
 }

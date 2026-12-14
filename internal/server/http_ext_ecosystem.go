@@ -197,15 +197,15 @@ func (s *Server) handleSkillsConfig(w http.ResponseWriter, r *http.Request) {
 
 // registerExtEcosystemRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtEcosystemRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/skills/list", s.handleSkillsList)
-	mux.HandleFunc("POST /api/skills/toggle", s.handleSkillsToggle)
-	mux.HandleFunc("POST /api/skills/add", s.handleSkillsAdd)
-	mux.HandleFunc("POST /api/skills/remove", s.handleSkillsRemove)
-	mux.HandleFunc("POST /api/skills/refresh-baseline", s.handleSkillsRefreshBaseline)
-	mux.HandleFunc("POST /api/hooks/list", s.handleHooksList)
-	mux.HandleFunc("POST /api/hooks/action", s.handleHooksAction)
-	mux.HandleFunc("POST /api/workflows/list", s.handleWorkflowsList)
-	mux.HandleFunc("POST /api/commands-list", s.handleCommandsList)
-	mux.HandleFunc("POST /api/skills/reset", s.handleSkillsReset)
-	mux.HandleFunc("POST /api/skills/config", s.handleSkillsConfig)
+	mux.HandleFunc("POST /api/skills/list", capri.GrokSkills, s.handleSkillsList)
+	mux.HandleFunc("POST /api/skills/toggle", capri.GrokSkillsManage, s.handleSkillsToggle)
+	mux.HandleFunc("POST /api/skills/add", capri.GrokSkillsManage, s.handleSkillsAdd)
+	mux.HandleFunc("POST /api/skills/remove", capri.GrokSkillsManage, s.handleSkillsRemove)
+	mux.HandleFunc("POST /api/skills/refresh-baseline", capri.GrokSkillsManage, s.handleSkillsRefreshBaseline)
+	mux.HandleFunc("POST /api/hooks/list", capri.GrokHooks, s.handleHooksList)
+	mux.HandleFunc("POST /api/hooks/action", capri.GrokHooksManage, s.handleHooksAction)
+	mux.HandleFunc("POST /api/workflows/list", capri.GrokWorkflows, s.handleWorkflowsList)
+	mux.HandleFunc("POST /api/commands-list", capri.Commands, s.handleCommandsList)
+	mux.HandleFunc("POST /api/skills/reset", capri.GrokSkillsManage, s.handleSkillsReset)
+	mux.HandleFunc("POST /api/skills/config", capri.GrokSkills, s.handleSkillsConfig)
 }

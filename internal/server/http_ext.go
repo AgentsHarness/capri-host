@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 	"net/http"
 	"strings"
 
@@ -97,34 +99,45 @@ func (s *Server) handleXaiCall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 method"})
 		return
 	}
-	params := body.Params
-	if params == nil {
-		params = map[string]any{}
-	}
-	// Apply the same workspace policy to the legacy free-form extension entry.
-	method := strings.TrimPrefix(body.Method, "_")
-	switch method {
-	case "x.ai/session/fork", "x.ai/rewind/execute", "x.ai/git/worktree/resume_session":
+	// Retain the tested state query. Never dispatch a caller-supplied method.
+	if method := strings.TrimPrefix(body.Method, "_"); method != "x.ai/session/state" {
+		if (strings.HasPrefix(method, "x.ai/git/") || strings.HasPrefix(method, "x.ai/fs/")) && !s.workspaceWriteAllowed(w, true) {
+			return
+		}
 		writeProtocolError(w, protocol.ErrUnsupported)
 		return
 	}
-	if strings.HasPrefix(method, "x.ai/git/") || strings.HasPrefix(method, "x.ai/fs/") {
-		switch method {
-		case "x.ai/fs/list", "x.ai/fs/read_file", "x.ai/fs/exists",
-			"x.ai/git/info", "x.ai/git/status", "x.ai/git/diffs", "x.ai/git/files", "x.ai/git/branches",
-			"x.ai/git/current_commit", "x.ai/git/git_repo_root", "x.ai/git/worktree/list",
-			"x.ai/git/worktree/show", "x.ai/git/worktree/db/stats", "x.ai/git/worktree/db/path":
-		default:
-			remote := method == "x.ai/git/push" || method == "x.ai/git/pull" || method == "x.ai/git/fetch" || params["push"] == true
-			if !s.workspaceWriteAllowed(w, remote) {
-				return
-			}
-		}
+	var target extensionTarget
+	data, err := json.Marshal(body.Params)
+	if err != nil || json.Unmarshal(data, &target) != nil {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
 	}
-	s.xaiCall(w, r, body.Method, params)
+	if target.ID == "" {
+		target.ID = target.LegacyID
+	}
+	if s.grok == nil {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	if target.ID == "" {
+		target.ID = target.SourceID
+	}
+	if target.ID == "" {
+		target.ID = s.grok.ActiveSessionID()
+	}
+	if err := s.checkNativeTarget(target, capri.GrokSessions, false); err != nil {
+		writeProtocolError(w, err)
+		return
+	}
+	params := map[string]any{"sessionId": target.ID}
+	if target.Cwd != "" {
+		params["cwd"] = target.Cwd
+	}
+	s.xaiCall(w, r, "x.ai/session/state", params)
 }
 
-// registerExtRoutes 注册公共直通端点（自由透传入口）。
+// registerExtRoutes 保留旧版具名状态查询。
 func (s *Server) registerExtRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/xai-call", s.handleXaiCall)
 }

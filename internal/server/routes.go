@@ -1,9 +1,6 @@
 package server
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 
@@ -25,7 +22,7 @@ type extensionRoutes struct {
 	server *Server
 }
 
-func (routes extensionRoutes) HandleFunc(pattern string, next http.HandlerFunc) {
+func (routes extensionRoutes) HandleFunc(pattern, key string, next http.HandlerFunc) {
 	s := routes.server
 	routes.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/git/") || strings.HasPrefix(r.URL.Path, "/api/fs/") {
@@ -44,41 +41,9 @@ func (routes extensionRoutes) HandleFunc(pattern string, next http.HandlerFunc) 
 			writeProtocolError(w, protocol.ErrUnsupported)
 			return
 		}
-		if router, ok := s.bridge.(sessionRouter); ok && r.Method == http.MethodPost {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 5<<20))
-			r.Body.Close()
-			if err != nil {
-				writeProtocolError(w, protocol.ErrInvalid)
-				return
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			var target struct {
-				ID       string `json:"sessionId"`
-				LegacyID string `json:"session_id"`
-				Cwd      string `json:"cwd"`
-			}
-			_ = json.Unmarshal(body, &target)
-			for _, id := range []string{target.ID, target.LegacyID} {
-				if id != "" && router.ManagedSession(id) {
-					writeProtocolError(w, protocol.ErrUnsupported)
-					return
-				}
-				switch r.URL.Path {
-				case "/api/hooks/list", "/api/hooks/action", "/api/workflows/list", "/api/commands-list":
-					if id != "" && !matchesCwd(s.bridge.SessionStateOf(id), target.Cwd) {
-						writeProtocolError(w, protocol.ErrNotFound)
-						return
-					}
-				}
-				if id != "" && target.Cwd != "" && strings.HasPrefix(r.URL.Path, "/api/git/") {
-					root, err := s.openWorkspace(workspaceRequest{SessionID: id, Cwd: target.Cwd})
-					if err != nil {
-						writeProtocolError(w, err)
-						return
-					}
-					root.Close()
-				}
-			}
+		if err := s.checkExtension(w, r, key); err != nil {
+			writeProtocolError(w, err)
+			return
 		}
 		next(w, r)
 	})
@@ -180,32 +145,32 @@ func (s *Server) registerGrokRoutes(mux extensionRoutes) {
 	s.registerExtEcosystemRoutes(mux)
 	s.registerExtFSRoutes(mux)
 	s.registerAgentRoutes(mux)
-	mux.HandleFunc("POST /api/agent-restart", s.handleAgentRestart)
-	mux.HandleFunc("POST /api/permission-response", s.handlePermission)
-	mux.HandleFunc("POST /api/set-mode", s.handleSetMode)
-	mux.HandleFunc("POST /api/session/config-option", s.handleSetConfigOption)
-	mux.HandleFunc("POST /api/session-fork", s.handleSessionFork)
-	mux.HandleFunc("POST /api/recap", s.handleRecap)
-	mux.HandleFunc("POST /api/task-list", s.handleTaskList)
-	mux.HandleFunc("POST /api/compact", s.handleSessionCompact)
-	mux.HandleFunc("POST /api/rewind-points", s.handleRewindPoints)
-	mux.HandleFunc("POST /api/rewind-execute", s.handleRewindExecute)
-	mux.HandleFunc("POST /api/scheduler-delete", s.handleSchedulerDelete)
-	mux.HandleFunc("POST /api/billing", s.handleBilling)
-	mux.HandleFunc("POST /api/memory-flush", s.handleMemoryFlush)
-	mux.HandleFunc("POST /api/memory-rewrite", s.handleMemoryRewrite)
-	mux.HandleFunc("POST /api/memory-list", s.handleMemoryList)
-	mux.HandleFunc("POST /api/memory-toggle", s.handleMemoryToggle)
-	mux.HandleFunc("POST /api/memory-dream", s.handleMemoryDream)
-	mux.HandleFunc("POST /api/memory-forget", s.handleMemoryForget)
-	mux.HandleFunc("POST /api/toggle-plan-mode", s.handleTogglePlanMode)
-	mux.HandleFunc("POST /api/permissions-reset", s.handlePermissionsReset)
-	mux.HandleFunc("GET /api/mcp/list", s.handleMCPList)
-	mux.HandleFunc("POST /api/mcp-toggle", s.handleMCPToggle)
-	mux.HandleFunc("POST /api/mcp-add", s.handleMCPAdd)
-	mux.HandleFunc("POST /api/mcp-remove", s.handleMCPRemove)
-	mux.HandleFunc("POST /api/mcp-auth-trigger", s.handleMCPAuthTrigger)
-	mux.HandleFunc("GET /api/extensions", s.handleExtensions)
-	mux.HandleFunc("GET /api/settings", s.handleSettings)
-	mux.HandleFunc("POST /api/settings", s.handleSettingsUpdate)
+	mux.HandleFunc("POST /api/agent-restart", capri.GrokRestart, s.handleAgentRestart)
+	mux.HandleFunc("POST /api/permission-response", capri.ClientResponseCap, s.handlePermission)
+	mux.HandleFunc("POST /api/set-mode", capri.GrokMode, s.handleSetMode)
+	mux.HandleFunc("POST /api/session/config-option", capri.ModelSwitch, s.handleSetConfigOption)
+	mux.HandleFunc("POST /api/session-fork", "", s.handleSessionFork)
+	mux.HandleFunc("POST /api/recap", capri.GrokRecap, s.handleRecap)
+	mux.HandleFunc("POST /api/task-list", capri.TaskList, s.handleTaskList)
+	mux.HandleFunc("POST /api/compact", capri.Compact, s.handleSessionCompact)
+	mux.HandleFunc("POST /api/rewind-points", capri.RewindConversation, s.handleRewindPoints)
+	mux.HandleFunc("POST /api/rewind-execute", "", s.handleRewindExecute)
+	mux.HandleFunc("POST /api/scheduler-delete", capri.GrokScheduler, s.handleSchedulerDelete)
+	mux.HandleFunc("POST /api/billing", capri.GrokBilling, s.handleBilling)
+	mux.HandleFunc("POST /api/memory-flush", capri.GrokMemoryManage, s.handleMemoryFlush)
+	mux.HandleFunc("POST /api/memory-rewrite", capri.GrokMemoryManage, s.handleMemoryRewrite)
+	mux.HandleFunc("POST /api/memory-list", capri.GrokMemory, s.handleMemoryList)
+	mux.HandleFunc("POST /api/memory-toggle", capri.GrokMemoryManage, s.handleMemoryToggle)
+	mux.HandleFunc("POST /api/memory-dream", capri.GrokMemoryManage, s.handleMemoryDream)
+	mux.HandleFunc("POST /api/memory-forget", capri.GrokMemoryManage, s.handleMemoryForget)
+	mux.HandleFunc("POST /api/toggle-plan-mode", capri.GrokMode, s.handleTogglePlanMode)
+	mux.HandleFunc("POST /api/permissions-reset", capri.GrokMode, s.handlePermissionsReset)
+	mux.HandleFunc("GET /api/mcp/list", capri.GrokMcp, s.handleMCPList)
+	mux.HandleFunc("POST /api/mcp-toggle", capri.GrokMcpManage, s.handleMCPToggle)
+	mux.HandleFunc("POST /api/mcp-add", capri.GrokMcpManage, s.handleMCPAdd)
+	mux.HandleFunc("POST /api/mcp-remove", capri.GrokMcpManage, s.handleMCPRemove)
+	mux.HandleFunc("POST /api/mcp-auth-trigger", capri.GrokMcpAuth, s.handleMCPAuthTrigger)
+	mux.HandleFunc("GET /api/extensions", capri.GrokPlugins, s.handleExtensions)
+	mux.HandleFunc("GET /api/settings", capri.GrokSettings, s.handleSettings)
+	mux.HandleFunc("POST /api/settings", capri.GrokSettingsManage, s.handleSettingsUpdate)
 }

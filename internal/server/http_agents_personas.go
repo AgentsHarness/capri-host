@@ -1,24 +1,28 @@
 package server
 
 import (
-	"github.com/BurntSushi/toml"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 func listPersonas(grokDir, cwd string) []personaRow {
 	var rows []personaRow
 	seen := map[string]bool{}
 	addDir := func(dir, scope string, deletable bool) {
+		if scope == "project" && !safePersonaDir(cwd, dir) {
+			return
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return
 		}
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".toml") {
+			if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".toml") {
 				names = append(names, e.Name())
 			}
 		}
@@ -205,6 +209,9 @@ func createPersona(grokDir, cwd, name, description, instructions, scope string) 
 	if err != nil {
 		return "", err
 	}
+	if scope == "project" && !safePersonaDir(cwd, dir) {
+		return "", errString("项目人格目录无效")
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -220,32 +227,50 @@ func createPersona(grokDir, cwd, name, description, instructions, scope string) 
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, raw, 0o644); err != nil {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
 		return "", err
+	}
+	_, writeErr := file.Write(raw)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return "", writeErr
+	}
+	if closeErr != nil {
+		return "", closeErr
 	}
 	return path, nil
 }
 
-func deletePersona(grokDir, path string) error {
-	clean, err := filepath.Abs(path)
-	if err != nil {
-		return errString("路径无效")
+// The workspace itself may have a canonical alias. Neither a .grok nor a
+// personas symlink may redirect a project operation to a different root.
+func safePersonaDir(cwd, dir string) bool {
+	if !filepath.IsAbs(cwd) || filepath.Dir(filepath.Clean(cwd)) == filepath.Clean(cwd) {
+		return false
 	}
-	real, err := filepath.EvalSymlinks(clean)
-	if err != nil {
-		return errString("找不到这个人格文件")
+	for _, path := range []string{filepath.Join(cwd, ".grok"), dir} {
+		info, err := os.Lstat(path)
+		if err != nil && !os.IsNotExist(err) || err == nil && !info.IsDir() {
+			return false
+		}
 	}
-	if strings.Contains(real, string(filepath.Separator)+"bundled"+string(filepath.Separator)) {
-		return errString("不能删除内置人格")
+	return true
+}
+
+func deletePersona(grokDir, cwd, path string) error {
+	if !filepath.IsAbs(path) || filepath.Ext(path) != ".toml" {
+		return errString("人格路径无效")
 	}
-	userDir, _ := filepath.EvalSymlinks(filepath.Join(grokDir, "personas"))
-	inUser := userDir != "" && (real == userDir || strings.HasPrefix(real, userDir+string(filepath.Separator)))
-	inProject := strings.Contains(real, string(filepath.Separator)+".grok"+string(filepath.Separator)+"personas"+string(filepath.Separator))
-	if !inUser && !inProject {
-		return errString("只能删除用户或项目目录里的人格")
+	dir := filepath.Dir(path)
+	if dir != filepath.Join(grokDir, "personas") {
+		project, err := personaDir(grokDir, cwd, "project")
+		if err != nil || dir != project || !safePersonaDir(cwd, project) {
+			return errString("只能删除用户或当前项目目录里的人格")
+		}
 	}
-	if filepath.Ext(real) != ".toml" {
-		return errString("不是人格文件")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return errString("不是常规人格文件")
 	}
-	return os.Remove(real)
+	return os.Remove(path)
 }

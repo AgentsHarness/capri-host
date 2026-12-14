@@ -118,7 +118,7 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 	// FE 直接用它恢复 GoalChip，不再为每个会话单独打 /api/goal/status。
 	// 键恒存在（值可为 null），旧 FE 忽略未知键，新 FE 用它判别新 host。
 	out["goal"] = nil
-	if s.grok != nil && !s.managed(body.SessionID) {
+	if s.grok != nil && !s.managed(body.SessionID) && s.nativeAllows(capri.HostGoal) {
 		if goal, err := s.grok.GoalStatus(body.SessionID); err == nil {
 			out["goal"] = goal
 		}
@@ -340,6 +340,10 @@ func (s *Server) handleSessionPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.grok == nil || s.managed(body.SessionID) {
 		writeJSON(w, 200, map[string]any{"ok": true, "content": ""})
+		return
+	}
+	if err := s.checkNativeTarget(extensionTarget{ID: body.SessionID, Cwd: body.Cwd}, capri.GrokPlan, false); err != nil {
+		writeProtocolError(w, err)
 		return
 	}
 	content, ok := s.grok.SessionPlan(body.SessionID, body.Cwd)

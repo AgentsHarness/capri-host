@@ -29,7 +29,7 @@ func (driver Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "pi", Name: "Pi", Available: driver.Bin != "", Capabilities: map[string]bool{
 		capri.Images: true, capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.Steer: true, capri.FollowUp: true, capri.InteractiveQuestions: true, capri.Permissions: driver.ApprovalExtension != "",
 		capri.ContextUsageCap: true, capri.SessionUsage: true, capri.ModelPreview: true,
-		capri.Commands: true, "shell": true, capri.ModelPreference: true, capri.Compact: true, capri.Clone: true, capri.Fork: true,
+		capri.Commands: true, capri.Shell: true, capri.LiteralSlashPadding: true, capri.ModelPreference: true, capri.Compact: true, capri.Clone: true, capri.Fork: true,
 		capri.BranchTree: true, capri.HostQueue: true, capri.QueueEdit: true, capri.QueueClear: true,
 		capri.QueueRemove: true, capri.QueueReorder: true, capri.QueueInterject: true, "fileSearch": true, "gitDiff": true,
 	}}

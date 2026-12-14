@@ -69,7 +69,7 @@ func (calls *toolCalls) event(frame object, now time.Time) protocol.Event {
 		}
 		call = newToolCall(frame, now)
 	}
-	item := &protocol.Tool{ID: id, Title: call.name, Kind: toolKind(call.name), Status: "in_progress", Extra: object{"runtimeId": "pi"}}
+	item := &protocol.Tool{ID: id, Title: call.name, Kind: toolKind(call.name), Status: "in_progress", Extra: object{"runtimeId": "pi", "toolFormat": "pi.text.v1"}}
 	if start {
 		if calls.active == nil {
 			calls.active = make(map[string]*toolCall)

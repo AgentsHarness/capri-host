@@ -1,10 +1,10 @@
 package server
 
 import (
-	capri "github.com/AgentsHarness/capri-hub/wire/session"
 	"net/http"
 
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // http_ext_session.go — 会话扩展端点：生命周期/元信息/历史摘要、插话（btw/interject/feedback）、子代理查询。
@@ -199,7 +199,8 @@ func (s *Server) handleSessionShare(w http.ResponseWriter, r *http.Request) {
 // （session_id 填活动会话 + feedback_text）。
 func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text string `json:"text"`
+		SessionID string `json:"sessionId"`
+		Text      string `json:"text"`
 	}
 	if !readBody(w, r, &body) {
 		return
@@ -208,7 +209,7 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 text"})
 		return
 	}
-	s.xaiCall(w, r, "x.ai/feedback", map[string]any{"session_id": "", "feedback_text": body.Text})
+	s.xaiCall(w, r, "x.ai/feedback", map[string]any{"session_id": body.SessionID, "feedback_text": body.Text})
 }
 
 // ── 会话（x.ai/session/*）────────────────────────────────────────────
@@ -218,7 +219,8 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 // 填活动会话）。与宿主侧 /api/session-state 不同，此端点直通 agent。
 func (s *Server) handleSessionStateExt(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Cwd string `json:"cwd"`
+		SessionID string `json:"sessionId"`
+		Cwd       string `json:"cwd"`
 	}
 	if !readBody(w, r, &body) {
 		return
@@ -227,16 +229,17 @@ func (s *Server) handleSessionStateExt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 cwd"})
 		return
 	}
-	s.xaiCall(w, r, "x.ai/session/state", map[string]any{"sessionId": "", "cwd": body.Cwd})
+	s.xaiCall(w, r, "x.ai/session/state", map[string]any{"sessionId": body.SessionID, "cwd": body.Cwd})
 }
 
 // handleSessionImport — POST /api/session-import {cwd, state?, updates?} →
 // x.ai/session/import {sessionId, cwd, state?, updates?}（camelCase）。
 func (s *Server) handleSessionImport(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Cwd     string         `json:"cwd"`
-		State   map[string]any `json:"state,omitempty"`
-		Updates []any          `json:"updates,omitempty"`
+		SessionID string         `json:"sessionId"`
+		Cwd       string         `json:"cwd"`
+		State     map[string]any `json:"state,omitempty"`
+		Updates   []any          `json:"updates,omitempty"`
 	}
 	if !readBody(w, r, &body) {
 		return
@@ -245,7 +248,7 @@ func (s *Server) handleSessionImport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 cwd"})
 		return
 	}
-	params := map[string]any{"sessionId": "", "cwd": body.Cwd}
+	params := map[string]any{"sessionId": body.SessionID, "cwd": body.Cwd}
 	if body.State != nil {
 		params["state"] = body.State
 	}
@@ -259,12 +262,13 @@ func (s *Server) handleSessionImport(w http.ResponseWriter, r *http.Request) {
 // x.ai/session/repair {sessionId, dryRun?}（camelCase；dryRun 缺省 false）。
 func (s *Server) handleSessionRepair(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		DryRun *bool `json:"dryRun,omitempty"`
+		SessionID string `json:"sessionId"`
+		DryRun    *bool  `json:"dryRun,omitempty"`
 	}
 	if !readBody(w, r, &body) {
 		return
 	}
-	params := map[string]any{"sessionId": ""}
+	params := map[string]any{"sessionId": body.SessionID}
 	if body.DryRun != nil {
 		params["dryRun"] = *body.DryRun
 	}
@@ -276,6 +280,7 @@ func (s *Server) handleSessionRepair(w http.ResponseWriter, r *http.Request) {
 // （camelCase；mcpServers 为 ACP McpServer 数组）。
 func (s *Server) handleSessionUpdateMcpServers(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		SessionID  string           `json:"sessionId"`
 		MCPServers []map[string]any `json:"mcpServers"`
 	}
 	if !readBody(w, r, &body) {
@@ -286,7 +291,7 @@ func (s *Server) handleSessionUpdateMcpServers(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.xaiCall(w, r, "x.ai/session/update_mcp_servers", map[string]any{
-		"sessionId":  "",
+		"sessionId":  body.SessionID,
 		"mcpServers": body.MCPServers,
 	})
 }
@@ -295,12 +300,13 @@ func (s *Server) handleSessionUpdateMcpServers(w http.ResponseWriter, r *http.Re
 // {meta?} → x.ai/session/add_local_workspace {sessionId, meta?}（camelCase）。
 func (s *Server) handleSessionAddLocalWorkspace(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Meta map[string]any `json:"meta,omitempty"`
+		SessionID string         `json:"sessionId"`
+		Meta      map[string]any `json:"meta,omitempty"`
 	}
 	if !readBody(w, r, &body) {
 		return
 	}
-	params := map[string]any{"sessionId": ""}
+	params := map[string]any{"sessionId": body.SessionID}
 	if body.Meta != nil {
 		params["meta"] = body.Meta
 	}
@@ -313,7 +319,8 @@ func (s *Server) handleSessionAddLocalWorkspace(w http.ResponseWriter, r *http.R
 // （camelCase，两者必填）。
 func (s *Server) handleSessionResolveWorktreeResume(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Cwd string `json:"cwd"`
+		SessionID string `json:"sessionId"`
+		Cwd       string `json:"cwd"`
 	}
 	if !readBody(w, r, &body) {
 		return
@@ -323,7 +330,7 @@ func (s *Server) handleSessionResolveWorktreeResume(w http.ResponseWriter, r *ht
 		return
 	}
 	s.xaiCall(w, r, "x.ai/session/resolve_local_for_worktree_resume", map[string]any{
-		"sessionId": "",
+		"sessionId": body.SessionID,
 		"cwd":       body.Cwd,
 	})
 }
@@ -333,6 +340,7 @@ func (s *Server) handleSessionResolveWorktreeResume(w http.ResponseWriter, r *ht
 // worktreePath?}（camelCase；sourceCwd/repoRoot 必填）。
 func (s *Server) handleSessionRehydrate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		SessionID    string `json:"sessionId"`
 		SourceCwd    string `json:"sourceCwd"`
 		RepoRoot     string `json:"repoRoot"`
 		WorktreePath string `json:"worktreePath,omitempty"`
@@ -344,7 +352,7 @@ func (s *Server) handleSessionRehydrate(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sourceCwd 和 repoRoot"})
 		return
 	}
-	params := map[string]any{"sessionId": "", "sourceCwd": body.SourceCwd, "repoRoot": body.RepoRoot}
+	params := map[string]any{"sessionId": body.SessionID, "sourceCwd": body.SourceCwd, "repoRoot": body.RepoRoot}
 	if body.WorktreePath != "" {
 		params["worktreePath"] = body.WorktreePath
 	}
@@ -427,23 +435,23 @@ func (s *Server) handleSubagentGet(w http.ResponseWriter, r *http.Request) {
 
 // registerExtSessionRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtSessionRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/session/search", s.handleSessionSearch)
-	mux.HandleFunc("POST /api/sessions/list", s.handleSessionsList)
-	mux.HandleFunc("POST /api/prompt-history", s.handlePromptHistory)
-	mux.HandleFunc("POST /api/btw", s.handleBtw)
-	mux.HandleFunc("POST /api/interject", s.handleInterject)
-	mux.HandleFunc("POST /api/workspaces/list", s.handleWorkspacesList)
-	mux.HandleFunc("POST /api/subagent/list-running", s.handleSubagentListRunning)
-	mux.HandleFunc("POST /api/session/share", s.handleSessionShare)
-	mux.HandleFunc("POST /api/feedback", s.handleFeedback)
+	mux.HandleFunc("POST /api/session/search", capri.GrokHistorySearch, s.handleSessionSearch)
+	mux.HandleFunc("POST /api/sessions/list", capri.GrokSessions, s.handleSessionsList)
+	mux.HandleFunc("POST /api/prompt-history", capri.GrokSessions, s.handlePromptHistory)
+	mux.HandleFunc("POST /api/btw", capri.GrokBtw, s.handleBtw)
+	mux.HandleFunc("POST /api/interject", capri.Interject, s.handleInterject)
+	mux.HandleFunc("POST /api/workspaces/list", capri.GrokSessions, s.handleWorkspacesList)
+	mux.HandleFunc("POST /api/subagent/list-running", capri.SubagentList, s.handleSubagentListRunning)
+	mux.HandleFunc("POST /api/session/share", capri.GrokSessionsManage, s.handleSessionShare)
+	mux.HandleFunc("POST /api/feedback", capri.GrokFeedback, s.handleFeedback)
 	// ── x.ai 扩展直通（会话域，原第二批端点）──
-	mux.HandleFunc("POST /api/session/state", s.handleSessionStateExt)
-	mux.HandleFunc("POST /api/session-import", s.handleSessionImport)
-	mux.HandleFunc("POST /api/session-repair", s.handleSessionRepair)
-	mux.HandleFunc("POST /api/session-update-mcp-servers", s.handleSessionUpdateMcpServers)
-	mux.HandleFunc("POST /api/session-add-local-workspace", s.handleSessionAddLocalWorkspace)
-	mux.HandleFunc("POST /api/session-resolve-worktree-resume", s.handleSessionResolveWorktreeResume)
-	mux.HandleFunc("POST /api/session-rehydrate", s.handleSessionRehydrate)
-	mux.HandleFunc("POST /api/session-summaries/session-list", s.handleSessionSummariesSessionList)
-	mux.HandleFunc("POST /api/subagent/get", s.handleSubagentGet)
+	mux.HandleFunc("POST /api/session/state", capri.GrokSessions, s.handleSessionStateExt)
+	mux.HandleFunc("POST /api/session-import", capri.GrokSessionsManage, s.handleSessionImport)
+	mux.HandleFunc("POST /api/session-repair", capri.GrokSessionsManage, s.handleSessionRepair)
+	mux.HandleFunc("POST /api/session-update-mcp-servers", capri.GrokMcpManage, s.handleSessionUpdateMcpServers)
+	mux.HandleFunc("POST /api/session-add-local-workspace", capri.GrokSessionsManage, s.handleSessionAddLocalWorkspace)
+	mux.HandleFunc("POST /api/session-resolve-worktree-resume", capri.GrokSessions, s.handleSessionResolveWorktreeResume)
+	mux.HandleFunc("POST /api/session-rehydrate", capri.GrokSessionsManage, s.handleSessionRehydrate)
+	mux.HandleFunc("POST /api/session-summaries/session-list", capri.GrokSessions, s.handleSessionSummariesSessionList)
+	mux.HandleFunc("POST /api/subagent/get", capri.SubagentList, s.handleSubagentGet)
 }

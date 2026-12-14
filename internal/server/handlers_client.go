@@ -183,6 +183,10 @@ func (s *Server) handleSetConfigOption(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 configId"})
 		return
 	}
+	if body.ConfigID != "model" && (body.ConfigID != "reasoning_effort" || !s.nativeAllows(capri.ReasoningEffort)) {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
 	res, err := s.grok.SetConfigOption(r.Context(), body.SessionID, body.ConfigID, body.Value)
 	if err != nil {
 		writeAgentError(w, "session/set_config_option", err)

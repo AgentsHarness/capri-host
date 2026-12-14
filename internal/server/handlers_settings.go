@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // handleExtensions — GET /api/extensions: the LOCAL extension inventory
@@ -18,7 +20,13 @@ func (s *Server) handleExtensions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"hooks": []any{}, "plugins": []any{}, "skills": []any{}})
 		return
 	}
-	writeJSON(w, 200, scanExtensions(home))
+	inventory := scanExtensions(home)
+	for key, capability := range map[string]string{"hooks": capri.GrokHooks, "skills": capri.GrokSkills, "plugins": capri.GrokPlugins} {
+		if !s.nativeAllows(capability) {
+			inventory[key] = []any{}
+		}
+	}
+	writeJSON(w, 200, inventory)
 }
 
 // handleSettings — GET /api/settings: every scalar config.toml table, keyed
@@ -186,6 +194,13 @@ func (s *Server) settingsTOMLPath() string {
 	return filepath.Join(home, ".grok", "config.toml")
 }
 
+var settingsSectionCap = map[string]string{
+	"models": capri.GrokModels, "mcp": capri.GrokMcp, "mcp_servers": capri.GrokMcp,
+	"hooks": capri.GrokHooks, "plugins": capri.GrokPlugins, "skills": capri.GrokSkills,
+	"workflows": capri.GrokWorkflows, "memory": capri.GrokMemory, "agents": capri.GrokAgents,
+	"personas": capri.GrokPersonas,
+}
+
 func (s *Server) settingsPayload() map[string]any {
 	path := s.settingsTOMLPath()
 	if path == "" {
@@ -198,6 +213,10 @@ func (s *Server) settingsPayload() map[string]any {
 		// 自定义模型 panel's own endpoints; [toolset.ask_user_question] is
 		// folded into `toolset` below so it is not dumped twice.
 		if isCustomModelTable(name) || name == "toolset.ask_user_question" || len(kv) == 0 {
+			continue
+		}
+		root, _, _ := strings.Cut(name, ".")
+		if cap := settingsSectionCap[root]; cap != "" && !s.nativeAllows(cap) {
 			continue
 		}
 		if name == "toolset" {

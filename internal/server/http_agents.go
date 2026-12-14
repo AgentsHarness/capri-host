@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // Text stored on a list row. Longer files stay on disk; the row says it was cut.
@@ -164,6 +166,9 @@ func (s *Server) handlePersonasCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if body.Scope == "project" && !s.workspaceWriteAllowed(w, false) {
+		return
+	}
 	path, err := createPersona(dir, body.Cwd, body.Name, body.Description, body.Instructions, body.Scope)
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -174,7 +179,9 @@ func (s *Server) handlePersonasCreate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePersonasDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path string `json:"path"`
+		Path      string `json:"path"`
+		Cwd       string `json:"cwd"`
+		SessionID string `json:"sessionId"`
 	}
 	if !readBody(w, r, &body) {
 		return
@@ -184,7 +191,18 @@ func (s *Server) handlePersonasDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := deletePersona(dir, body.Path); err != nil {
+	if body.Cwd == "" {
+		if body.SessionID == "" {
+			body.SessionID = s.grok.ActiveSessionID()
+		}
+		if state := s.bridge.SessionStateOf(body.SessionID); state != nil {
+			body.Cwd = state.Cwd
+		}
+	}
+	if filepath.Dir(body.Path) != filepath.Join(dir, "personas") && !s.workspaceWriteAllowed(w, false) {
+		return
+	}
+	if err := deletePersona(dir, body.Cwd, body.Path); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -192,12 +210,12 @@ func (s *Server) handlePersonasDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerAgentRoutes(mux extensionRoutes) {
-	mux.HandleFunc("GET /api/agents", s.handleAgentsList)
-	mux.HandleFunc("POST /api/agents/default", s.handleAgentsDefault)
-	mux.HandleFunc("POST /api/agents/toggle", s.handleAgentsToggle)
-	mux.HandleFunc("GET /api/personas", s.handlePersonasList)
-	mux.HandleFunc("POST /api/personas", s.handlePersonasCreate)
-	mux.HandleFunc("POST /api/personas/delete", s.handlePersonasDelete)
+	mux.HandleFunc("GET /api/agents", capri.GrokAgents, s.handleAgentsList)
+	mux.HandleFunc("POST /api/agents/default", capri.GrokAgentsManage, s.handleAgentsDefault)
+	mux.HandleFunc("POST /api/agents/toggle", capri.GrokAgentsManage, s.handleAgentsToggle)
+	mux.HandleFunc("GET /api/personas", capri.GrokPersonas, s.handlePersonasList)
+	mux.HandleFunc("POST /api/personas", capri.GrokPersonasManage, s.handlePersonasCreate)
+	mux.HandleFunc("POST /api/personas/delete", capri.GrokPersonasManage, s.handlePersonasDelete)
 }
 
 func (s *Server) grokDir() (string, error) {

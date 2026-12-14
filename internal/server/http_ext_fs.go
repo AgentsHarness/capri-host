@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // http_ext_fs.go — 文件系统与内容检索端点（list/read/write/delete、content/fuzzy search）。
@@ -188,13 +190,13 @@ func (s *Server) handleSearchFuzzyClose(w http.ResponseWriter, r *http.Request) 
 
 // registerExtFSRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtFSRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/fs/list", s.handleFSList)
-	mux.HandleFunc("POST /api/fs/read-file", s.handleFSReadFile)
-	mux.HandleFunc("POST /api/fs/exists", s.handleFSExists)
-	mux.HandleFunc("POST /api/search/content", s.handleSearchContent)
-	mux.HandleFunc("POST /api/fs/write-file", s.handleFSWriteFile)
-	mux.HandleFunc("POST /api/fs/delete-file", s.handleFSDeleteFile)
-	mux.HandleFunc("POST /api/search/fuzzy/open", s.handleSearchFuzzyOpen)
-	mux.HandleFunc("POST /api/search/fuzzy/change", s.handleSearchFuzzyChange)
-	mux.HandleFunc("POST /api/search/fuzzy/close", s.handleSearchFuzzyClose)
+	mux.HandleFunc("POST /api/fs/list", capri.GrokFs, s.handleFSList)
+	mux.HandleFunc("POST /api/fs/read-file", capri.GrokFs, s.handleFSReadFile)
+	mux.HandleFunc("POST /api/fs/exists", capri.GrokFs, s.handleFSExists)
+	mux.HandleFunc("POST /api/search/content", capri.GrokSearch, s.handleSearchContent)
+	mux.HandleFunc("POST /api/fs/write-file", capri.GrokFsManage, s.handleFSWriteFile)
+	mux.HandleFunc("POST /api/fs/delete-file", capri.GrokFsManage, s.handleFSDeleteFile)
+	mux.HandleFunc("POST /api/search/fuzzy/open", capri.GrokSearch, s.handleSearchFuzzyOpen)
+	mux.HandleFunc("POST /api/search/fuzzy/change", capri.GrokSearch, s.handleSearchFuzzyChange)
+	mux.HandleFunc("POST /api/search/fuzzy/close", capri.GrokSearch, s.handleSearchFuzzyClose)
 }

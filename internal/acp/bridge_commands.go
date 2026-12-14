@@ -104,7 +104,7 @@ func supplementalSkills(rows []any, hasCatalog bool) []protocol.Command {
 	return items
 }
 
-func (b *Bridge) CommandCatalog(ctx context.Context, id string) ([]protocol.Command, error) {
+func (b *Bridge) CommandCatalog(ctx context.Context, id string, includeSkills bool) ([]protocol.Command, error) {
 	b.mu.Lock()
 	s := b.sessions[id]
 	if s == nil {
@@ -138,7 +138,11 @@ func (b *Bridge) CommandCatalog(ctx context.Context, id string) ([]protocol.Comm
 	}
 	// skills/list can itself publish a new announcement. Never call it from
 	// the notification handler, and prefer that snapshot to an in-flight read.
-	skills, skillErr := b.XaiCall(ctx, "x.ai/skills/list", map[string]any{"sessionId": id, "cwd": cwd})
+	var skills any
+	var skillErr error
+	if includeSkills {
+		skills, skillErr = b.XaiCall(ctx, "x.ai/skills/list", map[string]any{"sessionId": id, "cwd": cwd})
+	}
 	b.mu.Lock()
 	latest := b.commandUpdates[id]
 	if b.sessions[id] != s || s.Cwd != cwd || s.unloaded || latest == nil {

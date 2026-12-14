@@ -38,16 +38,15 @@ func wantOK(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 func TestXaiCallPassthrough(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	// 无 params：默认空 map，成功返回 {ok:true, result:{}}。
-	rec := postJSON(t, s, "/api/xai-call", `{"method":"x.ai/noop"}`)
-	m := wantOK(t, rec)
-	if _, has := m["result"]; !has {
-		t.Fatalf("body = %s, want result key", rec.Body.String())
+	for _, method := range []string{"x.ai/noop", "_x.ai/session/fork", "x.ai/rewind/execute", "x.ai/permissions/reset", "x.ai/git/worktree/resume_session", "x.ai/mcp/call", "x.ai/auth/login", "session/prompt"} {
+		rec := postJSON(t, s, "/api/xai-call", `{"method":"`+method+`"}`)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: %d", method, rec.Code)
+		}
 	}
-
 	// params 带空 sessionId：XaiCall 填活动会话。
 	createActiveSession(t, s)
-	rec = postJSON(t, s, "/api/xai-call", `{"method":"x.ai/session/state","params":{"sessionId":""}}`)
+	rec := postJSON(t, s, "/api/xai-call", `{"method":"x.ai/session/state","params":{"sessionId":""}}`)
 	wantOK(t, rec)
 }
 

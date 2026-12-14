@@ -38,6 +38,14 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "会话不存在"})
 		return
 	}
+	if manager, ok := s.bridge.(interface {
+		CheckInput(context.Context, string, []capri.ContentBlock) error
+	}); ok {
+		if err := manager.CheckInput(r.Context(), body.SessionID, body.Blocks); err != nil {
+			writeAgentError(w, "prompt", err)
+			return
+		}
+	}
 	if body.SessionID != "" {
 		state := s.bridge.SessionStateOf(body.SessionID)
 		if state != nil && state.Compacting {
