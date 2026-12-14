@@ -106,7 +106,7 @@ func (b *Bridge) readRewindPlan(source protocol.HistorySource, target int) (*rew
 			root.Close()
 			return nil, fmt.Errorf("%w，无法安全访问快照路径 %q", protocol.ErrConflict, name)
 		}
-		if file, err := plan.openFile(rel); err == nil {
+		if file, _, err := plan.openFile(rel); err == nil {
 			file.Close()
 		} else if !errors.Is(err, os.ErrNotExist) {
 			root.Close()
@@ -156,36 +156,49 @@ func (plan *rewindPlan) localPath(path string) (string, error) {
 	return path, nil
 }
 
-func (plan *rewindPlan) openFile(path string) (*os.File, error) {
+func (plan *rewindPlan) openFile(path string) (*os.File, string, error) {
 	file, err := plan.root.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if _, links, err := rewindIdentity(file); err != nil || links != 1 {
+	id, links, err := rewindIdentity(file)
+	if err != nil || links != 1 {
 		file.Close()
-		return nil, protocol.ErrConflict
+		return nil, "", protocol.ErrConflict
 	}
-	return file, nil
+	return file, id, nil
 }
 
-func (plan *rewindPlan) fileDigest(name string) (string, error) {
+// Bind confirmation to the same file as well as its bytes. Native restores
+// can replace the file themselves, so verify only the digest afterwards.
+type rewindFileState struct {
+	ID     string
+	Digest string
+}
+
+func (plan *rewindPlan) fileState(name string) (rewindFileState, error) {
 	path, err := plan.localPath(name)
 	if err != nil {
-		return "", err
+		return rewindFileState{}, err
 	}
-	file, err := plan.openFile(path)
+	file, id, err := plan.openFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "missing", nil
+		return rewindFileState{Digest: "missing"}, nil
 	}
 	if err != nil {
-		return "", err
+		return rewindFileState{}, err
 	}
 	defer file.Close()
 	h := sha256.New()
 	if _, err := io.Copy(h, file); err != nil {
-		return "", err
+		return rewindFileState{}, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	opened, openErr := file.Stat()
+	live, liveErr := plan.root.Lstat(path)
+	if openErr != nil || liveErr != nil || !live.Mode().IsRegular() || !os.SameFile(opened, live) {
+		return rewindFileState{}, protocol.ErrConflict
+	}
+	return rewindFileState{ID: id, Digest: hex.EncodeToString(h.Sum(nil))}, nil
 }
 
 func rewindPaths(value any) ([]string, bool) {
@@ -229,16 +242,16 @@ func (plan *rewindPlan) preview(raw map[string]any, entryID string, out *capri.R
 		out.Conflicts = append(out.Conflicts, capri.RewindConflict{Path: name, ConflictType: kind})
 		paths = append(paths, name)
 	}
-	current := map[string]string{}
+	current := map[string]rewindFileState{}
 	for _, path := range paths {
 		if _, found := plan.before[path]; !found {
 			return protocol.ErrConflict
 		}
-		digest, err := plan.fileDigest(path)
+		state, err := plan.fileState(path)
 		if err != nil {
 			return protocol.ErrConflict
 		}
-		current[path] = digest
+		current[path] = state
 	}
 	if len(current) != len(plan.before) || len(current) != len(paths) {
 		return protocol.ErrConflict
@@ -246,7 +259,7 @@ func (plan *rewindPlan) preview(raw map[string]any, entryID string, out *capri.R
 	// Native text reads can treat a newly created binary file like a missing
 	// file. Never classify a path as clean on that evidence alone.
 	for _, path := range clean {
-		if current[path] != plan.after[path] {
+		if current[path].Digest != plan.after[path] {
 			out.Conflicts = append(out.Conflicts, capri.RewindConflict{Path: path, ConflictType: "unverified"})
 		} else {
 			out.CleanFiles = append(out.CleanFiles, path)
@@ -272,7 +285,7 @@ func (plan *rewindPlan) verified(reverted []string) []string {
 	var verified []string
 	for _, name := range reverted {
 		if want, ok := plan.before[name]; ok {
-			if actual, err := plan.fileDigest(name); err == nil && actual == want {
+			if actual, err := plan.fileState(name); err == nil && actual.Digest == want {
 				verified = append(verified, name)
 			}
 		}

@@ -227,6 +227,23 @@ func TestRewindFilesContainmentAndRecheck(t *testing.T) {
 	if err != nil || len(result.Conflicts) != 1 || result.PreviewID == "" {
 		t.Fatal(result, err)
 	}
+	// An editor can replace a file by renaming a temporary copy over it.
+	// The old preview must not authorize deleting the new file, even when
+	// the bytes and the native conflict classification are identical.
+	if err := os.Rename(file, file+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	write(file, []byte("external"))
+	replacement, err := apply(nil)
+	if err != nil || replacement.PreviewID == result.PreviewID {
+		t.Fatal("same-content replacement reused the original preview", err)
+	}
+	if err := os.Rename(file, file+"-replacement"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(file+"-original", file); err != nil {
+		t.Fatal(err)
+	}
 	req.Action, req.PreviewID, req.Confirmed = "execute", result.PreviewID, true
 	if _, err := apply(nil); !errors.Is(err, protocol.ErrConflict) {
 		t.Fatal("unconfirmed conflict", err)

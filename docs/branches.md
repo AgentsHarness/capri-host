@@ -70,7 +70,7 @@
 {"sessionId":"source","runtimeId":"grok","cwd":"/project","action":"preview","entryId":"point","mode":"all"}
 ```
 
-`files_only` 和 `all` 需要设备 `workspace.gitWrite` 及文件预览。返回 `previewId`、`mode`、`targetPromptIndex`，非空时带 `cleanFiles[]`、`conflicts[{path,conflictType}]`。Host 核对原生快照、实际目录身份和文件内容，拒绝目录外路径、`.git`、符号链接和多重硬链接。外部变更或无法核实的内容需要另行确认。执行前重新预览，目录、文件或历史变化后需重选。
+`files_only` 和 `all` 需要设备 `workspace.gitWrite` 及文件预览。返回 `previewId`、`mode`、`targetPromptIndex`，非空时带 `cleanFiles[]`、`conflicts[{path,conflictType}]`。Host 核对原生快照、目录和文件的系统标识及文件内容，拒绝目录外路径、`.git`、符号链接和多重硬链接。外部变更或无法核实的内容需要另行确认。执行前重新预览，目录、文件或历史变化后需重选。同一路径换成内容相同的其他文件，旧预览也会失效。
 
 ```json
 {"sessionId":"source","runtimeId":"grok","cwd":"/project","action":"execute","entryId":"point","mode":"all","confirmed":true,"previewId":"preview","confirmConflicts":true}
