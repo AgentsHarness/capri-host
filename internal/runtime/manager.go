@@ -129,6 +129,19 @@ func (manager *Manager) ManagedSession(id string) bool {
 	return managed
 }
 
+// Billing is an extension of the native provider. Legacy clients may omit
+// the target to use that provider's active session.
+func (manager *Manager) BillingAllowed(id string) bool {
+	if manager.native == nil {
+		return false
+	}
+	info := manager.native.Info()
+	if !info.Available || !info.Capabilities[capri.Billing] {
+		return false
+	}
+	return id == "" || (!manager.ManagedSession(id) && manager.native.SessionStateOf(id) != nil)
+}
+
 func (manager *Manager) all() []*session {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
@@ -230,6 +243,8 @@ func (manager *Manager) Snapshot() capri.Status {
 		capabilities[capri.ReasoningEffort] = capabilities[capri.ModelSwitch] && capabilities[capri.ReasoningEffort]
 		capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
 		capabilities[capri.Commands] = info.Available && capabilities[capri.Commands]
+		_, native := driver.(NativeBackend)
+		capabilities[capri.Billing] = native && info.Available && capabilities[capri.Billing]
 		capabilities[capri.GrokExtensions] = info.Available && capabilities[capri.GrokExtensions]
 		info.Capabilities = capabilities
 		info.RunningSessions = counts[info.ID]

@@ -141,7 +141,13 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	if rec := postJSON(t, s, capri.RuntimeModelsPath, target); rec.Code != 200 || decodeBody(t, rec)["models"] == nil {
 		t.Fatal(rec.Body)
 	}
-	for _, path := range []string{"/api/compact", "/api/queue/clear", "/api/set-mode"} {
+	if rec := postJSON(t, s, "/api/billing", target); rec.Code != 200 || decodeBody(t, rec)["ok"] != true {
+		t.Fatal(rec.Body)
+	}
+	if rec := postJSON(t, s, "/api/billing", `{"sessionId":"unowned"}`); rec.Code != 422 {
+		t.Fatal(rec.Body)
+	}
+	for _, path := range []string{"/api/billing", "/api/compact", "/api/queue/clear", "/api/set-mode"} {
 		rec := postJSON(t, s, path, `{"sessionId":"`+other+`","modeId":"auto"}`)
 		if rec.Code != 422 {
 			t.Fatalf("wrong provider received %s: %s", path, rec.Body)

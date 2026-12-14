@@ -126,6 +126,10 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if policy, ok := s.bridge.(interface{ BillingAllowed(string) bool }); ok && !policy.BillingAllowed(body.SessionID) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "当前会话不支持额度查询"})
+		return
+	}
 	res, err := s.grok.Billing(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "_x.ai/billing", err)

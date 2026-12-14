@@ -21,6 +21,10 @@ func (s *Server) handleUsageReport(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &body) {
 		return
 	}
+	if body.SessionID != "" && body.Cwd == "" {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "指定会话时需要 cwd"})
+		return
+	}
 	rep, err := s.bridge.UsageReport(r.Context(), body.Cwd, body.SessionID, body.From, body.To)
 	if err != nil {
 		if writeProtocolError(w, err) {

@@ -176,6 +176,15 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		"agentStartedAt":    snap.AgentStartedAt,
 		"permissionMode":    snap.PermissionMode,
 	}
+	// Session summaries only need the display preference from authentication.
+	if meta, ok := snap.AuthMeta.(map[string]any); ok {
+		for _, key := range []string{"show_resolved_model", "showResolvedModel"} {
+			if show, ok := meta[key].(bool); ok {
+				hello["authMeta"] = map[string]bool{"show_resolved_model": show}
+				break
+			}
+		}
+	}
 	data, _ := json.Marshal(hello)
 	rc := http.NewResponseController(w)
 	if !writeSSEFrame(w, flusher, rc, data) {

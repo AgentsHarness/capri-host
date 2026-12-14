@@ -68,6 +68,7 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 	}
 	starts := make(map[string]int64)
 	lastPrompt := ""
+	hasUser := false
 	counted := false
 	for _, row := range rows {
 		params, _ := row["params"].(map[string]any)
@@ -78,12 +79,15 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 		id, _ := update["toolCallId"].(string)
 		switch update["sessionUpdate"] {
 		case "user_message_chunk":
+			hasUser = true
 			pid, _ := meta["promptId"].(string)
 			if pid == "" || pid != lastPrompt {
 				m.Stats.Turns++
 				counted = false
 			}
 			lastPrompt = pid
+		case "turn_completed":
+			hasUser = false
 		case "tool_call":
 			m.Stats.Steps++
 			starts[id] = ms
@@ -101,10 +105,11 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 			var usage protocol.UsageDelta
 			raw, _ := json.Marshal(update["usage"])
 			if json.Unmarshal(raw, &usage) != nil {
+				m.Incomplete = true
 				continue
 			}
 			model, _ := update["modelId"].(string)
-			m.Add(model, usage, ms/1000, !counted)
+			m.Add(model, usage, ms/1000, !counted && hasUser)
 			counted = true
 		}
 	}
@@ -117,6 +122,7 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	defer current.statsMu.Unlock()
 	current.mu.Lock()
 	record, generation, closed := current.record, current.generation, current.closed
+	usageSeq := current.usageSeq
 	busy := current.active != nil || !current.compactAt.IsZero()
 	reader, _ := current.peer.(protocol.LiveStats)
 	current.mu.Unlock()
@@ -153,8 +159,11 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	if reader != nil {
 		deadline, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		if rpcErr := reader.RefreshStats(deadline, &m); rpcErr != nil && err != nil {
-			return m, record, rpcErr
+		if rpcErr := reader.RefreshStats(deadline, &m); rpcErr != nil {
+			if err != nil {
+				return m, record, rpcErr
+			}
+			m.Incomplete = true
 		}
 	}
 	if ctx.Err() != nil {
@@ -165,6 +174,15 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	if current.closed || current.generation != generation {
 		return m, record, missing
 	}
+	// Native append and live delivery are independent during a turn. Only
+	// publish a delta boundary when no call crossed the read and the source
+	// is synchronized. A terminal refresh establishes the next baseline.
+	_, nativeStats := current.manager.drivers[record.Runtime].(protocol.NativeStats)
+	if err == nil && usageSeq == current.usageSeq && (!nativeStats && reader == nil || !busy && current.active == nil && current.compactAt.IsZero()) {
+		m.Stats.UsageSeq = &usageSeq
+	}
+	m.Incomplete = m.Incomplete || err != nil
+	m.Stats.UsageIsIncomplete = m.Stats.UsageIsIncomplete || m.Incomplete
 	if current.record.Context == record.Context {
 		current.record.Context = m.Stats.Context
 	} else {
@@ -182,10 +200,20 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 func (manager *Manager) SessionStats(ctx context.Context, cwd, id string) (*capri.Stats, error) {
 	current, managed := manager.lookup(id)
 	if !managed {
+		if enabled, declared := manager.native.Info().Capabilities[capri.SessionStats]; declared && !enabled {
+			return nil, unsupported
+		}
+		if state := manager.native.SessionStateOf(id); state != nil && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
+			return nil, missing
+		}
 		return manager.native.SessionStats(ctx, cwd, id)
 	}
 	if current == nil {
 		return nil, missing
+	}
+	state, _, _ := current.snapshot()
+	if enabled, declared := manager.drivers[state.RuntimeID].Info().Capabilities[capri.SessionStats]; declared && !enabled {
+		return nil, unsupported
 	}
 	m, _, err := current.metrics(ctx, cwd, 0, 0, true)
 	return &m.Stats, err
@@ -198,6 +226,11 @@ func (manager *Manager) SessionDetails(ctx context.Context, id string) (any, err
 	}
 	if current == nil {
 		return nil, missing
+	}
+	state, _, _ := current.snapshot()
+	caps := manager.drivers[state.RuntimeID].Info().Capabilities
+	if enabled, declared := caps[capri.SessionInfo]; declared && !enabled && !caps[capri.ContextUsageCap] {
+		return nil, unsupported
 	}
 	m, record, err := current.metrics(ctx, "", 0, 0, true)
 	if err != nil {
@@ -221,32 +254,51 @@ func (manager *Manager) SessionDetails(ctx context.Context, id string) (any, err
 func (manager *Manager) SessionUsage(ctx context.Context, id string) (any, error) {
 	current, managed := manager.lookup(id)
 	if !managed {
+		if !manager.native.Info().Capabilities[capri.SessionUsage] {
+			return nil, unsupported
+		}
 		return manager.native.SessionUsage(ctx, id)
 	}
 	if current == nil {
 		return nil, missing
 	}
-	m, record, err := current.metrics(ctx, "", 0, 0, true)
+	state, _, _ := current.snapshot()
+	if !manager.drivers[state.RuntimeID].Info().Capabilities[capri.SessionUsage] {
+		return nil, unsupported
+	}
+	m, _, err := current.metrics(ctx, "", 0, 0, true)
 	if err != nil {
 		return nil, err
-	}
-	if !manager.drivers[record.Runtime].Info().Capabilities[capri.SessionUsage] && m.Stats.TotalTokens == 0 {
-		return nil, unsupported
 	}
 	return m.Usage(), nil
 }
 
 func (manager *Manager) UsageReport(ctx context.Context, cwd, id string, from, to int64) (*capri.UsageReport, error) {
 	selected, managed := manager.lookup(id)
-	if id != "" && managed && (selected == nil || cwd == "") {
+	if id != "" && cwd == "" {
+		return nil, protocol.ErrInvalid
+	}
+	if id != "" && managed && selected == nil {
 		return nil, missing
 	}
 	report := capri.NewUsageReport(from, to)
 	if manager.native != nil && (!managed || id == "") {
-		var err error
-		report, err = manager.native.UsageReport(ctx, cwd, id, from, to)
-		if err != nil || id != "" {
-			return report, err
+		if id != "" {
+			if state := manager.native.SessionStateOf(id); state != nil && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
+				return nil, missing
+			}
+		}
+		native, err := manager.native.UsageReport(ctx, cwd, id, report.From, report.To)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if id != "" {
+			return native, err
+		}
+		if err != nil {
+			report.UsageIsIncomplete = true
+		} else {
+			report.Merge(native)
 		}
 	}
 	for _, current := range manager.all() {
@@ -257,7 +309,17 @@ func (manager *Manager) UsageReport(ctx context.Context, cwd, id string, from, t
 			return nil, err
 		}
 		state, _, _ := current.snapshot()
+		if cwd != "" && filepath.Clean(cwd) != state.Cwd {
+			if selected != nil {
+				return nil, missing
+			}
+			continue
+		}
 		if !manager.drivers[state.RuntimeID].Info().Capabilities[capri.SessionUsage] {
+			if selected != nil {
+				return nil, unsupported
+			}
+			report.UsageIsIncomplete = true
 			continue
 		}
 		m, _, err := current.metrics(ctx, cwd, report.From, report.To, false)
@@ -265,8 +327,10 @@ func (manager *Manager) UsageReport(ctx context.Context, cwd, id string, from, t
 			if selected != nil {
 				return nil, err
 			}
+			report.UsageIsIncomplete = true
 			continue
 		}
+		report.UsageIsIncomplete = report.UsageIsIncomplete || m.Incomplete
 		if m.Report != nil {
 			report.Merge(m.Report)
 		}

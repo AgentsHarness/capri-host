@@ -46,6 +46,7 @@ type session struct {
 	streamType    protocol.Kind
 	streamAt      int64
 	firstToken    bool
+	usageSeq      uint64 // per session, reset with the Host process
 	statsMu       sync.Mutex
 	cached        *metricsCache
 }
@@ -306,10 +307,15 @@ func (current *session) usageLocked(event protocol.Event) {
 		update["used"], update["size"] = window.Used, window.Size
 	}
 	if event.Usage != nil {
-		update["usage"], update["modelId"] = event.Usage, event.Model
+		current.usageSeq++
+		update["usage"], update["modelId"] = event.Usage, cmp.Or(event.Model, current.record.Model)
 	}
 	current.appendUpdate(update, time.Now().UnixMilli())
 	live := capri.Event{"type": "usage", "usage": event.Usage}
+	if event.Usage != nil {
+		live["usageSeq"] = current.usageSeq
+		live["modelId"] = update["modelId"]
+	}
 	if window := current.record.Context; window != nil {
 		live["used"], live["size"] = window.Used, window.Size
 	}

@@ -117,9 +117,6 @@ func (current *session) compact(deadline context.Context, cancel context.CancelF
 	if end.Type == protocol.CompactFailed {
 		end.Text = err.Error()
 	}
-	if end.Type == protocol.CompactCompleted && end.Context == nil {
-		end.Context = &capri.ContextUsage{}
-	}
 	current.compactionLocked(end)
 	current.mu.Unlock()
 	if err != nil && deadline.Err() != nil {
@@ -175,6 +172,9 @@ func (current *session) compactionLocked(event protocol.Event) {
 			update["tokens_before"], update["tokens_after"] = data.TokensBefore, data.TokensAfter
 			current.record.Updated = now.UnixMilli()
 			current.refreshNativeSize()
+			if event.Context == nil {
+				event.Context = &capri.ContextUsage{}
+			}
 			current.usageLocked(event)
 			if current.active == nil {
 				if err := current.saveLocked(); err != nil {

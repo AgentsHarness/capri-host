@@ -135,6 +135,8 @@ type Metrics struct {
 	Model, Effort, API    string
 	Messages, Compactions *int64
 	CostByModel           map[string]int64
+	EstimatedByModel      map[string]bool
+	MissingCost           map[string]bool
 	Incomplete            bool
 }
 

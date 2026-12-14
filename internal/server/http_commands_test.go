@@ -64,7 +64,7 @@ func TestCommandCatalogAndPrompt(t *testing.T) {
 		}
 	}
 	for _, row := range host.Snapshot().Runtimes {
-		if row.CapabilityVersion != 3 || row.Capabilities[capri.Commands] != (row.ID != "example") || row.Capabilities[capri.GrokExtensions] {
+		if row.CapabilityVersion != capri.CapabilityVersion || !row.Capabilities[capri.SessionStats] || row.Capabilities[capri.Billing] || row.Capabilities[capri.Commands] != (row.ID != "example") || row.Capabilities[capri.GrokExtensions] {
 			t.Fatal(row)
 		}
 	}

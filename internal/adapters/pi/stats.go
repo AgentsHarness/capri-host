@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -54,10 +55,11 @@ func contextTokens(msg object) *int64 {
 	}
 	raw := stdio.Map(msg["usage"])
 	used := count(raw["totalTokens"])
-	if used == 0 {
-		used = tokens(raw).TotalTokens
+	if n, ok := raw["totalTokens"].(float64); ok && n >= 0 {
+		return &used
 	}
-	if used == 0 {
+	used = tokens(raw).TotalTokens
+	if used == 0 && raw["input"] == nil && raw["output"] == nil {
 		return nil
 	}
 	return &used
@@ -78,14 +80,34 @@ func (connection *peer) RefreshStats(ctx context.Context, m *protocol.Metrics) e
 }
 
 func applySessionStats(m *protocol.Metrics, raw object) {
-	if v := stdio.Map(raw["tokens"]); v != nil {
+	v := stdio.Map(raw["tokens"])
+	if v != nil && (v["input"] == nil || v["output"] == nil) {
+		m.Incomplete = true
+	} else if v != nil {
 		t := tokens(v)
-		t.ModelCalls = count(raw["assistantMessages"])
+		t.ModelCalls = m.Stats.ModelCalls
+		if raw["assistantMessages"] != nil {
+			t.ModelCalls = count(raw["assistantMessages"])
+		}
+		if v["reasoning"] == nil && t.OutputTokens == m.Stats.OutputTokens {
+			t.ReasoningTokens = m.Stats.ReasoningTokens
+		}
+		if t.InputTokens != m.Stats.InputTokens || t.OutputTokens != m.Stats.OutputTokens ||
+			t.CachedReadTokens != m.Stats.CachedReadTokens || t.CacheCreationTokens != m.Stats.CacheCreationTokens || t.ModelCalls != m.Stats.ModelCalls {
+			m.Stats.CostUSD = nil
+			m.Stats.CostEstimated = false
+		}
 		m.SetTotals(t)
-		m.Stats.Turns = count(raw["userMessages"])
-		m.Stats.Steps = count(raw["toolCalls"])
-		messages := count(raw["totalMessages"])
-		m.Messages = &messages
+		if raw["userMessages"] != nil {
+			m.Stats.Turns = count(raw["userMessages"])
+		}
+		if raw["toolCalls"] != nil {
+			m.Stats.Steps = count(raw["toolCalls"])
+		}
+		if raw["totalMessages"] != nil {
+			messages := count(raw["totalMessages"])
+			m.Messages = &messages
+		}
 	}
 	if cost, ok := raw["cost"].(float64); ok && cost >= 0 {
 		if m.Stats.CostUSD == nil {
@@ -120,6 +142,9 @@ func (driver Driver) Statistics(ctx context.Context, record protocol.HistorySour
 	var messages, timedOutput int64
 	err := readNative(ctx, record, func(entry object) {
 		id := stdio.Text(entry["id"])
+		if _, seen := states[id]; id != "" && seen {
+			return
+		}
 		leaf = states[stdio.Text(entry["parentId"])]
 		msg := stdio.Map(entry["message"])
 		var bill object
@@ -127,6 +152,7 @@ func (driver Driver) Statistics(ctx context.Context, record protocol.HistorySour
 		case "model_change":
 			leaf.model = modelID(object{"provider": entry["provider"], "id": entry["modelId"]})
 			leaf.api = ""
+			leaf.used = nil
 		case "thinking_level_change":
 			leaf.effort = stdio.Text(entry["thinkingLevel"])
 		case "compaction":
@@ -141,6 +167,9 @@ func (driver Driver) Statistics(ctx context.Context, record protocol.HistorySour
 			case "user":
 				m.Stats.Turns++
 				leaf.turn = id
+				if id == "" {
+					leaf.turn = strconv.FormatInt(messages, 10)
+				}
 			case "assistant":
 				bill = msg
 				if model := messageModel(msg); model != "" {
@@ -182,7 +211,7 @@ func (driver Driver) Statistics(ctx context.Context, record protocol.HistorySour
 		if u.APIDurationMs > 0 {
 			timedOutput += u.OutputTokens
 		}
-		m.Add(messageModel(bill), u, sec, !counted[leaf.turn])
+		m.Add(messageModel(bill), u, sec, leaf.turn != "" && !counted[leaf.turn])
 		counted[leaf.turn] = true
 	})
 	if err != nil {

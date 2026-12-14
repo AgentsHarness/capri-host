@@ -63,7 +63,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 ### Slash 命令目录
 
-直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
 
 | 来源 | 可用条件 | 参数与执行通道 |
 | --- | --- | --- |
@@ -210,7 +210,22 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 `CAPRI_HOME/sessions` 保存会话索引和隐藏标记。Pi 的首条提问预览仅用于内存展示，已落盘会话的标题从原生文件恢复。旧版 Pi 索引里的 `nativeBytes` 和本地 JSONL 增量在回放时忽略。缺少原生历史接口的托管驱动继续使用 Host 的 JSONL 记录。
 
-窗口 `used:null` 表示占用未知，`used:0` 表示已知为空。输入包含缓存读写，输出包含推理 token。费用单位为 10⁻¹⁰ 美元，缺失表示未知。报表时间窗为闭区间，接受 Unix 秒或毫秒，输出秒。Host 对同一份消耗只采用一个来源，实时累计覆盖历史总量。原生账本去重由生产方完成，各来源合并后按总缓存读取量除以总输入量计算命中率。
+#### 统计能力与读数边界
+
+`capabilityVersion >= 4` 时，`sessionInfo`、`sessionStats`、`contextUsage`、`sessionUsage` 和 `billing` 缺键即关闭。显式 `false` 在所有版本生效。已完成握手的旧 Host 缺键时沿用基础会话信息和统计，旧原生后端还支持上下文和会话用量。`billing` 在任何版本都需要显式 `true`。握手未完成、目录与所选设备不匹配、运行时不可用时暂停相关读取。旧 FE 可忽略新增字段。传输协议和事件类型表沿用原版本。
+
+| 读数 | 来源和单位 | 合并方式 |
+| --- | --- | --- |
+| 当前窗口 | `usage.used/size`、`session_status.context_window`、`stats.context`、`session/info.context`，单位 token | 当前分支快照覆盖旧值。`used:null` 表示待更新，`used:0` 是真实零。压缩成功后丢弃先前占用。`tokens_after` 可能是估算值 |
+| 会话统计 | `session-stats` 含用户轮数、工具步数、耗时毫秒、吞吐 token/s、会话 token 和可用的美元 `costUsd` | `NativeStats` 按历史聚合，`LiveStats` 以累计快照替换对应字段。原生 Bridge 的历史统计按当前保留的回合计算 |
+| 会话用量 | `session/usage` 的累计 `modelCalls`、`turns` 或原生 `numTurns`、`modelUsage`、`costUsdTicks` | 一次提问可触发多次模型调用。总量与分项口径不同步时省略分项。1 美元为 10¹⁰ ticks。缺失费用为未知，估算带 `costEstimated`，部分费用带 `costIsPartial` |
+| 设备报表 | `usage-report` 读取可归属的历史消耗，按模型和闭区间 `[from,to]` 汇总，接受 Unix 秒或毫秒，输出秒 | 以实际消耗计入已回退的分支。`coverageFrom/To` 为命中记录的起止时间。缺来源、读取失败或已知缺项可标 `usageIsIncomplete`，客户端不推断保留期限 |
+| 提供者额度 | 私有 `POST /api/billing`，新 FE 明确传 `sessionId`，余额 `prepaidBalance.val` 为美分 | Host 核对原生提供者和会话归属。旧调用可省略会话，沿用提供者默认会话。失败单独处理 |
+| 设备性能 | `GET /api/host/performance` 的 Host CPU、内存、进程与 RSS | 仅由可见性能面板拉取。统计接口不启动系统采样 |
+
+`UsageDelta` 表示一次调用消耗。`inputTokens` 包含缓存读和写，`outputTokens` 包含 `reasoningTokens`，总计不重复加分项。命中率按汇总后的缓存读除以汇总输入，限制在 0 到 1。缺模型归 `unknown`。Bridge 将 `turn_completed` 和 `response_completed` 上的 usage 视为每轮累计，同一个会话和 prompt 只取首条有效用量。无 prompt 标识时按文件内用量序号区分，台账 v2 保存该序号，v1 按原记录顺序恢复并重新索引可读源文件。已删除且无标识的历史只能沿用现存记录。
+
+托管会话从 `usageSeq:0` 起步，只为带调用增量的实时 `usage` 递增，`modelId` 指示归属。统计快照可带 `stats.usageSeq`，表示已覆盖的最后一次调用。Host 读取期间跨越调用、原生文件或在线 RPC 在运行中可能领先事件流时省略该边界。序号仅在同一 Host 进程和会话内有效。FE 按设备、连接代次、运行时、会话切换代次和工作目录隔离，只把与快照连续的调用加入累计。历史 `msgSeq`、旧 Host 的整轮 usage 和仅有窗口的通知均不推进累计。重连后重新取基准，缺号时等待校正。完整刷新策略和实验见[阶段 06 请求回放](metrics-replay.md)。
 
 ## 接入一个驱动
 

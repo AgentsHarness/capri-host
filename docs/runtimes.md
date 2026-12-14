@@ -105,7 +105,9 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 | `/api/session/compact` | `sessionId`、可选 `customInstructions` | `result` 为原生压缩结果。支持的会话可从会话信息面板或 `/compact [说明]` 发起 |
 | `/api/session-stats` | `sessionId`、`cwd` | `stats` 含轮数、工具步数、耗时、吞吐和缓存命中率。`context` 为当前窗口快照 |
 | `/api/git-info` | `sessionId`、`cwd` | `branch`、`isWorktree`、`mainRepo` |
-| `/api/usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`，指定会话时需带 `cwd` | `result` 为主机、工作区或单会话按时间和模型的汇总，仅管理员可用 |
+| `/api/usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`，指定会话时需带 `cwd` | `result` 为主机、工作区或单会话按时间和模型的汇总，仅对有设备访问权限的非访客开放 |
+
+从能力版本 4 起，以上统计入口各自按声明开放。`sessionInfo` 和 `sessionStats` 默认由 Host 提供，驱动可以显式关闭。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。设备用量面板独立查询报表，只有声明 `billing:true` 的提供者会话才显示额度。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)和[验证记录](metrics-replay.md)。
 
 ### 接入新 Agent
 
@@ -113,7 +115,8 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 
 1. 实现 `internal/protocol.Driver`、`Peer`，在 `Info()` 中声明可选能力。Host 从普通消息、工具开始和完成事件计算基础统计。模型控制实现 `Models`，支持离线模型目录时声明 `modelPreview` 并实现 `ModelPreviewer`。
 2. ACP 的 `usage_update` 或 RPC 的回复结束事件均可发出 `protocol.Event{Type: protocol.Usage, Context: window, Usage: call, Model: modelID}`。`Context` 是窗口快照，`Usage` 是单次调用增量 `*protocol.UsageDelta`，两者可独立提供。Host 负责会话归属、广播和回放。压缩后未知的已用量传 `Used: nil`，零占用传指向 0 的指针。
-3. 具备累计快照的 RPC 实现 `LiveStats.RefreshStats`，用快照覆盖对应总量。具备原生历史的驱动实现 `NativeStats.Statistics`，按会话、时间范围聚合。相同消费只取一个来源。Grok 私有方法由 Bridge 转接，旧响应信封继续兼容。
+3. 具备累计快照的 RPC 实现 `LiveStats.RefreshStats`，用快照覆盖对应总量。具备原生历史的驱动实现 `NativeStats.Statistics`，按会话、时间范围聚合。相同消费只取一个来源。声明 `sessionUsage:true` 后才能读取会话用量并参与跨会话报表，支持窗口详情时声明 `contextUsage:true`。驱动应在发出事件前按原生调用标识去重，保留已知零费用和估算标志。缺少实时统计接口时可由 Host 汇总标准历史。
+4. `billing` 目前由原生扩展处理。普通驱动的 `Driver` 和 `Peer` 仍只需六个方法。接入另一种额度来源需要给通用 Host 增加可选额度接口与按归属分派的实现，现有 `LiveStats` 只描述会话统计。
 
 ### 接入手动压缩
 

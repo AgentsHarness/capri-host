@@ -40,6 +40,7 @@ type peer struct {
 	shell         bashStream
 	sink          protocol.Sink
 	userStarted   bool
+	seenUsage     map[string]bool
 	pendingSteers int
 	outcome       protocol.Event
 	approvalReady chan struct{}
@@ -297,6 +298,16 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 		}
 	case "message_end":
 		if (message["role"] == "assistant" || message["role"] == "toolResult") && stdio.Map(message["usage"]) != nil {
+			// An ID identifies one message. Equal token counts alone do not.
+			if id := stdio.Text(message["id"]); id != "" {
+				if connection.seenUsage[id] {
+					return
+				}
+				if connection.seenUsage == nil {
+					connection.seenUsage = make(map[string]bool)
+				}
+				connection.seenUsage[id] = true
+			}
 			usage := usageOf(message)
 			event := protocol.Event{Type: protocol.Usage, Usage: &usage, Model: messageModel(message)}
 			if used := contextTokens(message); message["role"] == "assistant" && used != nil {
@@ -324,6 +335,7 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 		}
 	case "agent_settled":
 		clear(connection.tools.active)
+		clear(connection.seenUsage)
 		event := connection.outcome
 		if frame["aborted"] == true {
 			event = protocol.Event{Type: protocol.Cancelled}
