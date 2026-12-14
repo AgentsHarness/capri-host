@@ -63,6 +63,13 @@ func (routes extensionRoutes) HandleFunc(pattern string, next http.HandlerFunc) 
 					writeProtocolError(w, protocol.ErrUnsupported)
 					return
 				}
+				switch r.URL.Path {
+				case "/api/hooks/list", "/api/hooks/action", "/api/workflows/list", "/api/commands-list":
+					if id != "" && !matchesCwd(s.bridge.SessionStateOf(id), target.Cwd) {
+						writeProtocolError(w, protocol.ErrNotFound)
+						return
+					}
+				}
 				if id != "" && target.Cwd != "" && strings.HasPrefix(r.URL.Path, "/api/git/") {
 					root, err := s.openWorkspace(workspaceRequest{SessionID: id, Cwd: target.Cwd})
 					if err != nil {
@@ -89,7 +96,7 @@ func (s *Server) routes() http.Handler {
 	s.registerExtQueueRoutes(mux)
 	s.registerWorkspaceRoutes(mux)
 	s.registerGitRoutes(mux)
-	mux.HandleFunc("POST /api/session/commands", s.handleSessionCommands)
+	mux.HandleFunc("POST "+capri.CommandsPath, s.handleSessionCommands)
 	s.registerExtRoutes(mux)
 	s.registerStatsRoutes(mux)
 	s.registerUsageRoutes(mux)

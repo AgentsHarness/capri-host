@@ -19,7 +19,8 @@ type Driver struct {
 func (d *Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
 		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true,
-			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true, "grokExtensions": true,
+			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true,
+			capri.GrokExtensions: true, capri.Commands: true,
 			capri.WorktreeResume: d.Bridge != nil, capri.Compact: d.Bridge != nil, capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}
 }
 
@@ -57,6 +58,10 @@ type peer struct {
 }
 
 func (p *peer) Done() <-chan struct{} { return p.done }
+
+func (p *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
+	return p.driver.CommandCatalog(ctx, p.id)
+}
 
 func (p *peer) Compact(ctx context.Context, instructions string) (map[string]any, error) {
 	return p.driver.CompactSession(ctx, p.id, instructions)

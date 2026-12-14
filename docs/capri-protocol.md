@@ -38,7 +38,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `session-close`、`session-delete` | `sessionId` | `result`。关闭释放连接，删除移除会话索引。Host 导入的原生文件由所属工具管理 |
 | `prompt` | `sessionId`、非空 `blocks`、可选 `messageId`、`meta` | 受理确认。文本块为 `type/text`，图片块为 `type/data/mimeType`，`data` 为 Base64 |
 | `cancel` | `sessionId` | 取消请求已提交。以回合终态为准 |
-| `session/commands` | `sessionId` | `result` 为当前运行时命令数组（`name`、`description`、`source`） |
+| `session/commands` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 为当前会话公开命令数组，空目录返回 `[]` |
 | `session/branch` | `sessionId`、`action`，`fork` 另带 `entryId` | `list` 返回 `result.messages`，`tree` 返回 `result.tree` 扁平预览和 `leafId`，`fork`、`clone` 返回新 `result.sessionId`，`fork` 另带 `text` |
 | `session/compact` | `sessionId`、可选 `customInstructions` | `result` 为压缩结果；压缩期间和结束后通过 `auto_compact_*` 通知客户端 |
 | `workspace/search` | `cwd`、可选 `sessionId`、`query`、可选 `limit` | `result.matches` 为工作区相对路径及匹配位置 |
@@ -60,6 +60,24 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 `commands`、`shell`、`modelPreference`、`compact`、`clone`、`fork`、`branchTree`、`queueEdit`、`queueClear` 分别控制运行时入口。`shell` 仅接受单一文本块，块的 `_meta.bash_command` 与 `text` 必须一致。
 
 托管队列使用 `queue_changed` 和 `queue/status` 的 `hostQueue: true`，条目带 `behavior`、`version` 和 `imageCount`。沿用 `queue/edit`、`queue/remove`、`queue/reorder`、`queue/interject`、`queue/clear`，传入显式 `sessionId`。托管的 `followUp` 可编辑，已交付给原生队列的 `steer` 固定在前部。新回合先广播带 `runningPromptId` 的快照，再广播 `busy` 和输入回显。
+
+### Slash 命令目录
+
+直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+
+| 来源 | 可用条件 | 参数与执行通道 |
+| --- | --- | --- |
+| FE 注册的界面动作 | 当前角色允许，涉及会话时需有目标 | `/help`、`/settings`、`/theme [名称]` 等由本地处理器打开面板或更新偏好 |
+| 已注册的标准动作 | 对应模型、压缩、工作区、会话或分支能力可用 | `/model [模型]`、`/effort 档位`、`/compact [说明]`、`/search [文本]` 等复用相应动作和 API |
+| 运行时命令、提示模板、具名工作流 | 当前会话声明 `commands` | 按 `invocation` 加用户参数走 `prompt`，忙时走已有队列 |
+| 技能 | 运行时公开且允许用户调用，停用项只提示 | Pi 使用 `/skill:名称`，Grok 使用公告拼写，冲突时使用提供者的限定名 |
+| Grok 特有操作及管理面板 | `grokExtensions`，涉及会话时需有目标 | `/workflow` 启动走原生文本，`runs` 和运行控制走现有面板及操作，`/loop` 保留原生间隔和提示。`/workflows`、`/skills`、`/hooks`、`/plugins` 按标签读取管理接口 |
+
+`POST /api/session/commands` 缺少 `sessionId` 返回 400，未知会话或 `runtimeId`、`cwd` 不匹配返回 404，读期间目标改变返回 409，缺能力返回 422。Host 使用名册中的实际归属和工作目录。`result` 每项包含 `name`，可带 `description`、`source`、稳定 `id`、`aliases`、`argHint`、`invocation`、`qualifiedName`、`scope` 和 `enabled`。名称和别名是单个词，`invocation` 是含 `/` 的单个调用词，缺省为 `/` 加 `name`。脚本、文件路径、内部配置及自定义执行目标留在提供者侧。
+
+FE 先按角色、能力和会话状态筛选。已注册的本地处理器及其别名优先，隐藏的操作名保留。独立声明原生 `/workflow` 或 `/loop` 的普通驱动按文本调用。运行时条目按目录顺序占用名称和别名，最后合并技能。比较忽略大小写，同名或冲突的技能使用提供者给出的唯一限定名。停用项可检索、禁止执行。未知命令按普通文本发送，`\/` 和行首空白可显式发送原文。
+
+命令和管理列表按设备、连接代次、运行时、会话代次和工作目录隔离。首次使用时读取，同范围并发请求合并。`commands_update` 只接受当前会话的实时公告，最新公告替换可用项，完整读取补齐停用技能，历史回放跳过。插件变更、技能开关、重连及手动刷新使相关目录失效。技能开关按 Grok 的裸名生效，同名技能共同启停。`skills/toggle` 和 `hooks/action` 重试复用原 URI、正文和幂等键，结果未知先回读对应列表。访客无法读取命令目录、接收目录通知或写入。
 
 ### 设备工作区 v1
 
@@ -204,6 +222,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 | --- | --- | --- |
 | `ModelPreviewer` | Driver | 不打开目标会话即可查询模型目录 |
 | `Models` | Peer | 查询和选择该会话的模型、思考强度 |
+| `Commands` | Peer | 返回会话可用的原生命令、提示模板和技能元数据 |
 | `NativeHistory` | Driver | 发现原生会话并按需将原生历史转换为会话事件 |
 | `NativeMetadata` | Driver | 从已知原生文件恢复会话标题和更新时间 |
 | `NativeStats` | Driver | 按原生来源与时间窗聚合 |

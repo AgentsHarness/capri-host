@@ -85,6 +85,7 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 		otherScope := ""
 		switch r.URL.Path {
 		case capri.PromptPath, capri.CompactPath, "/api/compact", capri.CreatePath, capri.SetModelPath,
+			"/api/skills/toggle", "/api/hooks/action",
 			"/api/set-default-model", "/api/custom-model", "/api/custom-model-delete", "/api/set-model-filters":
 			// The local owner can switch routes between attempts. Match the
 			// JSON representation produced by wire.Encode on both routes.

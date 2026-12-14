@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"path/filepath"
 
 	"github.com/AgentsHarness/capri-host/internal/gitinfo"
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
@@ -540,14 +541,23 @@ func normalizeRewindPoints(res map[string]any) []map[string]any {
 }
 
 func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {
-	var target capri.Target
+	var target capri.CommandsRequest
 	if !readBody(w, r, &target) {
+		return
+	}
+	if target.SessionID == "" {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
+	}
+	state := s.bridge.SessionStateOf(target.SessionID)
+	if !matchesCwd(state, target.Cwd) || (target.RuntimeID != "" && target.RuntimeID != state.RuntimeID) {
+		writeProtocolError(w, protocol.ErrNotFound)
 		return
 	}
 	controller, ok := s.bridge.(interface {
 		SessionCommands(context.Context, string) ([]protocol.Command, error)
 	})
-	if !ok || !s.managed(target.SessionID) {
+	if !ok {
 		writeProtocolError(w, protocol.ErrUnsupported)
 		return
 	}
@@ -556,5 +566,13 @@ func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, "session/commands", err)
 		return
 	}
+	if current := s.bridge.SessionStateOf(target.SessionID); current == nil || current.RuntimeID != state.RuntimeID || current.Cwd != state.Cwd {
+		writeProtocolError(w, protocol.ErrConflict)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": commands})
+}
+
+func matchesCwd(state *capri.SessionState, cwd string) bool {
+	return state != nil && (cwd == "" || filepath.Clean(cwd) == filepath.Clean(state.Cwd))
 }

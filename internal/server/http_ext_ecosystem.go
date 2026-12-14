@@ -5,13 +5,26 @@ import (
 	"os"
 
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-func (s *Server) handleSkillsList(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Cwd string `json:"cwd"`
+func (s *Server) bindSkillTarget(w http.ResponseWriter, target *capri.Target) bool {
+	if target.SessionID == "" {
+		return true // Older clients pass just cwd.
 	}
-	if !readBody(w, r, &body) {
+	state := s.bridge.SessionStateOf(target.SessionID)
+	if !matchesCwd(state, target.Cwd) || state.Cwd == "" {
+		writeProtocolError(w, protocol.ErrNotFound)
+		return false
+	}
+	target.Cwd = state.Cwd
+	return true
+}
+
+func (s *Server) handleSkillsList(w http.ResponseWriter, r *http.Request) {
+	var body capri.Target
+	if !readBody(w, r, &body) || !s.bindSkillTarget(w, &body) {
 		return
 	}
 	cwd := body.Cwd
@@ -24,16 +37,19 @@ func (s *Server) handleSkillsList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	params := map[string]any{"cwd": cwd}
+	if body.SessionID != "" {
+		params["sessionId"] = body.SessionID
+	}
 	s.xaiCall(w, r, "x.ai/skills/list", params)
 }
 
 func (s *Server) handleSkillsToggle(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		capri.Target
 		Name    string `json:"name"`
 		Enabled *bool  `json:"enabled"`
-		Cwd     string `json:"cwd"`
 	}
-	if !readBody(w, r, &body) {
+	if !readBody(w, r, &body) || !s.bindSkillTarget(w, &body.Target) {
 		return
 	}
 	if body.Name == "" || body.Enabled == nil {

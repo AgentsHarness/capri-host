@@ -136,6 +136,7 @@ type Bridge struct {
 	// Roster: every session created in this process (or loaded), keyed by
 	// sessionId, with host-side live state (busy / awaiting input).
 	sessions        map[string]*SessionState
+	commandUpdates  map[string]*commandSnapshot
 	activeSessionID string
 
 	// turns is the agent-observed turn state per session, keyed by

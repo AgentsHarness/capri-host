@@ -235,6 +235,9 @@ func (b *Bridge) SessionDone(id string) <-chan struct{} {
 // exactly (no `_meta` key on the wire).
 func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ...map[string]any) (map[string]any, error) {
 	b.mu.Lock()
+	if s := b.sessions[sessionID]; s != nil && cwd != "" && cwd != s.Cwd {
+		delete(b.commandUpdates, sessionID)
+	}
 	if s := b.sessions[sessionID]; s != nil && s.Busy {
 		// Focus-only path for an in-flight session.
 		if cwd != "" {
@@ -454,6 +457,9 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 // additionalDirectories stays []).
 func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta ...map[string]any) (map[string]any, error) {
 	b.mu.Lock()
+	if s := b.sessions[sessionID]; s != nil && cwd != "" && cwd != s.Cwd {
+		delete(b.commandUpdates, sessionID)
+	}
 	if s := b.sessions[sessionID]; s != nil && s.Busy {
 		// Focus-only path for an in-flight session (mirror LoadSession).
 		if cwd != "" {
@@ -657,6 +663,7 @@ func (b *Bridge) CloseSession(ctx context.Context, sessionID string) (map[string
 // live tool resolver and gen-rate bucket, plus the active-session /
 // last-session pointers when they pointed at it. The caller holds b.mu.
 func (b *Bridge) forgetSessionLocked(sessionID string) {
+	delete(b.commandUpdates, sessionID)
 	if s := b.sessions[sessionID]; s != nil && s.done != nil {
 		close(s.done)
 	}

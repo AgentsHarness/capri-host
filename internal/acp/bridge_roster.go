@@ -337,6 +337,7 @@ func (b *Bridge) resetProcessRoster(reason string, expected *exec.Cmd) (string, 
 		}
 	}
 	b.sessions = make(map[string]*SessionState)
+	b.commandUpdates = nil
 	// Agent 进程已死：观察到的回合全部作废（没有进程还会发来
 	// turn_completed 收口）。
 	b.turns = make(map[string]*observedTurn)

@@ -185,7 +185,13 @@ func TestPiNativeSessionOperations(t *testing.T) {
 	}
 	write(filepath.Join(agent, "settings.json"), `{"defaultProvider":"offline-test","defaultModel":"fixture","compaction":{"keepRecentTokens":1}}`)
 	write(filepath.Join(agent, "models.json"), `{"providers":{"offline-test":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","apiKey":"fixture","models":[{"id":"fixture","contextWindow":64000}]}}}`)
-	write(filepath.Join(agent, "extensions", "summary.js"), `export default function(pi) {
+	write(filepath.Join(agent, "skills", "verify", "SKILL.md"), "---\nname: verify\ndescription: Verify locally\n---\nprivate skill body")
+	write(filepath.Join(agent, "prompts", "daily.md"), "---\ndescription: Daily report\n---\nprivate prompt body")
+	write(filepath.Join(agent, "extensions", "summary.js"), `import { writeFileSync } from "node:fs";
+	export default function(pi) {
+		pi.registerCommand("inspect", { description: "Inspect", handler: async (args) => {
+			writeFileSync(process.env.PI_CODING_AGENT_DIR + "/received", args);
+		} });
 		pi.on("session_before_compact", async ({ customInstructions, preparation }) => ({
 			compaction: { summary: customInstructions, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore }
 		}));
@@ -345,8 +351,18 @@ func TestPiNativeSessionOperations(t *testing.T) {
 		if err != nil || !slices.Equal(page.PromptPreviews, prompts) || len(restored.AgentProcesses()) != 2 {
 			t.Fatal("unexpected history or process count after eviction", page.PromptPreviews, restored.AgentProcesses(), err)
 		}
-		if _, err := restored.SessionCommands(ctx, sid); err != nil {
+		commands, err := restored.SessionCommands(ctx, sid)
+		if err != nil {
 			t.Fatal("failed to reopen Pi session", err)
+		}
+		for token, source := range map[string]string{"/skill:verify": "skill", "/daily": "prompt", "/inspect": "extension"} {
+			if !slices.ContainsFunc(commands, func(c protocol.Command) bool { return c.Invocation == token && c.Source == source }) {
+				t.Fatalf("missing %s in %+v", token, commands)
+			}
+		}
+		raw, _ := json.Marshal(commands)
+		if bytes.Contains(raw, []byte(dir)) || bytes.Contains(raw, []byte("private")) {
+			t.Fatal("private source in command metadata", string(raw))
 		}
 		current.mu.Lock()
 		defer current.mu.Unlock()
@@ -368,4 +384,28 @@ func TestPiNativeSessionOperations(t *testing.T) {
 		}
 	}
 	checkReopen(draft)
+	commands, stop := restored.Subscribe()
+	defer stop()
+	const args = `--env "one  two" 中文`
+	sendForTest(t, restored, draft, "/inspect "+args)
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-commands:
+			if ev["sessionId"] != draft {
+				continue
+			}
+			switch ev["type"] {
+			case "error":
+				t.Fatal(ev)
+			case "done":
+				if got := string(read(filepath.Join(agent, "received"))); got != args {
+					t.Fatalf("Pi received %q, want %q", got, args)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("Pi command did not complete")
+		}
+	}
 }

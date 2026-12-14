@@ -37,7 +37,14 @@ func (b *Bridge) XaiCall(ctx context.Context, method string, params map[string]a
 			params[k] = sid
 		}
 	}
-	return b.requestRaw(ctx, "_"+method, params, 60*time.Second)
+	result, err := b.requestRaw(ctx, "_"+method, params, 60*time.Second)
+	if method == "x.ai/skills/toggle" {
+		// The provider's disabled-name list applies to every workspace.
+		b.mu.Lock()
+		b.commandUpdates = nil
+		b.mu.Unlock()
+	}
+	return result, err
 }
 
 // XaiNotify sends a client→agent x.ai extension NOTIFICATION (fire-and-forget,

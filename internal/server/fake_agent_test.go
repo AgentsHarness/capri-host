@@ -271,6 +271,9 @@ func runFakeAgent() {
 			}
 		case "session/new":
 			result = map[string]any{"sessionId": "sess-new"}
+			if n := fakeAgentMeta("CAPRI_FIXTURE_COMMANDS_EARLY"); n != nil {
+				emitNotification(out, "session/update", n)
+			}
 			if m := fakeAgentMeta(ACPHostFakeAgentSessionNewMeta); m != nil {
 				result["_meta"] = m
 			}
@@ -292,6 +295,16 @@ func runFakeAgent() {
 					result["models"] = ms
 				}
 			}
+		case "_x.ai/commands/list":
+			result = map[string]any{"commands": []any{map[string]any{"name": "from-list"}}}
+		case "_x.ai/skills/list":
+			if n := fakeAgentMeta("CAPRI_FIXTURE_COMMANDS_LATE"); n != nil {
+				emitNotification(out, "x.ai/session_notification", n)
+			}
+			result = map[string]any{"result": map[string]any{"skills": []any{
+				map[string]any{"name": "off", "enabled": false, "scope": "user", "path": "private", "body": "private"},
+				map[string]any{"name": "private", "user_invocable": false, "enabled": false},
+			}}}
 		case "_x.ai/session_summaries/workspace_list_recent":
 			// E2E 浏览器验证用：把预置在临时 HOME 里的会话暴露给 FE 侧边栏。
 			result = map[string]any{"result": fakeAgentSessionRows()}

@@ -53,6 +53,12 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 普通驱动在 Peer 实现 `Models`，并声明 `modelCatalog`。只读驱动将 `modelSwitch` 设为假，写方法返回 `ErrUnsupported`。支持切换的驱动应在写入后返回实际目录，即使只成功了一部分。若支持无会话预览，由 Driver 实现 `ModelPreviewer` 并声明 `modelPreview`。按需声明 `reasoningEffort` 和 `modelPreference`。能力版本、作用域及确认方式见[模型协议](capri-protocol.md#模型目录与选择)。
 
+### Slash 命令
+
+在会话里输入 `/` 查看当前可用命令，`/help` 列出同一批命令和别名。Tab 补全，Enter 执行。Pi 的扩展命令、提示模板和 `/skill:名称` 来自 `get_commands`。Grok 的 `/workflow 名称 参数` 启动工作流，`/workflow runs` 打开运行面板，`/workflows` 浏览目录。扩展面板按标签加载已安装插件、技能、hooks 和工作流，支持技能启停与 hooks 热重载。
+
+已有驱动在 `Info().Capabilities` 中声明 `commands:true`，由 Peer 实现 `protocol.Commands` 的 `Commands(context.Context) ([]protocol.Command, error)`。只需提供当前会话允许用户调用的公开元数据，由已有 `Start` 处理原生文本。新面板、专用权限和需要独立 RPC 的动作涉及交互或写入语义，需另行约定能力、路由和 FE 处理器。`grokExtensions` 仅用于已有原生扩展接口。详见[命令协议](capri-protocol.md#slash-命令目录)和[独立驱动回归](../internal/server/http_commands_test.go)。
+
 ## 设备工作区
 
 同一设备上的 Grok、Pi、Codex、DSH 和最小驱动共用目录选择、`@` 路径补全、`/search` 正文检索与 Git 面板。在空对话先选目录，已有会话沿用该会话的目录。Host 按本机 Git 可用性和授权发布能力。桌面和移动端均可查看状态、两种差异、提交历史、分支及 stash。获取远端状态需手动点击 Fetch。

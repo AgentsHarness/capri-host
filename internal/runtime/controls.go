@@ -212,26 +212,53 @@ func recentSummaries(base any, rows []capri.SessionState, limit int) []any {
 }
 
 func (manager *Manager) SessionCommands(ctx context.Context, id string) ([]protocol.Command, error) {
-	current, err := manager.controlSession(id)
-	if err != nil {
-		return nil, err
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	current, managed := manager.lookup(id)
+	if !managed {
+		if !manager.native.HasSession(id) {
+			return nil, missing
+		}
+		if info := manager.native.Info(); !info.Available || !info.Capabilities[capri.Commands] {
+			return nil, unsupported
+		}
+		peer, _, err := manager.native.Open(ctx, protocol.OpenOptions{ID: id, NativeID: id}, protocol.Sink{})
+		if err != nil {
+			return nil, err
+		}
+		return readCommands(ctx, peer)
+	}
+	if current == nil {
+		return nil, missing
 	}
 	state, _, _ := current.snapshot()
-	if !manager.drivers[state.RuntimeID].Info().Capabilities["commands"] {
+	if info := manager.drivers[state.RuntimeID].Info(); !info.Available || !info.Capabilities[capri.Commands] {
 		return nil, unsupported
 	}
 	current.op.Lock()
 	defer current.endOp()
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	if err := current.open(ctx); err != nil {
 		return nil, err
 	}
 	current.mu.Lock()
-	commands, ok := current.peer.(protocol.Commands)
+	peer := current.peer
 	current.mu.Unlock()
+	return readCommands(ctx, peer)
+}
+
+func readCommands(ctx context.Context, peer protocol.Peer) ([]protocol.Command, error) {
+	commands, ok := peer.(protocol.Commands)
 	if !ok {
 		return nil, unsupported
 	}
-	return commands.Commands(ctx)
+	items, err := commands.Commands(ctx)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-peer.Done():
+		return nil, protocol.ErrConflict
+	default:
+		return protocol.PublicCommands(items), ctx.Err()
+	}
 }

@@ -229,6 +229,8 @@ func (manager *Manager) Snapshot() capri.Status {
 		capabilities[capri.ModelPreference] = capabilities[capri.ModelSwitch] && capabilities[capri.ModelPreference]
 		capabilities[capri.ReasoningEffort] = capabilities[capri.ModelSwitch] && capabilities[capri.ReasoningEffort]
 		capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
+		capabilities[capri.Commands] = info.Available && capabilities[capri.Commands]
+		capabilities[capri.GrokExtensions] = info.Available && capabilities[capri.GrokExtensions]
 		info.Capabilities = capabilities
 		info.RunningSessions = counts[info.ID]
 		status.Runtimes = append(status.Runtimes, info)

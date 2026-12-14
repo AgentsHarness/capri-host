@@ -3,6 +3,8 @@ package acp
 import (
 	"testing"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 // ── L5: sessionId 显式 id 优先于活动会话回落 ─────────────────────────
@@ -251,7 +253,8 @@ func TestAvailableCommandsUpdateForwardsAvailableCommands(t *testing.T) {
 	ch, unsub := b.Subscribe()
 	defer unsub()
 
-	cmds := []any{map[string]any{"name": "deploy", "description": "deploy"}}
+	cmds := []any{map[string]any{"name": "deploy", "description": "deploy", "input": map[string]any{"hint": "env"},
+		"_meta": map[string]any{"qualifiedName": "user:deploy", "path": "/private", "body": "private"}}}
 	b.handleSessionUpdate(map[string]any{
 		kSessionID: "s1",
 		kUpdate: map[string]any{
@@ -268,8 +271,25 @@ func TestAvailableCommandsUpdateForwardsAvailableCommands(t *testing.T) {
 		t.Fatalf("commands = %v, want [{name:deploy}]", ev[kCommands])
 	}
 	row, _ := got[0].(map[string]any)
-	if row["name"] != "deploy" {
-		t.Errorf("command name = %v, want deploy", row["name"])
+	if row["name"] != "deploy" || row["qualifiedName"] != "user:deploy" || row["source"] != "skill" || row["_meta"] != nil || row["input"].(map[string]any)["hint"] != "env" {
+		t.Errorf("unexpected command projection: %v", row)
+	}
+}
+
+func TestCommandSkillVisibility(t *testing.T) {
+	rows := []any{
+		map[string]any{"name": "review", "scope": "project", "enabled": false},
+		map[string]any{"name": "review", "scope": "plugin", "plugin_name": "team", "enabled": false},
+		map[string]any{"name": "private", "enabled": false, "user_invocable": false},
+		map[string]any{"name": "conditional", "enabled": true, "scope": "user"},
+	}
+	active := []protocol.Command{{Name: "team:review", Source: "skill"}, {Name: "review", Source: "runtime"}}
+	got := protocol.PublicCommands(mergeSkills(active, rows))
+	if len(got) != 3 || got[0].Source != "runtime" || got[1].QualifiedName != "project:review" || got[2].QualifiedName != "team:review" || *got[2].Enabled {
+		t.Fatal(got)
+	}
+	if empty, legacy := mergeSkills([]protocol.Command{}, rows), mergeSkills(nil, rows); len(empty) != 2 || len(legacy) != 3 || legacy[2].Name != "conditional" {
+		t.Fatal(empty, legacy)
 	}
 }
 

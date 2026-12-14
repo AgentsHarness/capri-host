@@ -76,7 +76,7 @@ func TestModelSelectionAcrossOrdinaryPeers(t *testing.T) {
 		}
 	}
 	for _, entry := range host.Snapshot().Runtimes {
-		if entry.CapabilityVersion != 2 || !entry.Capabilities[capri.ModelCatalogCap] || entry.Capabilities[capri.ModelSwitch] != (entry.ID != read.id) || entry.Capabilities[capri.ModelPreview] != (entry.ID == preview.id) {
+		if entry.CapabilityVersion != capri.CapabilityVersion || !entry.Capabilities[capri.ModelCatalogCap] || entry.Capabilities[capri.ModelSwitch] != (entry.ID != read.id) || entry.Capabilities[capri.ModelPreview] != (entry.ID == preview.id) {
 			t.Fatal(entry)
 		}
 	}

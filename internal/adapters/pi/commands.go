@@ -2,8 +2,8 @@ package pi
 
 import (
 	"context"
+	"errors"
 	"strings"
-	"unicode"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -14,14 +14,19 @@ func (p *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
 	if err != nil {
 		return nil, err
 	}
-	commands := []protocol.Command{}
-	for _, row := range stdio.List(raw["commands"]) {
+	rows := stdio.List(raw["commands"])
+	if rows == nil {
+		return nil, errors.New("pi: invalid get_commands response")
+	}
+	commands := make([]protocol.Command, 0, len(rows))
+	for _, row := range rows {
 		item := stdio.Map(row)
 		name := stdio.Text(item["name"])
-		if name == "" || strings.HasPrefix(name, "/") || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
-			continue
+		source := stdio.Text(item["source"])
+		if source == "skill" && name != "" && !strings.HasPrefix(name, "skill:") {
+			name = "skill:" + name
 		}
-		commands = append(commands, protocol.Command{Name: name, Description: stdio.Text(item["description"]), Source: stdio.Text(item["source"])})
+		commands = append(commands, protocol.Command{Name: name, Description: stdio.Text(item["description"]), Source: source, ArgHint: stdio.Text(item["argumentHint"])})
 	}
 	return commands, nil
 }

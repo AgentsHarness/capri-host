@@ -36,6 +36,15 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 	// 回合观察（Busy 的观察腿）：两个载体（官方 session/update 与
 	// x.ai/session_notification）都经过这里，是唯一收口点。
 	if !replay {
+		if kind == "plugins_changed" || kind == "plugin_updates_installed" {
+			b.mu.Lock()
+			if sessionIdExplicit(params) == "" {
+				clear(b.commandUpdates)
+			} else {
+				delete(b.commandUpdates, sid)
+			}
+			b.mu.Unlock()
+		}
 		b.observeUpdateKind(sid, kind, update)
 	}
 	// meta 保全：params._meta 非空时随 typed kind 事件携带。
@@ -198,8 +207,10 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		return true
 	case "available_commands_update":
 		// ACP AvailableCommandsUpdate is {availableCommands}, not {commands}.
-		cmds := pick([]map[string]any{update}, kAvailableCommands, "available_commands", kCommands)
-		b.Broadcast(tag(Event{kType: "commands_update", kCommands: cmds}))
+		cmds, ok := pick([]map[string]any{update}, kAvailableCommands, "available_commands", kCommands).([]any)
+		if ok && !replay && sessionIdExplicit(params) != "" {
+			b.Broadcast(tag(Event{kType: "commands_update", kCommands: b.recordCommands(sid, cmds)}))
+		}
 		return true
 	case "session_info_update", "session_info":
 		// session_info_update 是官方 ACP SessionUpdate 的 kind（serde tag

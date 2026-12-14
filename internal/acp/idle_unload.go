@@ -254,6 +254,7 @@ func (b *Bridge) unloadResident(ctx context.Context, sessionID string) error {
 // markUnloadedLocked demotes a roster row after grok session/close.
 // Does not forget the session, last-session pointer, or active id.
 func (b *Bridge) markUnloadedLocked(sessionID string) {
+	delete(b.commandUpdates, sessionID)
 	s := b.sessions[sessionID]
 	if s == nil {
 		return
