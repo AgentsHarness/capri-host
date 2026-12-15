@@ -49,18 +49,3 @@ type TaskEvent struct {
 type TaskLog = capri.TaskLog
 
 var ErrTaskLogNotFound = errors.New("任务日志不存在（时间线中无该任务）")
-
-type RPCError struct {
-	Kind string
-	Code int
-	Msg  string
-}
-
-func (e *RPCError) Error() string { return e.Msg }
-
-type HTTPError struct {
-	Code int
-	Msg  string
-}
-
-func (e *HTTPError) Error() string { return e.Msg }

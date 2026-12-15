@@ -20,14 +20,13 @@ import (
 type Server struct {
 	cfg     config.Config
 	bridge  coreAPI
-	grok    GrokAPI
 	handler http.Handler
 	http    *http.Server
 	// promptFn runs a turn when injected (tests only; signature unchanged).
 	// When nil, handlePrompt uses bridge.PromptWithOpts — the default path —
 	// so the optional messageId/meta fields ride the session/prompt params.
 	// The handler runs it detached from the client connection so a browser
-	// crash mid-turn does not cancel the turn (the grok agent keeps running).
+	// crash mid-turn does not cancel the turn (the agent keeps running).
 	promptFn func(ctx context.Context, sessionID string, blocks []capri.ContentBlock) (string, error)
 
 	// hubCtl is the live hub client, injected by main after New (see
@@ -49,21 +48,15 @@ type Server struct {
 
 	// quitFn triggers the same orderly shutdown a SIGINT would, so a
 	// supervisor process can stop this host without hard-killing it and
-	// orphaning the grok child. nil in tests and in any embedder that does
+	// orphaning a child process. nil in tests and in any embedder that does
 	// not care (see SetQuitFunc).
 	quitFn func()
 }
 
 func New(cfg config.Config, bridge coreAPI) *Server {
-	extensions, _ := bridge.(GrokAPI)
-	return NewWithExtensions(cfg, bridge, extensions)
-}
-
-func NewWithExtensions(cfg config.Config, bridge coreAPI, extensions GrokAPI) *Server {
 	s := &Server{
 		cfg:         cfg,
 		bridge:      bridge,
-		grok:        extensions,
 		authLimiter: newAuthAttemptLimiter(),
 		idem:        newIdemStore(cfg.HostID, cfg.IdemFile),
 	}
@@ -96,7 +89,7 @@ func (s *Server) ListenAndServe() error {
 	if !s.cfg.BindIsLoopback() {
 		log.Printf("[Capri-host] BIND=%s 非回环：同网段设备可直接访问本机 API", s.cfg.BindAddr)
 	}
-	log.Printf("[Capri-host] grok bin=%s hostId=%s name=%q", s.cfg.GrokBin, s.cfg.HostID, s.cfg.HostName)
+	log.Printf("[Capri-host] hostId=%s name=%q", s.cfg.HostID, s.cfg.HostName)
 	log.Printf("[Capri-host] mode=agent-only (no client fs/terminal)")
 	return s.http.ListenAndServe()
 }
@@ -266,5 +259,14 @@ func writeSSEFrame(w http.ResponseWriter, flusher http.Flusher, rc *http.Respons
 		return false
 	}
 	flusher.Flush()
+	return true
+}
+
+// readBody 解码请求体；失败时写出 400 并返回 false。
+func readBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if err := readJSON(r, dst); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		return false
+	}
 	return true
 }

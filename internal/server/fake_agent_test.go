@@ -532,7 +532,7 @@ func newFakeAgentServer(t *testing.T) (*Server, *acp.Bridge) {
 		LastSessionFile: filepath.Join(t.TempDir(), "last-session.json"),
 	})
 	t.Cleanup(b.Shutdown)
-	s := New(config.Config{Port: 0, GrokBin: "grok"}, b)
+	s := New(config.Config{Port: 0, GrokBin: "grok"}, testAgent(b))
 	return s, b
 }
 

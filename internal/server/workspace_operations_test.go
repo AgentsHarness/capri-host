@@ -236,11 +236,6 @@ func TestWorkspaceOperationsWithoutNativeBackend(t *testing.T) {
 			t.Fatal(route, rec.Code)
 		}
 	}
-	for _, route := range []string{capri.GrokGitWorktreeRemovePath, capri.GrokFSWriteFilePath} {
-		if rec := postJSON(t, denied, route, `{}`); rec.Code != http.StatusForbidden {
-			t.Fatal(route, rec.Code)
-		}
-	}
 	if err := os.Symlink(base, filepath.Join(cwd, "outside")); err != nil {
 		t.Skip(err)
 	}

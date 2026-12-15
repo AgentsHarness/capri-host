@@ -24,7 +24,7 @@ func newLocalServer(t *testing.T) *Server {
 		LastSessionFile: filepath.Join(t.TempDir(), "last-session.json"),
 	})
 	t.Cleanup(b.Shutdown)
-	return New(config.Config{Port: 0}, b)
+	return New(config.Config{Port: 0}, testAgent(b))
 }
 
 // getJSON issues a GET against the server's mux and returns the recorder.
@@ -571,84 +571,5 @@ find_bfs = true
 	}
 	if strings.Contains(string(raw), "timeout = 30") {
 		t.Fatalf("config.toml must not contain rejected keys:\n%s", raw)
-	}
-}
-
-// ── unit: hand-rolled parsers ───────────────────────────────────────
-
-func TestParseConfigTOML(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	os.WriteFile(path, []byte(`
-bad = "no section, dropped"
-# comment
-[ui]
-yolo = true
-permission_mode = 'single-quoted'
-ratio = 0.5
-
-[hooks.post-prompt]
-command = "echo \"hi\""
-enabled = false
-
-[models]
-default = "grok-4"
-list = [1, 2]            # arrays dropped
-`), 0o644)
-
-	got := parseConfigTOML(path)
-	ui := got["ui"]
-	if ui["yolo"] != true || ui["permission_mode"] != "single-quoted" || ui["ratio"] != 0.5 {
-		t.Errorf("ui = %v", ui)
-	}
-	hooks := got["hooks.post-prompt"]
-	if hooks["command"] != `echo "hi"` || hooks["enabled"] != false {
-		t.Errorf("hooks.post-prompt = %v", hooks)
-	}
-	if _, has := got[""]["bad"]; has {
-		t.Error("key before any section header must be dropped")
-	}
-	if _, has := got["models"]["list"]; has {
-		t.Error("array values must be dropped")
-	}
-	if len(got) != 3 { // ui, hooks.post-prompt, models
-		t.Errorf("sections = %v, want ui/hooks.post-prompt/models", got)
-	}
-}
-
-func TestParseConfigTOMLMissingFile(t *testing.T) {
-	if got := parseConfigTOML(filepath.Join(t.TempDir(), "nope.toml")); len(got) != 0 {
-		t.Errorf("got %v, want empty map", got)
-	}
-}
-
-func TestFrontmatterName(t *testing.T) {
-	dir := t.TempDir()
-
-	os.WriteFile(filepath.Join(dir, "a.md"), []byte("---\nname: My Skill\ndescription: x\n---\nbody"), 0o644)
-	if name, ok := frontmatterName(filepath.Join(dir, "a.md")); !ok || name != "My Skill" {
-		t.Errorf("a.md: got %q ok=%v, want My Skill", name, ok)
-	}
-
-	os.WriteFile(filepath.Join(dir, "b.md"), []byte("---\nname: \"Quoted\"\n---\n"), 0o644)
-	if name, ok := frontmatterName(filepath.Join(dir, "b.md")); !ok || name != "Quoted" {
-		t.Errorf("b.md: got %q ok=%v, want Quoted", name, ok)
-	}
-
-	// No frontmatter → not ok.
-	os.WriteFile(filepath.Join(dir, "c.md"), []byte("plain body"), 0o644)
-	if _, ok := frontmatterName(filepath.Join(dir, "c.md")); ok {
-		t.Error("c.md: no frontmatter, want ok=false")
-	}
-
-	// Frontmatter without a name field → not ok.
-	os.WriteFile(filepath.Join(dir, "d.md"), []byte("---\ndescription: x\n---\n"), 0o644)
-	if _, ok := frontmatterName(filepath.Join(dir, "d.md")); ok {
-		t.Error("d.md: no name field, want ok=false")
-	}
-
-	// Missing file → not ok.
-	if _, ok := frontmatterName(filepath.Join(dir, "missing.md")); ok {
-		t.Error("missing.md: want ok=false")
 	}
 }

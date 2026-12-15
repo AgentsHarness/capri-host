@@ -41,7 +41,7 @@ func TestExtensionTargetAndPrivateBypasses(t *testing.T) {
 	native := readOnlyNative{&grok.Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{Bin: os.Args[0], HostID: "h", GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json")}, bus)}}
 	host := runtime.New(runtime.Config{HostID: "h", Dir: dir, Bus: bus}, native, foreignExtensions{})
 	defer host.Shutdown()
-	s := NewWithExtensions(config.Config{}, host, native)
+	s := New(config.Config{}, host)
 	id := createActiveSessionIn(t, s, dir, "grok")
 	other := createActiveSessionIn(t, s, dir, "example")
 	for _, info := range host.Snapshot().Runtimes {
@@ -82,28 +82,53 @@ func TestExtensionTargetAndPrivateBypasses(t *testing.T) {
 	}
 }
 
-func TestProjectPersonaDirectoryOwnership(t *testing.T) {
-	user, project, other := t.TempDir(), t.TempDir(), t.TempDir()
-	path, err := createPersona(user, other, "owned", "", "text", "project")
-	if err != nil {
-		t.Fatal(err)
+// The inventory can be reached through an individual read grant. Its
+// response must still hide other sections, and settings cannot grant mode.
+type limitedInventory struct{ *grok.Driver }
+
+func (d limitedInventory) Info() capri.RuntimeInfo {
+	info := d.Driver.Info()
+	for _, key := range []string{capri.GrokPlugins, capri.GrokHooks, capri.Permissions, capri.ModelSwitch} {
+		delete(info.Capabilities, key)
 	}
-	if err := deletePersona(user, project, path); err == nil {
-		t.Fatal("foreign deletion")
+	return info
+}
+
+func TestProviderInventoryAndWriteGuards(t *testing.T) {
+	home := withFakeGrokHome(t)
+	for _, section := range []string{"skills", "hooks", "installed-plugins"} {
+		if err := os.MkdirAll(filepath.Join(home, section, "record"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Symlink(filepath.Join(other, ".grok"), filepath.Join(project, ".grok")); err != nil {
-		t.Fatal(err)
+	bus := eventbus.NewEventBus()
+	driver := limitedInventory{&grok.Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{Bin: os.Args[0], GrokHome: home, LastSessionFile: filepath.Join(home, "last.json")}, bus)}}
+	t.Setenv(ACPHostFakeAgentEnv, "1")
+	host := runtime.New(runtime.Config{Dir: home, Bus: bus}, driver)
+	defer host.Shutdown()
+	s := New(config.Config{WorkspaceReadOnly: true}, host)
+	inventory := decodeBody(t, getJSON(t, s, capri.GrokPluginsPath))
+	for section, want := range map[string]int{"skills": 1, "hooks": 0, "plugins": 0} {
+		if rows, ok := inventory[section].([]any); !ok || len(rows) != want {
+			t.Fatal(inventory)
+		}
 	}
-	if _, err := createPersona(user, project, "linked", "", "text", "project"); err == nil {
-		t.Fatal("linked write")
+	for _, path := range []string{capri.GrokGitWorktreeRemovePath, capri.GrokFSWriteFilePath} {
+		if rec := postJSON(t, s, path, "{}"); rec.Code != 403 {
+			t.Fatal(path, rec.Code)
+		}
 	}
-	if rows := listPersonas(user, project); len(rows) > 0 {
-		t.Fatal(rows)
+	if rec := postJSON(t, s, capri.GrokPersonasPath, `{"scope":"project","name":"blocked"}`); rec.Code != 403 {
+		t.Fatal(rec.Code, rec.Body)
 	}
-	if err := deletePersona(user, project, filepath.Join(project, ".grok", "personas", "owned.toml")); err == nil {
-		t.Fatal("linked deletion")
+	if rec := postJSON(t, s, capri.GrokSettingsPath, `{"permission_mode":"auto"}`); rec.Code != 422 {
+		t.Fatal(rec.Code, rec.Body)
 	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal(err)
+	id := createActiveSessionIn(t, s, home, "grok")
+	if rec := postJSON(t, s, capri.GrokModelsSetDefaultPath, `{"sessionId":"`+id+`","modelId":"unavailable"}`); rec.Code != 422 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(filepath.Join(home, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("denied change wrote config: %v", err)
 	}
 }

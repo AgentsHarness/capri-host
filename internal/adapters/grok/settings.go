@@ -1,12 +1,12 @@
-package server
+package grok
 
 import (
-	"encoding/json"
-	"net/http"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -14,27 +14,26 @@ import (
 // (~/.grok on disk), never routed through the agent. Missing/unreadable
 // paths are skipped silently; the response is always 200 with
 // {hooks:[], plugins:[], skills:[]}.
-func (s *Server) handleExtensions(w http.ResponseWriter, r *http.Request) {
+func (d *Driver) handleExtensions(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"hooks": []any{}, "plugins": []any{}, "skills": []any{}})
-		return
+		return map[string]any{"hooks": []any{}, "plugins": []any{}, "skills": []any{}}, nil
 	}
 	inventory := scanExtensions(home)
 	for key, capability := range map[string]string{"hooks": capri.GrokHooks, "skills": capri.GrokSkills, "plugins": capri.GrokPlugins} {
-		if !s.nativeAllows(capability) {
+		if !req.Capabilities[capability] {
 			inventory[key] = []any{}
 		}
 	}
-	writeJSON(w, 200, inventory)
+	return inventory, nil
 }
 
 // handleSettings — GET /api/extensions/grok/settings: every scalar config.toml table, keyed
 // by its TOML path, except the custom-model definitions ([model],
 // [model.<id>...]). A missing file yields {}. Writes go through
 // POST /api/extensions/grok/settings (whitelist).
-func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settingsPayload())
+func (d *Driver) handleSettings(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
+	return d.settingsPayload(req.Capabilities), nil
 }
 
 type settingsUpdateBody struct {
@@ -85,53 +84,41 @@ func settingsToolsetKeyKnown(key string) bool {
 // scalars and the [toolset.ask_user_question] timeout pair into
 // config.toml. Unknown keys get a 400 up front (the struct decode would
 // otherwise drop them silently). Response is the same payload as GET.
-func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
+func (d *Driver) handleSettingsUpdate(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	var raw map[string]any
-	if err := readJSON(r, &raw); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "无效 JSON"})
-		return
+	if err := req.Decode(&raw); err != nil {
+		return nil, badRequest("无效 JSON")
 	}
 	for k, v := range raw {
 		if !settingsBodyKeyKnown(k) {
-			writeJSON(w, 400, map[string]any{"ok": false, "error": "不允许的设置项 " + k})
-			return
+			return nil, badRequest("不允许的设置项 " + k)
 		}
 		if k == "toolset" {
 			// Nested allowlist: only ask_user_question.{timeout_enabled,
 			// timeout_secs}; anything else gets an explicit 400.
 			ts, ok := v.(map[string]any)
 			if !ok {
-				writeJSON(w, 400, map[string]any{"ok": false, "error": "toolset 必须是对象"})
-				return
+				return nil, badRequest("toolset 必须是对象")
 			}
 			for sk, sv := range ts {
 				if sk != "ask_user_question" {
-					writeJSON(w, 400, map[string]any{"ok": false, "error": "不允许的设置项 " + sk})
-					return
+					return nil, badRequest("不允许的设置项 " + sk)
 				}
 				aq, ok := sv.(map[string]any)
 				if !ok {
-					writeJSON(w, 400, map[string]any{"ok": false, "error": "toolset.ask_user_question 必须是对象"})
-					return
+					return nil, badRequest("toolset.ask_user_question 必须是对象")
 				}
 				for ak := range aq {
 					if !settingsToolsetKeyKnown(ak) {
-						writeJSON(w, 400, map[string]any{"ok": false, "error": "不允许的设置项 " + ak})
-						return
+						return nil, badRequest("不允许的设置项 " + ak)
 					}
 				}
 			}
 		}
 	}
-	bodyBytes, err := json.Marshal(raw)
-	if err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "无效 JSON"})
-		return
-	}
 	var body settingsUpdateBody
-	if err := json.Unmarshal(bodyBytes, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "无效 JSON"})
-		return
+	if err := req.Decode(&body); err != nil {
+		return nil, badRequest("无效 JSON")
 	}
 	patch := map[string]any{}
 	if body.CollapsedEditBlocks != nil {
@@ -144,6 +131,9 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		patch["remember_tool_approvals"] = *body.RememberToolApprovals
 	}
 	if body.PermissionMode != nil {
+		if !req.Capabilities[capri.GrokMode] {
+			return nil, protocol.ErrUnsupported
+		}
 		patch["permission_mode"] = *body.PermissionMode
 	}
 	if body.FollowUpBehavior != nil {
@@ -161,31 +151,26 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(patch) == 0 && len(toolsetPatch) == 0 {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要至少一个设置项"})
-		return
+		return nil, badRequest("需要至少一个设置项")
 	}
 	if len(patch) > 0 {
-		if err := s.grok.SetUiSettings(patch); err != nil {
-			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-			return
+		if err := d.SetUiSettings(patch); err != nil {
+			return nil, badRequest(err.Error())
 		}
 	}
 	if len(toolsetPatch) > 0 {
-		if err := s.grok.SetToolsetSettings(toolsetPatch); err != nil {
-			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-			return
+		if err := d.SetToolsetSettings(toolsetPatch); err != nil {
+			return nil, badRequest(err.Error())
 		}
 	}
-	out := s.settingsPayload()
+	out := d.settingsPayload(req.Capabilities)
 	out["ok"] = true
-	writeJSON(w, 200, out)
+	return out, nil
 }
 
-func (s *Server) settingsTOMLPath() string {
-	if s.grok != nil {
-		if p, err := s.grok.ConfigTOMLPath(); err == nil && p != "" {
-			return p
-		}
+func (d *Driver) settingsTOMLPath() string {
+	if p, err := d.ConfigTOMLPath(); err == nil && p != "" {
+		return p
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -201,8 +186,8 @@ var settingsSectionCap = map[string]string{
 	"personas": capri.GrokPersonas,
 }
 
-func (s *Server) settingsPayload() map[string]any {
-	path := s.settingsTOMLPath()
+func (d *Driver) settingsPayload(caps map[string]bool) map[string]any {
+	path := d.settingsTOMLPath()
 	if path == "" {
 		return map[string]any{}
 	}
@@ -216,7 +201,7 @@ func (s *Server) settingsPayload() map[string]any {
 			continue
 		}
 		root, _, _ := strings.Cut(name, ".")
-		if cap := settingsSectionCap[root]; cap != "" && !s.nativeAllows(cap) {
+		if cap := settingsSectionCap[root]; cap != "" && !caps[cap] {
 			continue
 		}
 		if name == "toolset" {

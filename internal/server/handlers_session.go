@@ -29,7 +29,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// handleSessionState — x.ai/session/state analog: host-side live state of
+// handleSessionState returns the host-side live state of
 // one session (dashboard active/idle/awaiting classification).
 func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 	var body capri.Target
@@ -210,29 +210,6 @@ func (s *Server) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "session": info})
 }
 
-// handleSessionPlan serves the session's plan.md body (plan 模式正文) —
-// the file the TUI's /view-plan reads. {sessionId, cwd} → {ok, content};
-// 没有 plan 文件时 content 为空串（FE 显示空态），不是错误。
-func (s *Server) handleSessionPlan(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		Cwd       string `json:"cwd"`
-	}
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if body.SessionID == "" || body.Cwd == "" {
-		writeProtocolError(w, protocol.ErrInvalid)
-		return
-	}
-	content, ok := s.grok.SessionPlan(body.SessionID, body.Cwd)
-	if !ok {
-		content = ""
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "content": content})
-}
-
 func (s *Server) handleSubagentCancel(w http.ResponseWriter, r *http.Request) {
 	var body capri.ActivityRequest
 	if err := readJSON(r, &body); err != nil || body.SubagentID == "" {
@@ -242,57 +219,27 @@ func (s *Server) handleSubagentCancel(w http.ResponseWriter, r *http.Request) {
 	s.activityAction(w, r, body, capri.SubagentCancel)
 }
 
-// handleSubagentMessage sends a steering or queued message to an active child subagent
-// via x.ai/subagent/message ({sessionId, agentAddress/subagentId, text/content, queue?}).
 func (s *Server) handleSubagentMessage(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID    string `json:"sessionId"`
-		AgentAddress string `json:"agentAddress,omitempty"`
-		SubagentID   string `json:"subagentId,omitempty"`
-		Text         string `json:"text,omitempty"`
-		Content      []any  `json:"content,omitempty"`
-		Queue        bool   `json:"queue,omitempty"`
-	}
+	var body capri.ActivityRequest
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "请求体 JSON 格式错误"})
 		return
 	}
-	addr := body.AgentAddress
-	if addr == "" {
-		addr = body.SubagentID
+	if body.AgentAddress == "" {
+		body.AgentAddress = body.SubagentID
 	}
-	if addr == "" {
+	if body.AgentAddress == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 agentAddress 或 subagentId"})
 		return
 	}
-	var content []any
-	if len(body.Content) > 0 {
-		content = body.Content
-	} else if body.Text != "" {
-		content = []any{
-			map[string]any{
-				"type": "text",
-				"text": body.Text,
-			},
-		}
-	} else {
+	if len(body.Content) == 0 && body.Text != "" {
+		body.Content = []any{map[string]any{"type": "text", "text": body.Text}}
+	}
+	if len(body.Content) == 0 {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 text 或 content"})
 		return
 	}
-
-	if !requireTarget(w, body.SessionID) {
-		return
-	}
-	if _, ok := s.bridge.(nativeCatalog); ok || s.grok == nil {
-		s.activityAction(w, r, capri.ActivityRequest{Target: capri.Target{SessionID: body.SessionID}}, capri.SubagentMessage)
-		return
-	}
-	res, err := s.grok.SubagentMessage(r.Context(), body.SessionID, addr, body.Queue, content)
-	if err != nil {
-		writeAgentError(w, "x.ai/subagent/message", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
+	s.activityAction(w, r, body, capri.SubagentMessage)
 }
 
 func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
@@ -307,29 +254,6 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	res, err := s.bridge.SessionDelete(r.Context(), body.SessionID)
 	if err != nil {
 		writeAgentError(w, "session/delete", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
-}
-
-// handleSchedulerDelete deletes a scheduled task via x.ai/scheduler/delete.
-// Body: {sessionId, taskId}.
-func (s *Server) handleSchedulerDelete(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		TaskID    string `json:"taskId"`
-	}
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if body.TaskID == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 taskId"})
-		return
-	}
-	res, err := s.grok.SchedulerDelete(r.Context(), body.SessionID, body.TaskID)
-	if err != nil {
-		writeAgentError(w, "scheduler/delete", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
@@ -399,6 +323,66 @@ func (s *Server) workspaceSummaries(w http.ResponseWriter, r *http.Request, limi
 	result, err := catalog.WorkspaceSummaries(r.Context(), limit)
 	if err != nil {
 		writeAgentError(w, r.URL.Path, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "result": result})
+}
+
+// handleSessionResume — POST /api/session-resume {sessionId, cwd, meta?} →
+// ResumeSession. sessionId/cwd are required (400); the optional meta map
+// (client-supplied seeds) is forwarded as the session/resume params `_meta`
+// (the session-load analog), omitted when absent.
+func (s *Server) handleSessionResume(w http.ResponseWriter, r *http.Request) {
+	var body capri.LoadRequest
+	if !readBody(w, r, &body) {
+		return
+	}
+	if body.SessionID == "" || body.Cwd == "" {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sessionId 和 cwd"})
+		return
+	}
+	res, err := s.bridge.ResumeSession(r.Context(), body.SessionID, body.Cwd, body.Meta)
+	if err != nil {
+		writeAgentError(w, "session/resume", err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
+}
+
+func (s *Server) handleSessionClose(w http.ResponseWriter, r *http.Request) {
+	var body capri.Target
+	if !readBody(w, r, &body) || !requireTarget(w, body.SessionID) {
+		return
+	}
+	res, err := s.bridge.CloseSession(r.Context(), body.SessionID)
+	if err != nil {
+		writeAgentError(w, "session/close", err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
+}
+
+func (s *Server) handleWorktreeResumeSession(w http.ResponseWriter, r *http.Request) {
+	var req capri.WorktreeResumeRequest
+	if readJSON(r, &req) != nil || req.SourceCwd == "" || req.SessionID == "" {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
+	}
+	if !s.checkHistoryWorkspace(w, req.SessionID, req.SourceCwd) {
+		return
+	}
+	if !s.workspaceCapabilities().Worktree {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	controller, ok := s.bridge.(protocol.WorktreeResumer)
+	if !ok {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	result, err := controller.ResumeWorktree(context.WithoutCancel(r.Context()), req)
+	if err != nil {
+		writeAgentError(w, "git/worktree/resume-session", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "result": result})

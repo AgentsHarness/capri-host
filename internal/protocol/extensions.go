@@ -3,6 +3,8 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // SessionExtensions is optional. A driver registers only its own compiled
@@ -14,7 +16,7 @@ type SessionExtensions interface {
 
 type Extension struct {
 	Name       string // Relative action, e.g. "memory/list".
-	Capability string // Qualified key, e.g. "grok.memory".
+	Capability string // Qualified key, e.g. "example.notes".
 	Idle       bool
 	Run        func(context.Context, HistorySource, json.RawMessage) (any, error)
 }
@@ -27,4 +29,53 @@ type Goals interface {
 	GoalPause(sessionID string) (map[string]any, error)
 	GoalResume(sessionID string) (map[string]any, error)
 	GoalClear(sessionID string) (map[string]any, error)
+}
+
+// ProviderExtensions binds device and workspace operations. A driver can
+// also accept an explicit session, or supply its own active context.
+type ProviderExtensions interface {
+	ProviderExtensions() []ProviderAction
+}
+
+// PromptExtensions are private features invoked through the prompt channel.
+// They grant no HTTP routes.
+type PromptExtensions interface {
+	PromptExtensions() []string
+}
+
+type ProviderAction struct {
+	Path       string // Compiled wire path in this driver's namespace.
+	Capability string
+	// Additional read grants that allow access to a filtered inventory.
+	ReadAlternatives []string
+	Get              bool // Defaults to POST.
+	SessionRequired  bool
+	ActiveSession    func(cwd string) string
+	WorkspaceWrite   bool
+	Run              ProviderHandler
+}
+
+type ProviderHandler func(context.Context, ExtensionRequest) (map[string]any, error)
+
+// ExtensionRequest keeps the validated public target separate from the
+// provider's parameters. SessionCwd is authoritative for a live session.
+type ExtensionRequest struct {
+	capri.Target
+	RuntimeID         string
+	NewSessionID      string
+	Body              json.RawMessage
+	SessionCwd        string
+	Capabilities      map[string]bool
+	WorkspaceReadOnly bool
+	SetModel          func(model, effort string, window uint64) (string, error)
+}
+
+func (r ExtensionRequest) Decode(dst any) error {
+	if len(r.Body) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(r.Body, dst); err != nil {
+		return ErrInvalid
+	}
+	return nil
 }

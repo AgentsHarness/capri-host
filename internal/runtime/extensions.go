@@ -13,54 +13,152 @@ import (
 )
 
 var extensionName = regexp.MustCompile(`^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$`)
+var extensionKey = regexp.MustCompile(`^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$`)
 
-// The route table is fixed at construction. Only availability and grants
-// can change afterwards. A driver cannot bind another provider's namespace.
+type extensionSet struct {
+	sessions    []protocol.Extension
+	providers   []protocol.ProviderAction
+	implemented map[string]bool
+}
+
+// Freeze the compiled actions at startup. Availability and permissions are
+// read at dispatch time. No method or path is supplied by a client.
 func (m *Manager) registerExtensions(driver protocol.Driver) {
-	provider, ok := driver.(protocol.SessionExtensions)
-	if !ok {
-		return
-	}
 	id := driver.Info().ID
-	actions := slices.Clone(provider.SessionExtensions())
-	seen := make(map[string]bool)
-	for _, action := range actions {
-		owner, feature, _ := strings.Cut(action.Capability, ".")
-		if owner != id || owner == "host" || feature == "" || !extensionName.MatchString(id) ||
-			!extensionName.MatchString(action.Name) || action.Run == nil || seen[action.Name] {
-			panic("invalid or duplicate session extension: " + id + "/" + action.Name)
-		}
-		seen[action.Name] = true
+	set := extensionSet{implemented: make(map[string]bool)}
+	validKey := func(key string) bool {
+		return id != "host" && strings.HasPrefix(key, id+".") && !strings.Contains(id, ".") && extensionKey.MatchString(key)
 	}
-	m.privateExtensions[id] = actions
+	seen := make(map[string]bool)
+	bind := func(name, key string, get bool) {
+		method := "POST "
+		if get {
+			method = "GET "
+		}
+		if !validKey(key) || !extensionName.MatchString(name) || seen[method+name] {
+			panic("invalid or duplicate extension: " + id + "/" + name)
+		}
+		seen[method+name] = true
+		set.implemented[key] = true
+	}
+	if provider, ok := driver.(protocol.SessionExtensions); ok {
+		set.sessions = slices.Clone(provider.SessionExtensions())
+		for _, action := range set.sessions {
+			if action.Run == nil {
+				panic("missing extension handler: " + action.Name)
+			}
+			bind(action.Name, action.Capability, false)
+		}
+	}
+	if provider, ok := driver.(protocol.ProviderExtensions); ok {
+		set.providers = slices.Clone(provider.ProviderExtensions())
+		for i, action := range set.providers {
+			name, scoped := strings.CutPrefix(action.Path, capri.ExtensionPrefix+id+"/")
+			if !scoped || action.Run == nil || action.SessionRequired && action.ActiveSession != nil || action.Get && action.WorkspaceWrite {
+				panic("invalid provider action: " + action.Path)
+			}
+			bind(name, action.Capability, action.Get)
+			for _, key := range action.ReadAlternatives {
+				if !action.Get || !validKey(key) {
+					panic("invalid extension read grant: " + key)
+				}
+			}
+			set.providers[i].ReadAlternatives = slices.Clone(action.ReadAlternatives)
+		}
+	}
+	if provider, ok := driver.(protocol.PromptExtensions); ok {
+		for _, key := range provider.PromptExtensions() {
+			if !validKey(key) {
+				panic("invalid prompt extension: " + key)
+			}
+			set.implemented[key] = true
+		}
+	}
+	m.extensions[id] = set
 }
 
 func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.RuntimeInfo, caps map[string]bool) {
 	_, goals := driver.(protocol.Goals)
 	caps[capri.HostGoal] = info.Available && goals && caps[capri.HostGoal]
 	caps[capri.HostGoalManage] = caps[capri.HostGoal] && caps[capri.HostGoalManage]
-	grok := info.Available && info.ID == "grok" && m.opaque != nil && m.opaque.Info().ID == info.ID
+	implemented := m.extensions[info.ID].implemented
+	billing := false
 	for key, enabled := range caps {
-		if !enabled || key == capri.HostGoal || key == capri.HostGoalManage {
+		if !enabled || key == capri.HostGoal || key == capri.HostGoalManage || !strings.Contains(key, ".") {
 			continue
 		}
-		if key == capri.Billing {
-			caps[key] = grok && capri.NativeExtensionAllowed(info.Capabilities, capri.GrokBilling)
-			continue
+		dep := capri.NativeExtensionDependency(key)
+		bound := implemented[key] && (!strings.Contains(dep, ".") || implemented[dep])
+		caps[key] = info.Available && bound && capri.NativeExtensionAllowed(info.Capabilities, key)
+		if dep == capri.Billing && caps[key] {
+			billing = true
 		}
-		if strings.HasPrefix(key, "grok.") {
-			caps[key] = grok && capri.NativeExtensionAllowed(info.Capabilities, key)
-			continue
-		}
-		owner, _, qualified := strings.Cut(key, ".")
-		if !qualified {
-			continue
-		}
-		granted := info.Available && owner == info.ID && capri.NativeExtensionAllowed(info.Capabilities, key)
-		caps[key] = granted && slices.ContainsFunc(m.privateExtensions[owner], func(action protocol.Extension) bool {
-			return action.Capability == key || action.Capability == key+".manage"
-		})
 	}
+	// Only advertise a billing grant together with its bound operation.
+	if caps[capri.Billing] {
+		caps[capri.Billing] = billing
+	}
+}
+
+func (m *Manager) ProviderExtensions() []protocol.ProviderAction {
+	var actions []protocol.ProviderAction
+	for _, set := range m.extensions {
+		for _, action := range set.providers {
+			action.ReadAlternatives = slices.Clone(action.ReadAlternatives)
+			actions = append(actions, action)
+		}
+	}
+	return actions
+}
+
+// The route determines the provider. An explicit session can only narrow
+// that choice, never redirect the operation to a different runtime.
+func (m *Manager) RunProviderExtension(ctx context.Context, action protocol.ProviderAction, req protocol.ExtensionRequest) (map[string]any, error) {
+	id, _, _ := strings.Cut(action.Capability, ".")
+	driver := m.drivers[id]
+	if driver == nil {
+		return nil, protocol.ErrUnsupported
+	}
+	info := m.runtimeInfo(driver)
+	allowed := func(key string) bool { return info.Capabilities[key] }
+	if !info.Available || !allowed(action.Capability) && !slices.ContainsFunc(action.ReadAlternatives, allowed) {
+		return nil, protocol.ErrUnsupported
+	}
+	if req.RuntimeID != "" && req.RuntimeID != id {
+		return nil, protocol.ErrNotFound
+	}
+	if req.NewSessionID != "" && (!m.ownsSession(id, req.NewSessionID) || m.HasSession(req.NewSessionID)) {
+		return nil, protocol.ErrConflict
+	}
+	if req.SessionID == "" && action.ActiveSession != nil {
+		req.SessionID = action.ActiveSession(req.Cwd)
+	}
+	if req.SessionID != "" {
+		owner, err := m.resolve(req.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if owner.driver.Info().ID != id {
+			return nil, protocol.ErrUnsupported
+		}
+		state := owner.state()
+		if state == nil || req.Cwd != "" && filepath.Clean(state.Cwd) != filepath.Clean(req.Cwd) {
+			return nil, protocol.ErrNotFound
+		}
+		req.SessionCwd = state.Cwd
+		req.SetModel = func(model, effort string, window uint64) (string, error) {
+			result, err := m.SelectModel(ctx, capri.SetModelRequest{RuntimeID: id, SessionID: req.SessionID, ModelID: model, ReasoningEffort: effort, ContextWindow: window})
+			return result.Warning, err
+		}
+	}
+	req.RuntimeID = id
+	req.Capabilities = info.Capabilities
+	return action.Run(ctx, req)
+}
+
+func (m *Manager) ownsSession(runtimeID, id string) bool {
+	owner, err := m.owner(id, true)
+	return err == nil && owner.driver.Info().ID == runtimeID
 }
 
 func (m *Manager) GoalController(target capri.Target, runtimeID string, manage, idle bool) (protocol.Goals, error) {
@@ -88,8 +186,8 @@ func (m *Manager) GoalController(target capri.Target, runtimeID string, manage, 
 
 func (m *Manager) SessionExtensions() []protocol.Extension {
 	var actions []protocol.Extension
-	for _, registered := range m.privateExtensions {
-		actions = append(actions, registered...)
+	for _, registered := range m.extensions {
+		actions = append(actions, registered.sessions...)
 	}
 	return actions
 }

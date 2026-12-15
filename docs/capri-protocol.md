@@ -298,7 +298,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 一个 Host 可同时注册多个 `protocol.SessionStore`。单个自管目录的分页游标原样透传，多个目录用组合游标分别续读。离线读取时，至多一个 `protocol.OpaqueSessionStore` 接管索引、名册和 `SessionIDMatcher` 均未认领的原生历史 ID。Grok 由 `internal/adapters/grok` 注册，自主管理原生会话、队列、审批和历史，直接向同一事件总线发布终态。
 
-`protocol.SessionExtensions` 的能力键以驱动 ID 开头，例如 `example.notes.manage`。Host 核对会话、运行时、工作目录、授权和空闲要求，将解析出的 `HistorySource` 与操作参数分别交给 `Run`。Grok 的记忆操作和回顾已使用这个接口，其他 Grok 管理操作由 `server.GrokAPI` 适配。可参考[独立驱动的扩展和目标测试](../internal/server/session_extensions_test.go)。
+`protocol.SessionExtensions` 的能力键以驱动 ID 开头，例如 `example.notes.manage`。Host 核对会话、运行时、工作目录、授权和空闲要求，将解析出的 `HistorySource` 与操作参数分别交给 `Run`。Grok 的记忆操作和回顾使用这个接口，管理操作通过 `protocol.ProviderExtensions` 注册，并由 Host 校验目标、授权与工作区写权限。可参考[独立驱动的扩展和目标测试](../internal/server/session_extensions_test.go)。
 
 ## 验证入口
 

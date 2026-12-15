@@ -31,6 +31,13 @@ type TaskKiller interface {
 type SubagentCanceller interface {
 	CancelActivitySubagent(context.Context, HistorySource, string) (map[string]any, error)
 }
+
+// SubagentMessenger verifies the destination belongs to the given parent
+// session before delivering or queuing the message.
+type SubagentMessenger interface {
+	MessageActivitySubagent(context.Context, HistorySource, capri.SubagentMessagePayload) (map[string]any, error)
+}
+
 type TerminalBackgrounder interface {
 	BackgroundTerminal(context.Context, HistorySource, string) (any, error)
 }

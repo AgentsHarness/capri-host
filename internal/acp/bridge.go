@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/AgentsHarness/capri-host/internal/grokapi"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 const (
@@ -606,7 +606,7 @@ func (b *Bridge) sessionBusy(sessionID string) bool {
 }
 
 // HTTPError carries an HTTP status.
-type HTTPError = grokapi.HTTPError
+type HTTPError = protocol.HTTPError
 
 // contentText extracts text from an ACP ContentBlock-like value.
 func contentText(v any) string {

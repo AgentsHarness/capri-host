@@ -29,7 +29,7 @@ func newFakeAgentServerWithGrokHome(t *testing.T) (*Server, *acp.Bridge, string)
 		GrokHome:        grokHome,
 	})
 	t.Cleanup(b.Shutdown)
-	s := New(config.Config{Port: 0, GrokBin: "grok"}, b)
+	s := New(config.Config{Port: 0, GrokBin: "grok"}, testAgent(b))
 	return s, b, filepath.Join(grokHome, "config.toml")
 }
 

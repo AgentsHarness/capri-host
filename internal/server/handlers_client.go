@@ -77,38 +77,6 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-type modeBody struct {
-	ModeID    string `json:"modeId"`
-	SessionID string `json:"sessionId,omitempty"`
-}
-
-func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
-	var body modeBody
-	if err := readJSON(r, &body); err != nil || body.ModeID == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 modeId"})
-		return
-	}
-	// Permission modes ride the x.ai/yolo_mode_changed notification (the
-	// agent's ask/auto/always-approve channel, TUI parity) — session/set_mode
-	// only understands the session-mode ids and would silently no-op on
-	// normal/auto/always-approve. Session-mode ids use session/set_mode.
-	switch body.ModeID {
-	case "normal", "auto", "always-approve", "always_approve", "yolo":
-		if _, err := s.grok.SetPermissionMode(r.Context(), body.ModeID); err != nil {
-			writeAgentError(w, "set-permission-mode", err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"ok": true})
-		return
-	}
-	res, err := s.grok.SetMode(r.Context(), body.SessionID, body.ModeID)
-	if err != nil {
-		writeAgentError(w, "session/set-mode", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
-}
-
 func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 	var body capri.SetModelRequest
 	if err := readJSON(r, &body); err != nil || body.ModelID == "" {

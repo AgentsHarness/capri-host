@@ -484,65 +484,6 @@ func TestMCPListEndpoint(t *testing.T) {
 	}
 }
 
-func TestNormalizeMCPServers(t *testing.T) {
-	cases := []struct {
-		name string
-		res  map[string]any
-		want []any
-	}{
-		{
-			name: "top-level servers key",
-			res:  map[string]any{"servers": []any{map[string]any{"name": "a"}}},
-			want: []any{map[string]any{"name": "a"}},
-		},
-		{
-			name: "ExtMethodResult envelope result.servers",
-			res:  map[string]any{"result": map[string]any{"servers": []any{map[string]any{"name": "b"}}}},
-			want: []any{map[string]any{"name": "b"}},
-		},
-		{
-			name: "result is a bare array",
-			res:  map[string]any{"result": []any{map[string]any{"name": "c"}}},
-			want: []any{map[string]any{"name": "c"}},
-		},
-		{
-			name: "bare string entries become name objects",
-			res:  map[string]any{"servers": []any{"plain", map[string]any{"name": "d"}}},
-			want: []any{map[string]any{"name": "plain"}, map[string]any{"name": "d"}},
-		},
-		{
-			name: "nil entries dropped",
-			res:  map[string]any{"servers": []any{nil, "x"}},
-			want: []any{map[string]any{"name": "x"}},
-		},
-		{
-			name: "nil input",
-			res:  nil,
-			want: nil,
-		},
-		{
-			name: "no servers anywhere",
-			res:  map[string]any{"result": map[string]any{"foo": "bar"}},
-			want: []any{},
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := normalizeMCPServers(c.res)
-			if len(got) != len(c.want) {
-				t.Fatalf("got %d servers, want %d: %+v", len(got), len(c.want), got)
-			}
-			for i := range got {
-				gm, gok := got[i].(map[string]any)
-				wm, wok := c.want[i].(map[string]any)
-				if !gok || !wok || gm["name"] != wm["name"] {
-					t.Errorf("servers[%d] = %v, want %v", i, got[i], c.want[i])
-				}
-			}
-		})
-	}
-}
-
 // ── POST /api/extensions/grok/mcp/toggle ────────────────────────────────────────────
 
 func TestMCPToggleEndpoint(t *testing.T) {

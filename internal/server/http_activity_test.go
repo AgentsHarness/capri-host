@@ -22,7 +22,7 @@ type activityDriver struct {
 }
 
 func (d *activityDriver) Info() capri.RuntimeInfo {
-	return capri.RuntimeInfo{ID: "worker", Available: true, Capabilities: map[string]bool{capri.TaskList: true, capri.TaskKill: true}}
+	return capri.RuntimeInfo{ID: "worker", Available: true, Capabilities: map[string]bool{capri.TaskList: true, capri.TaskKill: true, capri.SubagentMessage: true}}
 }
 
 func (d *activityDriver) Open(ctx context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -92,5 +92,100 @@ func TestActivityTaskOnlyDriver(t *testing.T) {
 		if e["sessionId"] != second {
 			t.Fatal(e)
 		}
+	}
+}
+
+type messageDriver struct {
+	minimalDriver
+	info    capri.RuntimeInfo
+	parent  string
+	calls   int
+	source  protocol.HistorySource
+	message capri.SubagentMessagePayload
+}
+
+func (d *messageDriver) Info() capri.RuntimeInfo { return d.info }
+
+func (d *messageDriver) MessageActivitySubagent(_ context.Context, source protocol.HistorySource, msg capri.SubagentMessagePayload) (map[string]any, error) {
+	d.calls++
+	if source.ID != d.parent || msg.AgentAddress != "sa-123" {
+		return nil, protocol.ErrNotFound
+	}
+	d.source, d.message = source, msg
+	return map[string]any{"queued": msg.Queue}, nil
+}
+
+func TestSubagentMessageEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	owner := &messageDriver{info: capri.RuntimeInfo{ID: "sender", Available: true, Capabilities: map[string]bool{capri.SubagentMessage: true}}}
+	undeclared := &messageDriver{info: capri.RuntimeInfo{ID: "undeclared", Available: true}}
+	manager := runtime.New(runtime.Config{Dir: dir}, new(activityDriver), owner, undeclared)
+	defer manager.Shutdown()
+	s := New(config.Config{}, manager)
+	id := createActiveSessionIn(t, s, dir, owner.info.ID)
+	owner.parent = id
+	other := createActiveSessionIn(t, s, dir, owner.info.ID)
+	noMethod := createActiveSessionIn(t, s, dir, "worker")
+	noGrant := createActiveSessionIn(t, s, dir, undeclared.info.ID)
+	for _, info := range manager.Snapshot().Runtimes {
+		if info.Capabilities[capri.SubagentMessage] != (info.ID == owner.info.ID) {
+			t.Fatal(info)
+		}
+	}
+
+	for body, code := range map[string]int{
+		`{`: 400,
+		`{"agentAddress":"sa-123","text":"hello"}`:                                             400,
+		`{"sessionId":"` + id + `","text":"hello"}`:                                            400,
+		`{"sessionId":"` + id + `","subagentId":"sa-123","content":[]}`:                        400,
+		`{"sessionId":"` + id + `","message":{"agentAddress":"sa-123","content":[{}]}}`:        400,
+		`{"sessionId":"missing","subagentId":"sa-123","text":"hello"}`:                         404,
+		`{"sessionId":"` + id + `","runtimeId":"worker","subagentId":"sa-123","text":"hello"}`: 404,
+		`{"sessionId":"` + id + `","cwd":"/other","subagentId":"sa-123","text":"hello"}`:       404,
+		`{"sessionId":"` + noMethod + `","subagentId":"sa-123","text":"hello"}`:                422,
+		`{"sessionId":"` + noGrant + `","subagentId":"sa-123","text":"hello"}`:                 422,
+	} {
+		if rec := postJSON(t, s, capri.SubagentMessagePath, body); rec.Code != code {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if owner.calls != 0 || undeclared.calls != 0 {
+		t.Fatal("invalid or unsupported message reached a driver")
+	}
+
+	check := func(body string, want capri.SubagentMessagePayload) {
+		t.Helper()
+		res := wantOK(t, postJSON(t, s, capri.SubagentMessagePath, body))["result"].(map[string]any)
+		if res["queued"] != want.Queue || !reflect.DeepEqual(owner.message, want) {
+			t.Fatal(res, owner.message)
+		}
+		if owner.source.ID != id || owner.source.NativeID != "native-"+id || owner.source.Cwd != dir {
+			t.Fatal(res, owner.message, owner.source)
+		}
+	}
+	check(`{"sessionId":"`+id+`","agentAddress":"sa-123","text":"hello subagent"}`, capri.SubagentMessagePayload{
+		AgentAddress: "sa-123", Content: []any{map[string]any{"type": "text", "text": "hello subagent"}},
+	})
+	check(`{"sessionId":"`+id+`","subagentId":"sa-123","queue":true,"content":[{"type":"text","text":"later"}]}`, capri.SubagentMessagePayload{
+		AgentAddress: "sa-123", Queue: true, Content: []any{map[string]any{"type": "text", "text": "later"}},
+	})
+	msg := capri.SubagentMessagePayload{AgentAddress: "sa-123", Queue: true, Content: []any{
+		map[string]any{"type": "text", "text": "first"},
+		map[string]any{"type": "custom", "data": map[string]any{"keep": true}},
+	}}
+	body, err := json.Marshal(capri.ActivityRequest{
+		Target: capri.Target{SessionID: id, Cwd: dir}, RuntimeID: owner.info.ID,
+		SubagentID: "fallback", Text: "fallback", SubagentMessagePayload: msg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(string(body), msg)
+	if rec := postJSON(t, s, capri.SubagentMessagePath, `{"sessionId":"`+other+`","agentAddress":"sa-123","text":"hello"}`); rec.Code != 404 || owner.calls != 4 {
+		t.Fatalf("foreign child: %d %s, calls=%d", rec.Code, rec.Body, owner.calls)
+	}
+	owner.info.Available = false
+	if rec := postJSON(t, s, capri.SubagentMessagePath, string(body)); rec.Code != 422 || owner.calls != 4 {
+		t.Fatalf("unavailable owner: %d %s, calls=%d", rec.Code, rec.Body, owner.calls)
 	}
 }

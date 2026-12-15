@@ -75,7 +75,6 @@ func main() {
 	dsh := &rpc.Driver{Kind: "dsh", Bin: stdio.Find(cfg.DSHBin), Env: cfg.AgentEnv()}
 	codex := &rpc.Driver{Kind: "codex", Bin: stdio.Find(cfg.CodexBin), Env: cfg.AgentEnv()}
 	native := &grok.Driver{}
-	var extensions server.GrokAPI
 	if bin := stdio.Find(cfg.GrokBin); bin != "" {
 		native.Bridge = acp.NewBridgeOn(acp.GrokConfig{
 			Bin: bin, HostID: cfg.HostID, HostName: cfg.HostName,
@@ -83,10 +82,9 @@ func main() {
 			ResidentCap:     cfg.ResidentCap, UsageLedgerOn: !cfg.UsageLedgerDisabled(), SpawnEnv: cfg.AgentEnv(),
 			ScopeErrors: piDriver.Info().Available || dsh.Info().Available || codex.Info().Available,
 		}, bus)
-		extensions = native
 	}
 	host := runtime.New(runtime.Config{HostID: cfg.HostID, HostName: cfg.HostName, Dir: config.Dir(), Preferred: cfg.DefaultRuntime, Bus: bus, ProjectHistory: acp.ApplyUpdatesDetail}, native, piDriver, dsh, codex)
-	srv := server.NewWithExtensions(cfg, host, extensions)
+	srv := server.New(cfg, host)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

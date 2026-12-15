@@ -1,17 +1,17 @@
-package server
+package grok
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+)
 
 // Agents / personas modal. The TUI reads these files in-process; the
 // browser cannot, so the host lists and edits the same directories:
 // built-in names, ~/.grok/agents, project .grok/agents, bundled agents,
 // and user/project personas. Plugin-provided agents are not scanned.
-
-import (
-	"net/http"
-	"path/filepath"
-	"strings"
-
-	capri "github.com/AgentsHarness/capri-hub/wire/session"
-)
 
 // Text stored on a list row. Longer files stay on disk; the row says it was cut.
 const agentTextCap = 256 << 10
@@ -98,59 +98,54 @@ type personaIO struct {
 	Description string `json:"description,omitempty"`
 }
 
-func (s *Server) handleAgentsList(w http.ResponseWriter, r *http.Request) {
-	dir, err := s.grokDir()
+func (d *Driver) handleAgentsList(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
+	dir, err := d.grokDir()
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, &protocol.HTTPError{Code: 500, Msg: err.Error()}
 	}
-	rows, configured := listAgents(dir, r.URL.Query().Get("cwd"))
-	writeJSON(w, 200, map[string]any{"ok": true, "agents": rows, "configuredDefault": configured})
+	rows, configured := listAgents(dir, req.Cwd)
+	return map[string]any{"ok": true, "agents": rows, "configuredDefault": configured}, nil
 }
 
-func (s *Server) handleAgentsDefault(w http.ResponseWriter, r *http.Request) {
+func (d *Driver) handleAgentsDefault(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	var body struct {
 		Name string `json:"name"`
 	}
-	if !readBody(w, r, &body) {
-		return
+	if err := req.Decode(&body); err != nil {
+		return nil, err
 	}
-	if err := s.grok.SetConfigAgentName(strings.TrimSpace(body.Name)); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
+	if err := d.SetConfigAgentName(strings.TrimSpace(body.Name)); err != nil {
+		return nil, badRequest(err.Error())
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	return map[string]any{"ok": true}, nil
 }
 
-func (s *Server) handleAgentsToggle(w http.ResponseWriter, r *http.Request) {
+func (d *Driver) handleAgentsToggle(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	var body struct {
 		Name    string `json:"name"`
 		Enabled *bool  `json:"enabled"`
 	}
-	if !readBody(w, r, &body) {
-		return
+	if err := req.Decode(&body); err != nil {
+		return nil, err
 	}
 	if body.Enabled == nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 enabled"})
-		return
+		return nil, badRequest("需要 enabled")
 	}
-	if err := s.grok.SetSubagentToggle(strings.TrimSpace(body.Name), *body.Enabled); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
+	if err := d.SetSubagentToggle(strings.TrimSpace(body.Name), *body.Enabled); err != nil {
+		return nil, badRequest(err.Error())
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	return map[string]any{"ok": true}, nil
 }
 
-func (s *Server) handlePersonasList(w http.ResponseWriter, r *http.Request) {
-	dir, err := s.grokDir()
+func (d *Driver) handlePersonasList(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
+	dir, err := d.grokDir()
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, &protocol.HTTPError{Code: 500, Msg: err.Error()}
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "personas": listPersonas(dir, r.URL.Query().Get("cwd"))})
+	return map[string]any{"ok": true, "personas": listPersonas(dir, req.Cwd)}, nil
 }
 
-func (s *Server) handlePersonasCreate(w http.ResponseWriter, r *http.Request) {
+func (d *Driver) handlePersonasCreate(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	var body struct {
 		Name         string `json:"name"`
 		Description  string `json:"description"`
@@ -158,68 +153,49 @@ func (s *Server) handlePersonasCreate(w http.ResponseWriter, r *http.Request) {
 		Scope        string `json:"scope"`
 		Cwd          string `json:"cwd"`
 	}
-	if !readBody(w, r, &body) {
-		return
+	if err := req.Decode(&body); err != nil {
+		return nil, err
 	}
-	dir, err := s.grokDir()
+	dir, err := d.grokDir()
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, &protocol.HTTPError{Code: 500, Msg: err.Error()}
 	}
-	if body.Scope == "project" && !s.workspaceWriteAllowed(w, false) {
-		return
+	if body.Scope == "project" && req.WorkspaceReadOnly {
+		return nil, &protocol.HTTPError{Code: 403, Msg: "当前工作区授权不允许此操作"}
 	}
 	path, err := createPersona(dir, body.Cwd, body.Name, body.Description, body.Instructions, body.Scope)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, badRequest(err.Error())
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "path": path})
+	return map[string]any{"ok": true, "path": path}, nil
 }
 
-func (s *Server) handlePersonasDelete(w http.ResponseWriter, r *http.Request) {
+func (d *Driver) handlePersonasDelete(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	var body struct {
-		Path      string `json:"path"`
-		Cwd       string `json:"cwd"`
-		SessionID string `json:"sessionId"`
+		Path string `json:"path"`
+		Cwd  string `json:"cwd"`
 	}
-	if !readBody(w, r, &body) {
-		return
+	if err := req.Decode(&body); err != nil {
+		return nil, err
 	}
-	dir, err := s.grokDir()
+	dir, err := d.grokDir()
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, &protocol.HTTPError{Code: 500, Msg: err.Error()}
 	}
 	if body.Cwd == "" {
-		if body.SessionID == "" {
-			body.SessionID = s.grok.ActiveSessionID()
-		}
-		if state := s.bridge.SessionStateOf(body.SessionID); state != nil {
-			body.Cwd = state.Cwd
-		}
+		body.Cwd = req.SessionCwd
 	}
-	if filepath.Dir(body.Path) != filepath.Join(dir, "personas") && !s.workspaceWriteAllowed(w, false) {
-		return
+	if filepath.Dir(body.Path) != filepath.Join(dir, "personas") && req.WorkspaceReadOnly {
+		return nil, &protocol.HTTPError{Code: 403, Msg: "当前工作区授权不允许此操作"}
 	}
 	if err := deletePersona(dir, body.Cwd, body.Path); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, badRequest(err.Error())
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	return map[string]any{"ok": true}, nil
 }
 
-func (s *Server) registerAgentRoutes(mux extensionRoutes) {
-	mux.HandleFunc("GET "+capri.GrokAgentsPath, capri.GrokAgents, s.handleAgentsList)
-	mux.HandleFunc("POST "+capri.GrokAgentsDefaultPath, capri.GrokAgentsManage, s.handleAgentsDefault)
-	mux.HandleFunc("POST "+capri.GrokAgentsTogglePath, capri.GrokAgentsManage, s.handleAgentsToggle)
-	mux.HandleFunc("GET "+capri.GrokPersonasPath, capri.GrokPersonas, s.handlePersonasList)
-	mux.HandleFunc("POST "+capri.GrokPersonasPath, capri.GrokPersonasManage, s.handlePersonasCreate)
-	mux.HandleFunc("POST "+capri.GrokPersonasDeletePath, capri.GrokPersonasManage, s.handlePersonasDelete)
-}
-
-func (s *Server) grokDir() (string, error) {
-	path, err := s.grok.ConfigTOMLPath()
+func (d *Driver) grokDir() (string, error) {
+	path, err := d.ConfigTOMLPath()
 	if err != nil {
 		return "", err
 	}

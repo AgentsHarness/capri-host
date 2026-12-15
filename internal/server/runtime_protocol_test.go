@@ -65,11 +65,14 @@ func TestCapriHostWithoutNativeBackend(t *testing.T) {
 	if state := host.Snapshot(); !state.Ready || state.DefaultRuntimeID != "example" || len(state.Runtimes) != 1 {
 		t.Fatal(state)
 	}
-	for _, path := range []string{capri.CompactPath, capri.HostGoalStatusPath, capri.GrokPlanPath} {
+	for _, path := range []string{capri.CompactPath, capri.HostGoalStatusPath} {
 		rec := postJSON(t, s, path, `{"sessionId":"`+sid+`"}`)
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("%s returned %d", path, rec.Code)
 		}
+	}
+	if rec := postJSON(t, s, capri.GrokPlanPath, "{}"); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("unregistered provider route: %d", rec.Code)
 	}
 	if rec := postJSON(t, s, capri.RecentPath, `{"limit":1}`); rec.Code != 200 || len(decodeBody(t, rec)["result"].([]any)) != 1 {
 		t.Fatal(rec.Body)
@@ -132,7 +135,7 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	native := &grok.Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{Bin: os.Args[0], HostID: "h", GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json")}, bus)}
 	host := runtime.New(runtime.Config{HostID: "h", Dir: dir, Bus: bus}, native, minimalDriver{})
 	defer host.Shutdown()
-	s := NewWithExtensions(config.Config{}, host, native)
+	s := New(config.Config{}, host)
 	id := createActiveSessionIn(t, s, dir, "grok")
 	// The native provider wraps its own result. Even before the second
 	// runtime creates a session, its presence makes opaque IDs ambiguous.
@@ -166,7 +169,7 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	if rec := postJSON(t, s, capri.GrokBillingPath, target); rec.Code != 200 || decodeBody(t, rec)["ok"] != true {
 		t.Fatal(rec.Body)
 	}
-	if rec := postJSON(t, s, capri.GrokBillingPath, `{"sessionId":"unowned"}`); rec.Code != 422 {
+	if rec := postJSON(t, s, capri.GrokBillingPath, `{"sessionId":"unowned"}`); rec.Code != 404 {
 		t.Fatal(rec.Body)
 	}
 	for _, path := range []string{capri.GrokBillingPath, capri.CompactPath, "/api/queue/clear", capri.GrokModeSetPath} {

@@ -55,7 +55,7 @@ func TestCompactAcrossBackends(t *testing.T) {
 	native := &grok.Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{Bin: os.Args[0], GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json")}, bus)}
 	host := runtime.New(runtime.Config{Dir: dir, Bus: bus, Preferred: "third"}, native, compactDriver{}, minimalDriver{})
 	defer host.Shutdown()
-	s := NewWithExtensions(config.Config{}, host, native)
+	s := New(config.Config{}, host)
 	id := createActiveSessionIn(t, s, dir, "grok")
 	other := createActiveSessionIn(t, s, dir, "third")
 	for _, info := range host.Snapshot().Runtimes {

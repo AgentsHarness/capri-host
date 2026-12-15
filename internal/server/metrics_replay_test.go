@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -148,7 +149,7 @@ func replayMetrics(t *testing.T, legacy bool) {
 		post("session-info")
 		post("session/info")
 		rec = postJSON(t, s, capri.GrokBillingPath, `{}`)
-		if rec.Code != 422 || decodeBody(t, rec)["ok"] != false {
+		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatal(rec.Body)
 		}
 		rec = httptest.NewRecorder()

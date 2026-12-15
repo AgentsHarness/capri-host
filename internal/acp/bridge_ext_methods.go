@@ -2,7 +2,6 @@ package acp
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 )
@@ -172,25 +171,6 @@ func (b *Bridge) SubagentCancel(ctx context.Context, sessionID, subagentID strin
 		kSessionID:   sessionID,
 		"subagentId": subagentID,
 	}, 30*time.Second)
-}
-
-// SubagentMessage calls x.ai/subagent/message: {sessionId, agentAddress, queue, content}
-// to steer or queue text to an active child subagent.
-func (b *Bridge) SubagentMessage(ctx context.Context, sessionID, agentAddress string, queue bool, content []any) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
-		return nil, err
-	}
-	sid := b.resolveSessionID(sessionID)
-	if sid == "" {
-		return nil, errors.New("没有活跃会话")
-	}
-	params := map[string]any{
-		kSessionID:     sid,
-		"agentAddress": agentAddress,
-		"queue":        queue,
-		"content":      content,
-	}
-	return b.request(ctx, "_x.ai/subagent/message", params, 30*time.Second)
 }
 
 // TaskKill sends a native task ID and its owning session to Grok.

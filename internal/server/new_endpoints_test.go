@@ -195,12 +195,12 @@ func TestWorktreeMaintenanceEndpoints(t *testing.T) {
 	}
 }
 
-func TestSubagentMessageEndpoint(t *testing.T) {
+func TestSubagentMessageRequiresActivityService(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	sid := createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/subagent/message", `{"sessionId":"`+sid+`","agentAddress":"sa-123","text":"hello subagent"}`)
-	if rec.Code != http.StatusOK {
+	rec := postJSON(t, s, capri.SubagentMessagePath, `{"sessionId":"`+sid+`","agentAddress":"sa-123","text":"hello subagent"}`)
+	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("/api/subagent/message status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 }

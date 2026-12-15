@@ -218,7 +218,7 @@ func nativeHistoryServer(t *testing.T) (*Server, *acp.Bridge, string) {
 	native := &grok.Driver{Bridge: b}
 	host := runtime.New(runtime.Config{Dir: t.TempDir()}, native, minimalDriver{})
 	t.Cleanup(host.Shutdown)
-	return NewWithExtensions(config.Config{}, host, native), b, filepath.Dir(configFile)
+	return New(config.Config{}, host), b, filepath.Dir(configFile)
 }
 
 func TestRewindRequiresCurrentSourceAndReplaysConfirmedWrite(t *testing.T) {

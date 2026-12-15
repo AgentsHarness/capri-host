@@ -268,7 +268,7 @@ func (opaqueStore) OpaqueSessionIDs() {}
 
 func TestOpaqueStoreRequiresExplicitSessionAndOwnsNativeHistory(t *testing.T) {
 	dir := t.TempDir()
-	store := opaqueStore{newOwnedStore("grok", dir)}
+	store := opaqueStore{newOwnedStore("opaque", dir)}
 	m := newTestManager(dir, store)
 	defer m.Shutdown()
 	ctx := t.Context()
@@ -280,7 +280,7 @@ func TestOpaqueStoreRequiresExplicitSessionAndOwnsNativeHistory(t *testing.T) {
 		t.Fatal("missing target reached active session", err)
 	}
 	const nativeID = "0d4e35e1-1e96-4ef9-98a3-132879d31973"
-	if m.HasSession(nativeID) || m.ManagedSession(nativeID) || m.NativeInfo().ID != store.kind {
+	if m.HasSession(nativeID) || !m.ownsSession(store.kind, nativeID) || m.ownsSession("other", nativeID) {
 		t.Fatal("wrong native owner")
 	}
 	if _, err := m.ResumeSession(ctx, nativeID, dir); err != nil || !m.HasSession(nativeID) || store.loads != 1 {

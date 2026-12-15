@@ -20,7 +20,7 @@
 
 会话协议 v11 的版本、扩展能力和内置路径分别定义在 `acp-hub/wire/session` 的 `runtime.go`、`extensions.go` 和 `provider.go` 中。直连 `hello`、`GET /api/status`、`GET /api/runtimes` 在顶层和各运行时条目中给出 `capabilityVersion`。客户端要求两处版本均达到 11。Hub 选中设备后读取该设备的状态。Host 与 Hub 使用 wire v3。
 
-- 运行时必须显式声明能力。`.manage` 依赖对应基础键，`grok.mcp.call`、`grok.mcp.auth` 依赖 `grok.mcp`。`internal/runtime/extensions.go` 只对可用的 Grok 原生会话存储开放 `grok.*`。其他驱动可通过 `protocol.SessionExtensions` 注册自己命名空间内的操作。
+- 运行时必须显式声明能力。`.manage` 依赖对应基础键，`grok.mcp.call`、`grok.mcp.auth` 依赖 `grok.mcp`。`internal/runtime/extensions.go` 核对驱动命名空间、已绑定的操作及依赖授权。启动时只挂载可用驱动的操作，请求时重新读取可用状态和授权。
 - Host 根据公开 `sessionId` 查找会话所属驱动。`runtimeId` 和目录用于核对目标。多个驱动同时认领同一 ID 时 Host 拒绝分派。代理、人格、MCP、模式等设备或项目设置可省略 `sessionId`，传入时同样核对归属。
 - FE 通过 `src/store/chat/extensions.ts`、`commandAccess.ts` 和 `workspace.ts` 核对已握手设备、连接代次、运行时、会话、切换代次、工作目录、角色和当前声明。握手待定、目录过期、离线和访客均关闭私有面板与自动请求。连接报错时允许具备重启能力的所有者重启。切走再切回也会丢弃旧响应。会话建立或历史加载中暂停会话动作，设置或恢复目标、记忆整理等还需空闲。
 - Hub 只向访客公布获授权会话的运行时及允许读取的活动、统计能力。访客读取 Grok 计划时与所有者使用同一路径，Hub 按授权重建 `sessionId` 和 `cwd`。访客只能看到待答摘要，无法提交应答或执行管理操作。
@@ -62,6 +62,10 @@ Pi 和 DSH 的工具结果可分别标记 `toolFormat=pi.text.v1` 和 `toolForma
 
 ## 接入与验证
 
-驱动实现 `protocol.SessionExtensions` 时，为每个操作声明相对路径 `Name`、能力键 `Capability`、空闲要求 `Idle` 和执行函数 `Run`。Host 将已核对归属的 `HistorySource` 与请求参数交给驱动。Grok 的记忆和回顾使用这条路径，其他原生管理接口由 `server.GrokAPI` 适配。参见[会话扩展和目标测试](../internal/server/session_extensions_test.go)及[归属与权限测试](../internal/server/extension_access_test.go)。
+驱动实现 `protocol.SessionExtensions` 时，为每个操作声明相对路径 `Name`、能力键 `Capability`、空闲要求 `Idle` 和执行函数 `Run`。Host 将已核对归属的 `HistorySource` 与请求参数交给驱动。Grok 的记忆和回顾使用这条路径。
+
+设备和工作区操作通过 `protocol.ProviderExtensions` 声明。驱动从 wire 常量选取固定路径，声明读写授权、会话要求、活动上下文和工作区写入需求。Host 拒绝重复注册、跨命名空间绑定和重复的目标查询参数。已校验的会话和目录通过 `ExtensionRequest` 传入。Grok 的[管理操作表](../internal/adapters/grok/extensions.go)包含模型配置、MCP、技能和原生维护等操作。仅通过提示词执行的私有能力由 `protocol.PromptExtensions` 声明。
+
+参见[会话扩展和目标测试](../internal/server/session_extensions_test.go)及[归属与权限测试](../internal/server/extension_access_test.go)。
 
 `TestIndependentStoresUseResolvedCoreAndCapabilities` 和 `TestOpaqueStoreRequiresExplicitSessionAndOwnsNativeHistory` 核对多驱动归属及原生历史。`TestIdempotencyOwnerRoutes` 核对直连和中继重试。Hub 的 `TestGuestIgnoresPrivateAndUnknownExtensions` 与 wire 的 `TestNativeExtensionDependencies` 分别核对访客投影和能力依赖。

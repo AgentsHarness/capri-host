@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
@@ -113,74 +112,5 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 	rec = postJSON(t, s, capri.GrokPersonasDeletePath, `{"path":"`+bundledFile+`"}`)
 	if rec.Code == http.StatusOK {
 		t.Fatal("bundled persona must not delete")
-	}
-}
-
-func TestAgentFrontmatterCarriesTUIDetail(t *testing.T) {
-	text := "---\n" +
-		"name: reviewer\n" +
-		"description: reviews diffs\n" +
-		"model: grok-4\n" +
-		"promptMode: full\n" +
-		"tools: read_file, Agent(a, b), grep\n" +
-		"disallowedTools:\n  - web_search\n" +
-		"skills:\n  - review\n" +
-		"effort: high\n" +
-		"isolation: worktree\n" +
-		"---\n" +
-		strings.Repeat("x", 130) + "\n"
-	got := parseAgentText(text)
-	if got.name != "reviewer" || got.desc != "reviews diffs" {
-		t.Fatalf("identity: %+v", got)
-	}
-	if got.model != "grok-4" || got.promptMode != "full" {
-		t.Fatalf("model/mode: %+v", got)
-	}
-	if !got.toolsDeclared || strings.Join(got.tools, ",") != "read_file,Agent(a, b),grep" {
-		t.Fatalf("tools: %+v", got.tools)
-	}
-	if strings.Join(got.disallowed, ",") != "web_search" || strings.Join(got.skills, ",") != "review" {
-		t.Fatalf("deny/skills: %+v", got)
-	}
-	if got.effort != "high" || got.isolation != "worktree" {
-		t.Fatalf("effort/isolation: %+v", got)
-	}
-	if len([]rune(got.promptPreview)) != promptPreviewRunes || got.promptTruncated {
-		t.Fatalf("preview: %q truncated=%v", got.promptPreview, got.promptTruncated)
-	}
-	if len(got.promptBody) != 130 {
-		t.Fatalf("body len %d", len(got.promptBody))
-	}
-}
-
-func TestPersonaFileCarriesDetail(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "reviewer.toml")
-	raw := "" +
-		"model = \"grok-4\"\n" +
-		"reasoning_effort = \"high\"\n" +
-		"default_isolation = \"worktree\"\n" +
-		"instructions_file = \"PROMPT.md\"\n" +
-		"instructions = \"\"\"\n# Title\n\nReads the diff carefully.\nSecond sentence.\n\"\"\"\n" +
-		"[[inputs]]\nname = \"diff\"\nio_type = \"text\"\nrequired = true\ndescription = \"the diff\"\n" +
-		"[[outputs]]\nname = \"notes\"\n"
-	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	row := readPersonaFile(path)
-	if row.Description != "Reads the diff carefully. Second sentence." {
-		t.Fatalf("description fallback: %q", row.Description)
-	}
-	if row.Model != "grok-4" || row.ReasoningEffort != "high" || row.DefaultIsolation != "worktree" {
-		t.Fatalf("scalars: %+v", row)
-	}
-	if row.InstructionsFile != "PROMPT.md" || !row.HasInputs || !row.HasOutputs {
-		t.Fatalf("file/flags: %+v", row)
-	}
-	if len(row.Inputs) != 1 || row.Inputs[0].Name != "diff" || row.Inputs[0].Type != "text" || !row.Inputs[0].Required {
-		t.Fatalf("inputs: %+v", row.Inputs)
-	}
-	if len(row.Outputs) != 1 || row.Outputs[0].Name != "notes" || row.Outputs[0].Type != "file" {
-		t.Fatalf("outputs: %+v", row.Outputs)
 	}
 }

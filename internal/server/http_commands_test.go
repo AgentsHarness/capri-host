@@ -114,7 +114,7 @@ func TestNativeCommandAnnouncementOrder(t *testing.T) {
 			native := &grok.Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{Bin: os.Args[0], GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json")}, bus)}
 			host := runtime.New(runtime.Config{Dir: dir, Bus: bus}, native)
 			defer host.Shutdown()
-			s := NewWithExtensions(config.Config{}, host, native)
+			s := New(config.Config{}, host)
 			createActiveSessionIn(t, s, dir, "grok")
 			rec := postJSON(t, s, capri.CommandsPath, `{"sessionId":"sess-new"}`)
 			if rec.Code != 200 || strings.Contains(rec.Body.String(), "private") {
@@ -160,7 +160,7 @@ func TestExtensionWriteTargetsAndDeduplication(t *testing.T) {
 	native := &grok.Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{Bin: os.Args[0], GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json")}, bus)}
 	host := runtime.New(runtime.Config{Dir: dir, Bus: bus}, native, minimalDriver{})
 	defer host.Shutdown()
-	s := NewWithExtensions(config.Config{}, host, native)
+	s := New(config.Config{}, host)
 	createActiveSessionIn(t, s, dir, "grok")
 	other := createActiveSessionIn(t, s, dir, "example")
 	for _, path := range []string{capri.GrokSkillsTogglePath, capri.GrokHooksActionPath} {

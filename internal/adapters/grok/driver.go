@@ -59,7 +59,7 @@ func (d *Driver) Info() capri.RuntimeInfo {
 			capri.GrokHistorySearch: true, capri.GrokMode: true, capri.GrokBtw: true,
 			capri.GrokRecap: true, capri.GrokScheduler: true, capri.GrokMedia: true,
 			capri.GrokLoop: true, capri.GrokRestart: true, capri.GrokFeedback: true,
-			capri.GrokPlan: true, capri.GrokSearch: true,
+			capri.GrokPlan: true,
 
 			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true,
 			capri.TaskList: true, capri.SubagentList: true, capri.TaskProbe: true,
@@ -68,6 +68,7 @@ func (d *Driver) Info() capri.RuntimeInfo {
 			capri.QueueEdit: true, capri.QueueRemove: true, capri.QueueReorder: true,
 			capri.QueueInterject: true, capri.QueueEditLock: true, capri.QueueClear: true,
 			capri.Billing: d.Bridge != nil, capri.Commands: true,
+			capri.ReservedPromptCommands: true, capri.RestoreSavedEffort: true,
 			capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true, capri.ForkCommandClones: true,
 			capri.RewindConversation: true, capri.RewindFiles: true, capri.RewindAll: true,
 			capri.WorktreeResume: d.Bridge != nil, capri.Compact: d.Bridge != nil, capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}

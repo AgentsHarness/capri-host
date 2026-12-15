@@ -18,11 +18,12 @@ func setActivityCapabilities(d protocol.Driver, available bool, caps map[string]
 	_, output := d.(protocol.TaskLogger)
 	_, kill := d.(protocol.TaskKiller)
 	_, cancel := d.(protocol.SubagentCanceller)
+	_, message := d.(protocol.SubagentMessenger)
 	_, background := d.(protocol.TerminalBackgrounder)
 	for key, implements := range map[string]bool{
 		capri.TaskList: tasks, capri.SubagentList: agents, capri.TaskProbe: probe,
 		capri.TaskOutput: output, capri.TaskKill: kill, capri.SubagentCancel: cancel,
-		capri.TerminalBackground: background, capri.SubagentMessage: false,
+		capri.TerminalBackground: background, capri.SubagentMessage: message,
 	} {
 		caps[key] = available && implements && caps[key]
 	}
@@ -64,7 +65,7 @@ func (m *Manager) activityTarget(req capri.ActivityRequest, readStored bool) (ac
 	} else {
 		key.runtimeID = owner.store.Info().ID
 		key.source = protocol.HistorySource{ID: id, NativeID: id, Cwd: req.Cwd}
-		if row := owner.store.SessionStateOf(id); row != nil {
+		if row := owner.state(); row != nil {
 			key.source.Cwd = row.Cwd
 			if n, ok := owner.store.(interface{ SessionDone(string) <-chan struct{} }); ok {
 				key.done = n.SessionDone(id)
@@ -210,6 +211,9 @@ func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest,
 	if (action == capri.TaskOutput || action == capri.TaskKill) && req.TaskID == "" {
 		return nil, protocol.ErrInvalid
 	}
+	if action == capri.SubagentMessage && (req.AgentAddress == "" || len(req.Content) == 0) {
+		return nil, protocol.ErrInvalid
+	}
 	key, err := m.activityTarget(req, action == capri.TaskOutput)
 	if err != nil {
 		return nil, err
@@ -239,6 +243,8 @@ func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest,
 		return result, nil
 	case capri.SubagentCancel:
 		return driver.(protocol.SubagentCanceller).CancelActivitySubagent(ctx, key.source, req.SubagentID)
+	case capri.SubagentMessage:
+		return driver.(protocol.SubagentMessenger).MessageActivitySubagent(ctx, key.source, req.SubagentMessagePayload)
 	case capri.TerminalBackground:
 		return driver.(protocol.TerminalBackgrounder).BackgroundTerminal(ctx, key.source, req.TerminalID)
 	}

@@ -28,21 +28,21 @@ type Config struct {
 }
 
 type Manager struct {
-	bus               *eventbus.EventBus
-	projectHistory    func(*capri.UpdatesPage, capri.SessionUpdatesOpts)
-	dir               string
-	defaultID         string
-	drivers           map[string]protocol.Driver
-	stores            []protocol.SessionStore
-	opaque            protocol.OpaqueSessionStore
-	privateExtensions map[string][]protocol.Extension
-	mu                sync.RWMutex
-	identity          capri.Status
-	closed            bool
-	sessions          map[string]*session
-	activityReads     sync.Map // activityKey -> *activityRead
-	residents         sync.Map // *session -> struct{}, only while a peer is attached
-	idleChanged       chan struct{}
+	bus            *eventbus.EventBus
+	projectHistory func(*capri.UpdatesPage, capri.SessionUpdatesOpts)
+	dir            string
+	defaultID      string
+	drivers        map[string]protocol.Driver
+	stores         []protocol.SessionStore
+	opaque         protocol.OpaqueSessionStore
+	extensions     map[string]extensionSet
+	mu             sync.RWMutex
+	identity       capri.Status
+	closed         bool
+	sessions       map[string]*session
+	activityReads  sync.Map // activityKey -> *activityRead
+	residents      sync.Map // *session -> struct{}, only while a peer is attached
+	idleChanged    chan struct{}
 }
 
 // Registration order breaks ties when selecting a default for new sessions.
@@ -55,7 +55,7 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 	manager := &Manager{bus: cfg.Bus, projectHistory: cfg.ProjectHistory, dir: filepath.Join(cfg.Dir, "sessions"),
 		identity: capri.Status{HostID: cfg.HostID, HostName: cfg.HostName, HomeDir: home, PermissionMode: "ask"},
 		drivers:  make(map[string]protocol.Driver), sessions: make(map[string]*session),
-		idleChanged: make(chan struct{}, 1), privateExtensions: make(map[string][]protocol.Extension)}
+		idleChanged: make(chan struct{}, 1), extensions: make(map[string]extensionSet)}
 	for _, driver := range drivers {
 		info := driver.Info()
 		if info.ID == "" || strings.ContainsAny(info.ID, `/\`) || manager.drivers[info.ID] != nil {
@@ -120,21 +120,6 @@ func (manager *Manager) hostStatus() capri.Status {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
 	return manager.identity
-}
-
-// ManagedSession excludes IDs outside the bound Grok extension provider.
-func (manager *Manager) ManagedSession(id string) bool {
-	owner, err := manager.owner(id, true)
-	return err != nil || owner.driver.Info().ID != manager.NativeInfo().ID
-}
-
-func (manager *Manager) NativeInfo() capri.RuntimeInfo {
-	if manager.opaque != nil {
-		if info := manager.opaque.Info(); info.ID == "grok" {
-			return info
-		}
-	}
-	return capri.RuntimeInfo{}
 }
 
 func (manager *Manager) all() []*session {

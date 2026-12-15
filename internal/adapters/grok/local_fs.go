@@ -1,4 +1,4 @@
-package server
+package grok
 
 // Local ~/.grok inventory + config.toml reading. Everything here is
 // read-only host-side disk access (never routed through the agent) with

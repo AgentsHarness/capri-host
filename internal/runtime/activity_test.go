@@ -37,6 +37,28 @@ func TestTaskKillRequiresMatchingReceipt(t *testing.T) {
 	}
 }
 
+type mismatchedActivityStore struct{ *ownedStore }
+
+func (s mismatchedActivityStore) SessionStateOf(string) *capri.SessionState {
+	return &capri.SessionState{SessionID: "other", Cwd: s.cwd}
+}
+
+func TestSubagentMessageRequiresMatchingParent(t *testing.T) {
+	dir := t.TempDir()
+	store := mismatchedActivityStore{newOwnedStore("worker", dir)}
+	m := newTestManager(dir, store)
+	defer m.Shutdown()
+	req := capri.ActivityRequest{Target: capri.Target{SessionID: store.id, Cwd: dir}}
+	req.AgentAddress = "child"
+	if _, err := m.ActivityAction(t.Context(), req, capri.SubagentMessage); !errors.Is(err, protocol.ErrInvalid) {
+		t.Fatalf("empty content: %v", err)
+	}
+	req.Content = []any{map[string]any{"type": "text", "text": "message"}}
+	if _, err := m.ActivityAction(t.Context(), req, capri.SubagentMessage); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("mismatched parent: %v", err)
+	}
+}
+
 func TestActivitySourceState(t *testing.T) {
 	blocked := make(chan struct{})
 	defer close(blocked)

@@ -59,6 +59,8 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 在「设置 → 高级 → Grok 高级功能」查看代理、人格、记忆和目标。`/agents`、`/personas`、`/memory`、`/dream`、`/flush`、`/remember` 和 `/goal` 在默认列表及 `/help` 中收起，输入关键词搜索或直接输入完整命令即可使用获准的操作。可在高级区域填写目标与可选 Token 预算，也可输入 `/goal 整理报告 --budget 12345`，用 `/goal status`、`/goal pause`、`/goal resume`、`/goal clear` 查看、暂停、恢复或结束目标。运行中的目标及待答卡在会话里继续显示。
 
+恢复会话时，`restoreSavedEffort` 允许在模型 ID 映射后沿用已保存的推理档位。运行时显式返回空串时清空档位。命令目录中的 `reservedPromptCommands` 用于保留工作流、循环和媒体命令名，避免同名命令或别名绕过授权。两项均按会话所属驱动判断。
+
 已有驱动在 `Info().Capabilities` 中声明 `commands:true`，由 Peer 实现 `protocol.Commands` 的 `Commands(context.Context) ([]protocol.Command, error)`。只需提供当前会话允许用户调用的公开元数据，由已有 `Start` 处理原生文本。新面板、专用权限和需要独立 RPC 的动作涉及交互或写入语义，需另行约定能力、路由和 FE 处理器。扩展按操作逐项声明读写能力和依赖。详见[命令协议](capri-protocol.md#slash-命令目录)、[私有扩展与接入边界](private-extensions.md)和[独立驱动回归](../internal/server/http_commands_test.go)。
 
 ## 设备工作区
@@ -148,7 +150,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 
 驱动以 `HistorySource.NativeID` 查本地对象，向外使用 `ID`。单次读取遵守 `context`，能给出部分结果时设 `Partial`。原生后端可另外实现 `StoredActivity`，核对未驻留会话的存储归属。读取沿用原生生命周期，避免为历史启动进程。驱动在绑定的 `Sink` 上提交 `TaskBackgrounded`、`TaskCompleted`、`SubagentSpawned` 或 `SubagentFinished`，分别携带 `Task` 或 `Subagent`。跨轮事件省略 `TurnID`，子代理终态用 `SubagentStatus`，取值 `completed`、`failed`、`cancelled`。Host 继续按连接代次过滤并使用已有事件载体。提供原生历史的驱动负责回放自己的记录。
 
-同类驱动注册后可直接复用通用路由、Hub 与 FE。`subagentMessage` 当前固定关闭。要支持消息投递，需先验证运行时的寻址、回执和真实送达，再补通用可选接口、分派及发送视图。详见[活动快照](activity.md)。
+同类驱动注册后可直接复用通用路由、Hub 与 FE。驱动声明 `subagentMessage` 并实现 `protocol.SubagentMessenger` 后，Host 按会话归属分派消息，驱动核对接收方属于该会话。Grok、Pi、Codex 和 DSH 当前均未启用消息投递。详见[活动快照](activity.md)。
 
 ### 接入手动压缩
 
