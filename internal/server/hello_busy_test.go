@@ -157,11 +157,13 @@ func TestPromptWhileBusyForwardsAndBothSucceed(t *testing.T) {
 
 	// A：慢回合（delay 挂住在飞）；B 在 A 在飞时发出。
 	recA := make(chan *httptest.ResponseRecorder, 1)
-	go func() { recA <- postJSON(t, s, "/api/prompt", `{"blocks":[{"type":"text","text":"a"}]}`) }()
+	go func() {
+		recA <- postJSON(t, s, "/api/prompt", `{"sessionId":"sess-new","blocks":[{"type":"text","text":"a"}]}`)
+	}()
 	waitBusy(t, b, "sess-new")
 
 	// B 在 busy 会话上：必须 200（受理）并转发（agent 排队），而不是 409。
-	recB := postJSON(t, s, "/api/prompt", `{"blocks":[{"type":"text","text":"b"}]}`)
+	recB := postJSON(t, s, "/api/prompt", `{"sessionId":"sess-new","blocks":[{"type":"text","text":"b"}]}`)
 	if recB.Code != http.StatusOK {
 		t.Fatalf("busy-session prompt status = %d, body=%s — want 200 (forwarded to agent queue)",
 			recB.Code, recB.Body.String())

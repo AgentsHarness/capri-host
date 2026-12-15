@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/AgentsHarness/capri-host/internal/acp"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // align_full_test.go — A 部分 wire 对齐（server 层）：initialize/authenticate
@@ -147,6 +148,7 @@ func TestCancelForwardsMeta(t *testing.T) {
 	createActiveSession(t, s)
 
 	rec := postJSON(t, s, "/api/cancel", `{
+		"sessionId":"sess-new",
 		"cancelTrigger": "ctrl_c",
 		"cancelSubagents": false,
 		"rewindIfNoOutput": true,
@@ -192,7 +194,7 @@ func TestCancelOmitsMetaWhenAbsent(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/cancel", `{}`)
+	rec := postJSON(t, s, "/api/cancel", `{"sessionId":"sess-new"}`)
 	if rec.Code != 200 {
 		t.Fatalf("/api/cancel status = %d", rec.Code)
 	}
@@ -328,16 +330,16 @@ func TestSessionUpdatesOmitsExtrasWhenAbsent(t *testing.T) {
 	}
 }
 
-// ── /api/workspaces/list 可选字段 ─────────────────────────────────────
+// ── /api/extensions/grok/workspaces/list 可选字段 ─────────────────────────────────────
 
 func TestWorkspacesListForwardsExtras(t *testing.T) {
 	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
 	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/workspaces/list", `{"pageSize":20,"pageToken":"t1","query":"q","kind":"cloud"}`)
+	rec := postJSON(t, s, capri.GrokWorkspacesListPath, `{"pageSize":20,"pageToken":"t1","query":"q","kind":"cloud"}`)
 	if rec.Code != 200 {
-		t.Fatalf("/api/workspaces/list status = %d, body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("/api/extensions/grok/workspaces/list status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	req := findRequest(t, readRecordedRequests(t, recordPath), "_x.ai/workspaces/list")
 	params, _ := req["params"].(map[string]any)
@@ -354,9 +356,9 @@ func TestWorkspacesListOmitsExtrasWhenAbsent(t *testing.T) {
 	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/workspaces/list", `{}`)
+	rec := postJSON(t, s, capri.GrokWorkspacesListPath, `{}`)
 	if rec.Code != 200 {
-		t.Fatalf("/api/workspaces/list status = %d", rec.Code)
+		t.Fatalf("/api/extensions/grok/workspaces/list status = %d", rec.Code)
 	}
 	req := findRequest(t, readRecordedRequests(t, recordPath), "_x.ai/workspaces/list")
 	params, _ := req["params"].(map[string]any)

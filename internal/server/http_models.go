@@ -125,7 +125,7 @@ func (s *Server) reloadModels(r *http.Request) bool {
 	return true
 }
 
-// handleModelFilters — POST /api/model-filters → `[models]` 的两个目录过滤
+// handleModelFilters — POST /api/extensions/grok/models/filters → `[models]` 的两个目录过滤
 // 名单（hidden_models / disabled_models），FE「目录过滤」区的回填来源。
 func (s *Server) handleModelFilters(w http.ResponseWriter, r *http.Request) {
 	filters, err := s.grok.ListModelFilters()
@@ -142,7 +142,7 @@ type modelFiltersBody struct {
 	Disabled *[]string `json:"disabled"`
 }
 
-// handleSetModelFilters — POST /api/set-model-filters 写这两个名单并重载
+// handleSetModelFilters — POST /api/extensions/grok/models/set-filters 写这两个名单并重载
 // 目录：过滤只在目录重建后生效，只落盘不重载等于没改。
 func (s *Server) handleSetModelFilters(w http.ResponseWriter, r *http.Request) {
 	var body modelFiltersBody
@@ -173,18 +173,12 @@ func (s *Server) handleSetModelFilters(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "reloaded": s.reloadModels(r)})
 }
 
-// handleModelsList — POST /api/models/list → x.ai/models/list（主动拉取 agent 模型目录）。
-func (s *Server) handleModelsList(w http.ResponseWriter, r *http.Request) {
-	s.xaiCall(w, r, "x.ai/models/list", map[string]any{})
-}
-
 // registerModelRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerModelRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/models/list", capri.ModelCatalogCap, s.handleModelsList)
-	mux.HandleFunc("POST /api/set-default-model", capri.GrokModelsManage, s.handleSetDefaultModel)
-	mux.HandleFunc("POST /api/custom-models", capri.GrokModels, s.handleCustomModels)
-	mux.HandleFunc("POST /api/custom-model", capri.GrokModelsManage, s.handleCustomModelUpsert)
-	mux.HandleFunc("POST /api/custom-model-delete", capri.GrokModelsManage, s.handleCustomModelDelete)
-	mux.HandleFunc("POST /api/model-filters", capri.GrokModels, s.handleModelFilters)
-	mux.HandleFunc("POST /api/set-model-filters", capri.GrokModelsManage, s.handleSetModelFilters)
+	mux.HandleFunc("POST "+capri.GrokModelsSetDefaultPath, capri.GrokModelsManage, s.handleSetDefaultModel)
+	mux.HandleFunc("POST "+capri.GrokModelsListPath, capri.GrokModels, s.handleCustomModels)
+	mux.HandleFunc("POST "+capri.GrokModelsUpsertPath, capri.GrokModelsManage, s.handleCustomModelUpsert)
+	mux.HandleFunc("POST "+capri.GrokModelsDeletePath, capri.GrokModelsManage, s.handleCustomModelDelete)
+	mux.HandleFunc("POST "+capri.GrokModelsFiltersPath, capri.GrokModels, s.handleModelFilters)
+	mux.HandleFunc("POST "+capri.GrokModelsSetFiltersPath, capri.GrokModelsManage, s.handleSetModelFilters)
 }

@@ -187,7 +187,11 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$TEST_DIR" GROK_HOME="$TEST_DIR/.g
 					t.Fatal("expected exactly one one-time grant")
 				}
 				approved = true
-				if err := b.RespondPermissionWithMeta(event["requestId"].(string), once, false, nil, ""); err != nil {
+				if err := b.RespondInteraction(capri.ClientResponse{
+					RequestID: event["requestId"].(string), SessionID: event["sessionId"].(string),
+					InteractionKind: event["interactionKind"].(string), ReceivedAt: event["receivedAt"].(int64),
+					Result: map[string]any{"outcome": "accepted", "optionId": once},
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AgentsHarness/capri-host/internal/grokapi"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-host/internal/response"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
@@ -232,82 +231,48 @@ func permissionResult(outcome map[string]any, meta map[string]any) map[string]an
 	}
 }
 
-// The legacy in-process caller expects asynchronous I/O. HTTP callers wait
-// for the original pipe write so they can distinguish acceptance from failure.
-func (b *Bridge) RespondPermissionWithMeta(requestID, optionID string, cancelled bool, scope *PermissionScope, followupMessage string) error {
-	return b.respondPermission(grokapi.PermissionResponse{RequestID: requestID, OptionID: optionID, Cancelled: cancelled, Scope: scope, FollowupMessage: followupMessage}, true)
-}
-
-func (b *Bridge) RespondPermission(body grokapi.PermissionResponse) error {
-	return b.respondPermission(body, false)
-}
-
-func (b *Bridge) respondPermission(body grokapi.PermissionResponse, async bool) error {
-	outcome := "accepted"
-	if body.Cancelled {
-		outcome = "cancelled"
-	}
-	return b.claim(body.RequestID, body.SessionID, body.ReceivedAt, async, func(cr *clientRequest) error {
-		if !cr.isPermission {
-			return protocol.ErrInvalid
-		}
-		return cr.applyPermission(capri.PermissionResult{Outcome: outcome, OptionID: body.OptionID, Scope: body.Scope, FollowupMessage: body.FollowupMessage})
-	})
-}
-
-func (b *Bridge) RespondClientRequest(requestID string, result map[string]any, errMsg string) error {
-	return b.RespondInteraction(capri.ClientResponse{RequestID: requestID, Result: result, Error: errMsg})
-}
-
+// Claim the exact card under the lifecycle lock, then write to the pipe that
+// issued the request. A blocked pipe must not hold up process retirement.
 func (b *Bridge) RespondInteraction(body capri.ClientResponse) error {
 	if !body.ValidEnvelope() {
 		return protocol.ErrInvalid
 	}
-	return b.claim(body.RequestID, body.SessionID, body.ReceivedAt, false, func(cr *clientRequest) error {
-		if body.InteractionKind != "" && body.InteractionKind != cr.kind {
-			return protocol.ErrInvalid
-		}
-		if cr.isPermission && body.InteractionKind != "permission" {
-			return protocol.ErrInvalid
-		}
-		if cr.isPermission && body.Error == "" {
-			answer, err := response.Permission(body.Result)
-			if err != nil {
-				return err
-			}
-			return cr.applyPermission(answer)
-		}
-		if body.Error == "" && !cr.validResult(body.Result) {
-			return protocol.ErrInvalid
-		}
-		cr.errMsg, cr.result = body.Error, body.Result
-		return nil
-	})
-}
-
-func (b *Bridge) claim(id, sid string, receivedAt int64, async bool, validate func(*clientRequest) error) error {
 	b.clientReqMu.Lock()
-	raw, ok := b.clientReqs.Load(id)
+	raw, ok := b.clientReqs.Load(body.RequestID)
 	if !ok {
 		b.clientReqMu.Unlock()
 		return protocol.ErrNotFound
 	}
 	cr := raw.(*clientRequest)
-	if sid != "" && cr.SessionID != sid || receivedAt != 0 && receivedAt != cr.receivedAt || cr.deadlineAt != 0 && time.Now().UnixMilli() >= cr.deadlineAt {
+	if cr.SessionID != body.SessionID || cr.receivedAt != body.ReceivedAt || cr.deadlineAt != 0 && time.Now().UnixMilli() >= cr.deadlineAt {
 		b.clientReqMu.Unlock()
 		return protocol.ErrNotFound
 	}
-	if err := validate(cr); err != nil {
+	if err := cr.applyResponse(body); err != nil {
 		b.clientReqMu.Unlock()
 		return err
 	}
-	msg := b.resolveClientRequestLocked(id, cr)
+	msg := b.resolveClientRequestLocked(body.RequestID, cr)
 	b.clientReqMu.Unlock()
-	if async {
-		go writeAgentMessage(cr.stdin, msg)
-		return nil
-	}
 	return writeAgentMessage(cr.stdin, msg)
+}
+
+func (cr *clientRequest) applyResponse(body capri.ClientResponse) error {
+	if body.InteractionKind != cr.kind {
+		return protocol.ErrInvalid
+	}
+	if cr.isPermission && body.Error == "" {
+		answer, err := response.Permission(body.Result)
+		if err != nil {
+			return err
+		}
+		return cr.applyPermission(answer)
+	}
+	if body.Error == "" && !cr.validResult(body.Result) {
+		return protocol.ErrInvalid
+	}
+	cr.errMsg, cr.result = body.Error, body.Result
+	return nil
 }
 
 func (cr *clientRequest) applyPermission(body capri.PermissionResult) error {

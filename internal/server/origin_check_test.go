@@ -8,6 +8,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/hubstate"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── local-origin guard for sensitive endpoints ────────────────────────
@@ -22,8 +23,8 @@ func TestSensitiveEndpointRejectsCrossOrigin(t *testing.T) {
 		"/api/shell",
 		"/api/local/dirs",
 		"/api/local/mkdir",
-		"/api/billing",
-		"/api/mcp-auth-trigger",
+		capri.GrokBillingPath,
+		capri.GrokMCPAuthTriggerPath,
 		"/api/hub/pair",
 		"/api/host/rename",
 		"/api/host/quit",
@@ -51,7 +52,7 @@ func TestSensitiveEndpointRejectsCrossOrigin(t *testing.T) {
 func TestAgentDrivingEndpointsRejectCrossOrigin(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	for _, path := range []string{"/api/prompt", "/api/fs/write-file", "/api/settings", "/api/session"} {
+	for _, path := range []string{"/api/prompt", capri.GrokFSWriteFilePath, capri.GrokSettingsPath, "/api/session"} {
 		req := httptest.NewRequest("POST", "http://127.0.0.1:8765"+path, strings.NewReader(`{}`))
 		req.Header.Set("Origin", "http://evil.example")
 		rec := httptest.NewRecorder()

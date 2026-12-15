@@ -42,15 +42,17 @@
 
 列表只带公开摘要。任务详情使用 `POST /api/task-output {sessionId,cwd,taskId}`，原生文件输出上限 32 MiB。Grok 读取本会话存活时间线中的 `monitor_event` 和完成输出，有可信日志时优先读日志。仅接受本会话原生目录或其 `terminal/` 下的单链接普通 `.log` 文件，检查目录分量、链接和打开后的文件身份。转后台文件名可以是 `terminalId`。复制或分支继承的父日志路径、软链接、硬链接及失效路径仅允许回落到本会话时间线文本。缺少时间线任务时可查该会话的驻留注册表。探测和读取均不写入会话或工作区。
 
-所有者的 `task-kill`、`terminal/background`、`subagent-cancel` 均携带原会话 ID，按独立能力开放。Grok 的任务终止和子代理取消先查目标注册表。旧客户端省略会话时兼容原生当前会话。终止检查 `killed`、`already_exited` 或 `not_found`，`clientUi` 通知模型，`teardown` 用于静默终止。原 URI、请求体和幂等键组成同一次写操作的重试，结果未知先读活动对账。`subagent/message` 沿用具名路径，当前驱动返回 422。实现要求见[驱动接入](runtimes.md)。
+所有者的 `task-kill`、`terminal/background`、`subagent-cancel` 均须携带原会话 ID，按独立能力开放。Grok 的任务终止和子代理取消先查目标注册表。`task-kill` 返回 `result.taskId` 和 `result.outcome`。任务 ID 必须与请求一致，结果为 `killed`、`already_exited` 或 `not_found`。`clientUi` 通知模型，`teardown` 用于静默终止。原 URI、请求体和幂等键组成同一次写操作的重试，结果未知先读活动对账。`subagent/message` 当前返回 422。实现要求见[驱动接入](runtimes.md)。
 
-Hub 的访客 `status` 以 `guestActivity:true` 标识可转发本接口，只投影白名单会话对应的运行时和只读能力。无归属时隐去目录。Hub 重建请求体、强制绑定授权的 `sessionId` 和 `cwd`，在响应前复核授权，任务输出另核对任务 ID。探测与游离项只返回 ID，移除私有地址、PID 与文件路径。任务正文仅由该会话的详情请求按需读取。访客控制、旧的未绑定 `subagent/get` 和跨会话活动请求均返回 403。
+Hub 的访客 `status` 只投影白名单会话对应的运行时和只读能力。无归属时隐去运行时目录。Hub 按授权的 `sessionId` 查找目录并重建请求体，在响应前复核授权，任务输出另核对任务 ID。探测与游离项只返回 ID。任务正文仅由该会话的详情请求按需读取。访客控制、缺少会话 ID 和未授权的会话请求均返回 403。
 
-`subagent_spawned` 直播、父历史回放、活动快照或旧注册表任一来源均可登记设备内的父子关系。`subagentId` 仅用于操作，只有 `childSessionId` 能授权子历史。授权只扩展到 `session-updates`，新访客请求带 `parentSessionId` 核验父关系，分页沿用同一绑定。跨父或未登记关系拒绝。旧客户端普通历史请求省略父 ID 时保留白名单夹定规则。历史响应含异会话 ID 时拒绝转发。Hub 重启后关系表由下一次授权父历史、快照或后续直播重新填充。
+`subagent_spawned` 直播、父历史回放或活动快照均可登记设备内的父子关系。`subagentId` 仅用于操作，只有 `childSessionId` 能授权子历史。授权只扩展到 `session-updates`。通过父会话授权读取子会话时，每页都须带 `parentSessionId`，Hub 核对父会话授权及已登记的父子关系，并固定父会话的工作目录。历史响应含异会话 ID 时拒绝转发。Hub 重启后关系表由下一次授权父历史、快照或后续直播重新填充。
 
 ## 版本和请求量
 
-`capabilityVersion >= 8` 时读取 `taskList`、`subagentList`、`taskProbe`，任一启用即可发快照。独立操作键为 `taskOutput`、`taskKill`、`subagentCancel`、`terminalBackground`、`subagentMessage`。缺键关闭，显式 `false` 所有版本优先。直连 `hello`、`status`、`runtimes` 与经 Hub 选定设备的 `status` 共用能力目录。握手待定、目录过期或运行时不可用时暂停。较早版本已握手的 Grok 可回退 `task-list`、`subagent/list-running` 和 `session-running-tasks`，访客旧 Hub 缺 `guestActivity` 时预先选择旧链。每轮只选一条链，403 和 422 均停止本次授权范围内的刷新。旧 FE 仍可用三个入口。wire v3 和事件表保留原约定。本阶段路由核对为 206 个方法与路径组合，其中 Grok 组 119 个，新增 1 个，5 个既有动作迁入通用分派。
+会话协议 v11 要求在握手后读取运行时显式声明的 `taskList`、`subagentList`、`taskProbe`，任一启用即可通过 `session/activity` 读取快照。独立操作键为 `taskOutput`、`taskKill`、`subagentCancel`、`terminalBackground`、`subagentMessage`。缺键或值为 `false` 时关闭相应能力。直连 `hello`、`status`、`runtimes` 与经 Hub 选定设备的 `status` 共用能力目录。握手待定、目录过期或运行时不可用时暂停。403 和 422 均停止本次授权范围内的刷新。
+
+### 历史测量记录（v7 至 v9）
 
 在隔离临时目录使用模拟 Agent、持有打开日志的进程和真实 `lsof` 计数。以下按一次活动刷新统计，排除侧栏名册、显式控制和打开详情的读取。
 
@@ -61,7 +63,7 @@ Hub 的访客 `status` 以 `guestActivity:true` 标识可转发本接口，只�
 
 旧链无存活文件时两个上游注册表各查一次。新链使用内存快照或无候选日志时可省去 `lsof`。延迟探测并取消首请求，另外 12 个同作用域 HTTP 请求仍得到同一快照，每源各读一次。子代理缺数组时仅该源 `failed/unavailable`。错目录、错运行时、缺 ID、未知 ID 均未追加探测。空闲首读后 22 秒无周期请求。真实 `lsof` 加模拟 Agent 的重复问题回退夹具中，原生文件字节保持一致，四种越界或缺失日志只回本地监控文本，已回退任务 404，尾行截断时探测失败、任务成功、无游离差集。
 
-## 浏览器和权限回归
+### 历史浏览器和权限回归（v7 至 v9）
 
 Chrome 与临时 Grok CLI 1.0.112 连接本机模型端点。原生 `result.result.tasks` 含 `owner_session_id`、`task_id`、`command` 和 `start_time`，`result.result.subagents` 使用 `startedAtEpochMs`、`turnCount` 和 `toolCallCount`。直接后台、运行中转后台、跨轮子代理恢复、单次按需子历史和按父取消均通过。通知终止恰好一次模型提醒，静默终止零次。先终止再放行旧运行快照时终态保持，空闲后新任务触发下一轮单次校正。直播偶有 `agentAddress`，旧 Host 用真实地址调用消息接口得到 `ok:false` 和 `Method not found`，模型未收到消息。
 

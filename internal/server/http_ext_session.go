@@ -32,11 +32,9 @@ func (s *Server) handleSessionResume(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// handleSessionClose — POST /api/session-close {sessionId?} → CloseSession。
-// sessionId 缺省为活动会话。
 func (s *Server) handleSessionClose(w http.ResponseWriter, r *http.Request) {
 	var body capri.Target
-	if !readBody(w, r, &body) {
+	if !readBody(w, r, &body) || !requireTarget(w, body.SessionID) {
 		return
 	}
 	res, err := s.bridge.CloseSession(r.Context(), body.SessionID)
@@ -105,9 +103,7 @@ func (s *Server) handlePromptHistory(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/prompt_history", params)
 }
 
-// handleBtw — POST /api/btw {question, sessionId?} → x.ai/btw。
-// sessionId 显式给出时透传（浏览器可能在别的会话上发 /btw——多标签页 /
-// 恢复的历史会话）；缺省沿用 "" → XaiCall 填活动会话（向后兼容）。
+// Bind the side question to the tab that submitted it.
 func (s *Server) handleBtw(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID string `json:"sessionId"`
@@ -154,17 +150,7 @@ func (s *Server) handleWorkspacesList(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/workspaces/list", params)
 }
 
-func (s *Server) handleSubagentListRunning(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	s.xaiCall(w, r, "x.ai/subagent/list_running", sessionKey(grokapi.WireSessionID, body.SessionID))
-}
-
-// handleSessionShare — {sessionId?}；wire snake_case（session_id），空则填活动会话。
+// The provider expects session_id for this operation.
 func (s *Server) handleSessionShare(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID string `json:"sessionId"`
@@ -176,7 +162,7 @@ func (s *Server) handleSessionShare(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleFeedback — {text}；wire 为 ClientFeedbackInput snake_case
-// （session_id 填活动会话 + feedback_text）。
+// （session_id + feedback_text）。
 func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID string `json:"sessionId"`
@@ -194,9 +180,8 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 
 // ── 会话（x.ai/session/*）────────────────────────────────────────────
 
-// handleSessionStateExt — POST /api/session/state {cwd} →
-// x.ai/session/state {sessionId, cwd}（camelCase，两者必填；sessionId 空则
-// 填活动会话）。与宿主侧 /api/session-state 不同，此端点直通 agent。
+// handleSessionStateExt — POST /api/extensions/grok/session/state {cwd} →
+// x.ai/session/state {sessionId, cwd}（camelCase，两者必填）。与宿主侧 /api/session-state 不同，此端点直通 agent。
 func (s *Server) handleSessionStateExt(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID string `json:"sessionId"`
@@ -212,7 +197,7 @@ func (s *Server) handleSessionStateExt(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/session/state", map[string]any{"sessionId": body.SessionID, "cwd": body.Cwd})
 }
 
-// handleSessionImport — POST /api/session-import {cwd, state?, updates?} →
+// handleSessionImport — POST /api/extensions/grok/session-import {cwd, state?, updates?} →
 // x.ai/session/import {sessionId, cwd, state?, updates?}（camelCase）。
 func (s *Server) handleSessionImport(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -238,7 +223,7 @@ func (s *Server) handleSessionImport(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/session/import", params)
 }
 
-// handleSessionRepair — POST /api/session-repair {dryRun?} →
+// handleSessionRepair — POST /api/extensions/grok/session-repair {dryRun?} →
 // x.ai/session/repair {sessionId, dryRun?}（camelCase；dryRun 缺省 false）。
 func (s *Server) handleSessionRepair(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -255,7 +240,7 @@ func (s *Server) handleSessionRepair(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/session/repair", params)
 }
 
-// handleSessionUpdateMcpServers — POST /api/session-update-mcp-servers
+// handleSessionUpdateMcpServers — POST /api/extensions/grok/session-update-mcp-servers
 // {mcpServers} → x.ai/session/update_mcp_servers {sessionId, mcpServers}
 // （camelCase；mcpServers 为 ACP McpServer 数组）。
 func (s *Server) handleSessionUpdateMcpServers(w http.ResponseWriter, r *http.Request) {
@@ -276,7 +261,7 @@ func (s *Server) handleSessionUpdateMcpServers(w http.ResponseWriter, r *http.Re
 	})
 }
 
-// handleSessionAddLocalWorkspace — POST /api/session-add-local-workspace
+// handleSessionAddLocalWorkspace — POST /api/extensions/grok/session-add-local-workspace
 // {meta?} → x.ai/session/add_local_workspace {sessionId, meta?}（camelCase）。
 func (s *Server) handleSessionAddLocalWorkspace(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -294,7 +279,7 @@ func (s *Server) handleSessionAddLocalWorkspace(w http.ResponseWriter, r *http.R
 }
 
 // handleSessionResolveWorktreeResume — POST
-// /api/session-resolve-worktree-resume {cwd} →
+// /api/extensions/grok/session-resolve-worktree-resume {cwd} →
 // x.ai/session/resolve_local_for_worktree_resume {sessionId, cwd}
 // （camelCase，两者必填）。
 func (s *Server) handleSessionResolveWorktreeResume(w http.ResponseWriter, r *http.Request) {
@@ -315,7 +300,7 @@ func (s *Server) handleSessionResolveWorktreeResume(w http.ResponseWriter, r *ht
 	})
 }
 
-// handleSessionRehydrate — POST /api/session-rehydrate {sourceCwd, repoRoot,
+// handleSessionRehydrate — POST /api/extensions/grok/session-rehydrate {sourceCwd, repoRoot,
 // worktreePath?} → x.ai/session/rehydrate {sessionId, sourceCwd, repoRoot,
 // worktreePath?}（camelCase；sourceCwd/repoRoot 必填）。
 func (s *Server) handleSessionRehydrate(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +326,7 @@ func (s *Server) handleSessionRehydrate(w http.ResponseWriter, r *http.Request) 
 
 // ── 会话摘要（x.ai/session_summaries/*）───────────────────────────────
 
-// handleSessionSummariesSessionList — POST /api/session-summaries/session-list
+// handleSessionSummariesSessionList — POST /api/extensions/grok/session-summaries/session-list
 // {workspaceDirectory} → x.ai/session_summaries/session_list
 // {workspace_directory}（SNAKE_CASE — 结构体无 rename 属性）。
 func (s *Server) handleSessionSummariesSessionList(w http.ResponseWriter, r *http.Request) {
@@ -360,50 +345,22 @@ func (s *Server) handleSessionSummariesSessionList(w http.ResponseWriter, r *htt
 	})
 }
 
-// ── 子代理（x.ai/subagent/get）───────────────────────────────────────
-
-// handleSubagentGet — POST /api/subagent/get {subagentId, block?,
-// timeoutMs?} → x.ai/subagent/get（camelCase；无 sessionId 字段；
-// subagentId 必填）。
-func (s *Server) handleSubagentGet(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SubagentID string  `json:"subagentId"`
-		Block      *bool   `json:"block,omitempty"`
-		TimeoutMs  *uint64 `json:"timeoutMs,omitempty"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	if body.SubagentID == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 subagentId"})
-		return
-	}
-	params := map[string]any{"subagentId": body.SubagentID}
-	if body.Block != nil {
-		params["block"] = *body.Block
-	}
-	if body.TimeoutMs != nil {
-		params["timeoutMs"] = *body.TimeoutMs
-	}
-	s.xaiCall(w, r, "x.ai/subagent/get", params)
-}
-
 // registerExtSessionRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtSessionRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/session/search", capri.GrokHistorySearch, s.handleSessionSearch)
-	mux.HandleFunc("POST /api/sessions/list", capri.GrokSessions, s.handleSessionsList)
-	mux.HandleFunc("POST /api/prompt-history", capri.GrokSessions, s.handlePromptHistory)
-	mux.HandleFunc("POST /api/btw", capri.GrokBtw, s.handleBtw)
-	mux.HandleFunc("POST /api/workspaces/list", capri.GrokSessions, s.handleWorkspacesList)
-	mux.HandleFunc("POST /api/session/share", capri.GrokSessionsManage, s.handleSessionShare)
-	mux.HandleFunc("POST /api/feedback", capri.GrokFeedback, s.handleFeedback)
+	mux.HandleFunc("POST "+capri.GrokSessionSearchPath, capri.GrokHistorySearch, s.handleSessionSearch)
+	mux.HandleFunc("POST "+capri.GrokSessionsListPath, capri.GrokSessions, s.handleSessionsList)
+	mux.HandleFunc("POST "+capri.GrokPromptHistoryPath, capri.GrokSessions, s.handlePromptHistory)
+	mux.HandleFunc("POST "+capri.GrokBtwPath, capri.GrokBtw, s.handleBtw)
+	mux.HandleFunc("POST "+capri.GrokWorkspacesListPath, capri.GrokSessions, s.handleWorkspacesList)
+	mux.HandleFunc("POST "+capri.GrokSessionSharePath, capri.GrokSessionsManage, s.handleSessionShare)
+	mux.HandleFunc("POST "+capri.GrokFeedbackPath, capri.GrokFeedback, s.handleFeedback)
 	// ── x.ai 扩展直通（会话域，原第二批端点）──
-	mux.HandleFunc("POST /api/session/state", capri.GrokSessions, s.handleSessionStateExt)
-	mux.HandleFunc("POST /api/session-import", capri.GrokSessionsManage, s.handleSessionImport)
-	mux.HandleFunc("POST /api/session-repair", capri.GrokSessionsManage, s.handleSessionRepair)
-	mux.HandleFunc("POST /api/session-update-mcp-servers", capri.GrokMcpManage, s.handleSessionUpdateMcpServers)
-	mux.HandleFunc("POST /api/session-add-local-workspace", capri.GrokSessionsManage, s.handleSessionAddLocalWorkspace)
-	mux.HandleFunc("POST /api/session-resolve-worktree-resume", capri.GrokSessions, s.handleSessionResolveWorktreeResume)
-	mux.HandleFunc("POST /api/session-rehydrate", capri.GrokSessionsManage, s.handleSessionRehydrate)
-	mux.HandleFunc("POST /api/session-summaries/session-list", capri.GrokSessions, s.handleSessionSummariesSessionList)
+	mux.HandleFunc("POST "+capri.GrokSessionStatePath, capri.GrokSessions, s.handleSessionStateExt)
+	mux.HandleFunc("POST "+capri.GrokSessionImportPath, capri.GrokSessionsManage, s.handleSessionImport)
+	mux.HandleFunc("POST "+capri.GrokSessionRepairPath, capri.GrokSessionsManage, s.handleSessionRepair)
+	mux.HandleFunc("POST "+capri.GrokSessionUpdateMCPServersPath, capri.GrokMcpManage, s.handleSessionUpdateMcpServers)
+	mux.HandleFunc("POST "+capri.GrokSessionAddLocalWorkspacePath, capri.GrokSessionsManage, s.handleSessionAddLocalWorkspace)
+	mux.HandleFunc("POST "+capri.GrokSessionResolveWorktreeResumePath, capri.GrokSessions, s.handleSessionResolveWorktreeResume)
+	mux.HandleFunc("POST "+capri.GrokSessionRehydratePath, capri.GrokSessionsManage, s.handleSessionRehydrate)
+	mux.HandleFunc("POST "+capri.GrokSessionSummariesSessionListPath, capri.GrokSessions, s.handleSessionSummariesSessionList)
 }

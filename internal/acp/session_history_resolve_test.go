@@ -69,7 +69,7 @@ func TestSessionFilesRejectLinkedPlansAndSideQuestions(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			if _, err := b.ForkSession(ctx, id, nil); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+			if _, err := b.Branch(ctx, protocol.HistorySource{ID: id, Cwd: "/ws"}, "clone", ""); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
 				t.Error("forwarded fork with a shared plan", err)
 			}
 		})

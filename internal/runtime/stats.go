@@ -219,7 +219,7 @@ func (manager *Manager) SessionStats(ctx context.Context, cwd, id string) (*capr
 		return nil, err
 	}
 	reader, ok := owner.records.(sessionStats)
-	if enabled, declared := owner.driver.Info().Capabilities[capri.SessionStats]; !ok || declared && !enabled {
+	if !ok || !owner.driver.Info().Capabilities[capri.SessionStats] {
 		return nil, unsupported
 	}
 	if state := owner.state(); state != nil && cwd != "" && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
@@ -240,7 +240,7 @@ func (manager *Manager) SessionDetails(ctx context.Context, id string) (any, err
 	}
 	reader, ok := owner.records.(sessionDetails)
 	caps := owner.driver.Info().Capabilities
-	if enabled, declared := caps[capri.SessionInfo]; !ok || declared && !enabled && !caps[capri.ContextUsageCap] {
+	if !ok || !caps[capri.SessionInfo] && !caps[capri.ContextUsageCap] {
 		return nil, unsupported
 	}
 	return reader.SessionDetails(ctx, id)

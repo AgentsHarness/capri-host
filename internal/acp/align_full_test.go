@@ -99,7 +99,7 @@ func TestInitCapabilitiesMeta(t *testing.T) {
 func TestCancelWithMetaWire(t *testing.T) {
 	b, w := metaReadyBridge(t)
 
-	b.Cancel("")
+	b.Cancel("s1")
 	msg := w.last()
 	if msg["method"] != "session/cancel" {
 		t.Fatalf("method = %v, want session/cancel", msg["method"])
@@ -109,7 +109,7 @@ func TestCancelWithMetaWire(t *testing.T) {
 		t.Errorf("bare Cancel must not carry _meta: %v", params)
 	}
 
-	b.CancelWithMeta("", map[string]any{
+	b.CancelWithMeta("s1", map[string]any{
 		"cancelTrigger":    "esc",
 		"cancelSubagents":  false,
 		"rewindIfNoOutput": true,

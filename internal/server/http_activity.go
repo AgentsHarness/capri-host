@@ -32,28 +32,25 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": result})
 }
 
-// The runtime manager resolves the actual source. Only legacy embedders
-// wrapping a bare ACP Bridge take the old extension path below.
-func (s *Server) activityAction(w http.ResponseWriter, r *http.Request, req capri.ActivityRequest, action string) bool {
+func (s *Server) activityAction(w http.ResponseWriter, r *http.Request, req capri.ActivityRequest, action string) {
+	if !requireTarget(w, req.SessionID) {
+		return
+	}
 	service, ok := s.bridge.(interface {
 		ActivityAction(context.Context, capri.ActivityRequest, string) (any, error)
 	})
 	if !ok {
-		if s.grok == nil {
-			writeProtocolError(w, protocol.ErrUnsupported)
-			return true
-		}
-		return false
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
 	}
 	result, err := service.ActivityAction(r.Context(), req, action)
 	if err != nil {
 		writeAgentError(w, action, err)
-		return true
+		return
 	}
 	key := "result"
 	if action == capri.TaskOutput {
 		key = "task"
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, key: result})
-	return true
 }

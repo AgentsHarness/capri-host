@@ -174,11 +174,7 @@ func (s *idemStore) nowTime() time.Time {
 
 // begin 查找或创建 entry。journal 的 started 记录先落盘（含 fsync）
 // 才允许执行 handler；写失败直接返回 idemStoreUnavailable。
-func (s *idemStore) begin(hostID, scope, key, fp string, otherScopes ...string) idemResult {
-	return s.beginCompatible(hostID, scope, key, fp, "", otherScopes...)
-}
-
-func (s *idemStore) beginCompatible(hostID, scope, key, fp, directFP string, otherScopes ...string) idemResult {
+func (s *idemStore) begin(hostID, scope, key, fp string) idemResult {
 	k := idemKey{HostID: hostID, Scope: scope, Key: key}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,27 +184,16 @@ func (s *idemStore) beginCompatible(hostID, scope, key, fp, directFP string, oth
 	}
 
 	now := s.nowTime()
-	// Keep the original journal key, including entries written by older
-	// versions. Owner writes can arrive either locally or through the Hub.
-	for _, candidate := range append([]string{scope}, otherScopes...) {
-		if candidate == "" {
-			continue
-		}
-		e := s.entries[idemKey{HostID: hostID, Scope: candidate, Key: key}]
-		if e == nil {
-			continue
-		}
+	if e := s.entries[k]; e != nil {
 		if e.State != idemRunning && now.Sub(e.At) >= s.ttl {
 			s.dropEntryLocked(e)
-			continue
-		}
-		if e.FP != fp && !(candidate == idemScopeDirect && directFP != "" && e.FP == directFP) {
+		} else if e.FP != fp {
 			return idemResult{lookup: idemConflict}
-		}
-		if e.State == idemRunning && e.accepted == nil {
+		} else if e.State == idemRunning && e.accepted == nil {
 			return idemResult{lookup: idemWait, entry: e}
+		} else {
+			return e.outcomeLocked()
 		}
-		return e.outcomeLocked()
 	}
 
 	s.pruneLocked(now)

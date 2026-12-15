@@ -231,14 +231,14 @@ func TestWorkspaceOperationsWithoutNativeBackend(t *testing.T) {
 	if caps := getStatus(t, denied)["workspace"].(gitResult); caps["gitWrite"] != false || caps["gitSync"] != false || caps["gitRead"] != true {
 		t.Fatal(caps)
 	}
-	for _, route := range []string{"git/init", "git/push", "git/pull", "git/fetch", "git/branch/create", "git/stash/drop", "workspace/git/stage", "workspace/git/worktree/create", "git/commit", "local/mkdir"} {
+	for _, route := range []string{"git/init", "git/push", "git/pull", "git/fetch", "git/branch/create", "git/stash/drop", "workspace/git/stage", "workspace/git/worktree/create", "workspace/git/commit", "local/mkdir"} {
 		if rec := postJSON(t, denied, "/api/"+route, `{}`); rec.Code != http.StatusForbidden {
 			t.Fatal(route, rec.Code)
 		}
 	}
-	for _, method := range []string{"x.ai/git/stage", "x.ai/fs/write_file", "x.ai/git/worktree/create"} {
-		if rec := postJSON(t, denied, "/api/xai-call", `{"method":"`+method+`"}`); rec.Code != http.StatusForbidden {
-			t.Fatal(method, rec.Code)
+	for _, route := range []string{capri.GrokGitWorktreeRemovePath, capri.GrokFSWriteFilePath} {
+		if rec := postJSON(t, denied, route, `{}`); rec.Code != http.StatusForbidden {
+			t.Fatal(route, rec.Code)
 		}
 	}
 	if err := os.Symlink(base, filepath.Join(cwd, "outside")); err != nil {

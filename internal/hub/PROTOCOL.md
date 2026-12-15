@@ -26,13 +26,14 @@
 ## 2. 握手顺序
 
 1. 拨号并完成传输层认证（WS 请求头 bearer token / QUIC 证书固定）。
-2. 写 `hello`（caps 提供 `deflate`、`transportUnits`、`relayAck`），在会话
-   建立窗口内等 `hello_ack`；超时按 `liveness` 关闭。
+2. 写 `hello`，在 `caps` 中提供 `deflate`、`transportUnits`、`relayAck` 和
+   `capabilityVersion: 11`。Hub 在认证后检查会话协议版本，缺失或低于 11 时
+   按 `protocol` 关闭。Host 等待 `hello_ack` 超时按 `liveness` 关闭。
 3. 采纳 `ackUp`/`ackDown`、`liveness`、`limits`、`audience`、`hubBoot`，
    `resume.down` 只作为本端声明，权威值是 hub 的 `ackDown`。`hello_ack.caps`
    必须回声 `transportUnits` 与 `relayAck`，否则按 `protocol` 关闭——没有
    前者分不清 transport unit 与 text JSON，没有后者无法确认中继应答。
-4. 用 `hello_ack.relayAcks` 核对中继应答日志（见 §5）。
+4. 用 `hello_ack.relayAcks` 核对中继应答日志（见 §4）。
 5. 首次心跳，然后发出仍未确认的应答。
 6. 之后进入正常收发：先 flush 上行日志，再等下一帧。
 
@@ -90,11 +91,16 @@ writer 退出后才允许下一条会话接管应答日志。
 `Idempotency-Scope` 头；host 的 `withIdempotency` 中间件（`withAuth`
 内侧）据此做 at-most-once：
 
-- 同一个 `(hostId, scope, key)` 最多执行一次。重复请求（新 `reqId`、相同
-  key）直接回放第一次的 status/body（直连模式下还会带
-  `Idempotent-Replayed: true`）；
+- 同一个 `(hostId, scope, key)` 在记录有效期内最多执行一次。Host 对
+  `idemOwnerRoute` 列出的会话写入、交互应答、目标和 `/api/extensions/*`
+  共用直连与 Hub `root` 的记录。`user:<id>`、`guest:<id>` 分别隔离。
+- 同指纹重试回放第一次的 status/body，直连还带 `Idempotent-Replayed: true`。
+  `prompt` 的受理回执在运行时确认前只在进程内回放，确认后的成功回执在
+  回放时附 `replayed:true`。
 - 同 key 不同请求指纹（`sha256(method + "\n" + requestURI + "\n" + body)`）
-  返回 409 `idempotency_key_conflict`，不执行；
+  返回 409 `idempotency_key_conflict`。URI 包含 Host 收到的查询串。上述
+  共享记录中的 JSON 正文按 `wire.Encode` 的形式压缩空白并转义 HTML 字符，
+  字段顺序保留。
 - host 重启后只有 `started` 记录时返回 409
   `idempotency_outcome_unknown`，绝不自动再次执行；
 - 结果持久化在 `~/.capri-host/relay-idempotency.jsonl`

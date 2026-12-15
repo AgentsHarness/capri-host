@@ -10,7 +10,7 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// handleExtensions — GET /api/extensions: the LOCAL extension inventory
+// handleExtensions — GET /api/extensions/grok/plugins: the LOCAL extension inventory
 // (~/.grok on disk), never routed through the agent. Missing/unreadable
 // paths are skipped silently; the response is always 200 with
 // {hooks:[], plugins:[], skills:[]}.
@@ -29,10 +29,10 @@ func (s *Server) handleExtensions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, inventory)
 }
 
-// handleSettings — GET /api/settings: every scalar config.toml table, keyed
+// handleSettings — GET /api/extensions/grok/settings: every scalar config.toml table, keyed
 // by its TOML path, except the custom-model definitions ([model],
 // [model.<id>...]). A missing file yields {}. Writes go through
-// POST /api/settings (whitelist).
+// POST /api/extensions/grok/settings (whitelist).
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.settingsPayload())
 }
@@ -81,7 +81,7 @@ func settingsToolsetKeyKnown(key string) bool {
 	return false
 }
 
-// handleSettingsUpdate — POST /api/settings: patch the FE-consumed [ui]
+// handleSettingsUpdate — POST /api/extensions/grok/settings: patch the FE-consumed [ui]
 // scalars and the [toolset.ask_user_question] timeout pair into
 // config.toml. Unknown keys get a 400 up front (the struct decode would
 // otherwise drop them silently). Response is the same payload as GET.

@@ -341,8 +341,8 @@ func TestResumeSessionBusyFocusOnly(t *testing.T) {
 
 // ── session/close ───────────────────────────────────────────────────
 
-// session/close defaults to the active session, removes it from the
-// roster, clears activeSessionID, and clears a matching last-session
+// Closing the active session removes it from the roster, clears
+// activeSessionID, and clears a matching last-session
 // pointer (disk file untouched — restoring a closed session would 404).
 func TestCloseSessionWireAndRoster(t *testing.T) {
 	b, w := metaReadyBridge(t)
@@ -354,7 +354,7 @@ func TestCloseSessionWireAndRoster(t *testing.T) {
 
 	done := make(chan callResult, 1)
 	go func() {
-		res, err := b.CloseSession(ctx, "")
+		res, err := b.CloseSession(ctx, "s1")
 		done <- callResult{res, err}
 	}()
 	resolveNext(t, b, w, map[string]any{"ok": true})

@@ -61,9 +61,9 @@ func (p *catalogPeer) SetModel(_ context.Context, id, effort string) error {
 }
 func TestModelSelectionAcrossOrdinaryPeers(t *testing.T) {
 	dir := t.TempDir()
-	live := &catalogDriver{id: "ordinary", caps: map[string]bool{capri.ModelSwitch: true, capri.ReasoningEffort: true}}
-	read := &catalogDriver{id: "readonly", caps: map[string]bool{capri.ModelCatalogCap: true, capri.ModelSwitch: false}}
-	preview := previewDriver{&catalogDriver{id: "discover", caps: map[string]bool{capri.ModelPreview: true, capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.ModelPreference: true}}}
+	live := &catalogDriver{id: "ordinary", caps: map[string]bool{capri.ClientResponseCap: true, capri.Permissions: true, capri.SessionInfo: true, capri.ModelCatalogCap: true, capri.ModelSwitch: true, capri.ReasoningEffort: true}}
+	read := &catalogDriver{id: "readonly", caps: map[string]bool{capri.ClientResponseCap: true, capri.Permissions: true, capri.SessionInfo: true, capri.ModelCatalogCap: true, capri.ModelSwitch: false}}
+	preview := previewDriver{&catalogDriver{id: "discover", caps: map[string]bool{capri.ModelPreview: true, capri.ClientResponseCap: true, capri.Permissions: true, capri.SessionInfo: true, capri.ModelCatalogCap: true, capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.ModelPreference: true}}}
 	host := runtime.New(runtime.Config{Dir: dir}, live, read, preview)
 	defer host.Shutdown()
 	srv := New(config.Config{}, host)

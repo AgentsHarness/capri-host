@@ -28,7 +28,7 @@ func TestPromptAcceptedImmediately(t *testing.T) {
 	defer unsub()
 
 	start := time.Now()
-	rec := postJSON(t, s, "/api/prompt", `{"blocks":[{"type":"text","text":"hi"}]}`)
+	rec := postJSON(t, s, "/api/prompt", `{"sessionId":"sess-new","blocks":[{"type":"text","text":"hi"}]}`)
 	elapsed := time.Since(start)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/api/prompt status = %d, body=%s", rec.Code, rec.Body.String())
@@ -60,7 +60,7 @@ func TestPromptResponseMetaViaDoneEvent(t *testing.T) {
 	ch, unsub := b.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, "/api/prompt", `{"blocks":[{"type":"text","text":"hi"}]}`)
+	rec := postJSON(t, s, "/api/prompt", `{"sessionId":"sess-new","blocks":[{"type":"text","text":"hi"}]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/api/prompt status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -77,7 +77,7 @@ func TestPromptDoneOmitsMetaWhenAbsent(t *testing.T) {
 	ch, unsub := b.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, "/api/prompt", `{"blocks":[{"type":"text","text":"hi"}]}`)
+	rec := postJSON(t, s, "/api/prompt", `{"sessionId":"sess-new","blocks":[{"type":"text","text":"hi"}]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/api/prompt status = %d, body=%s", rec.Code, rec.Body.String())
 	}

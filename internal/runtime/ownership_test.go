@@ -27,7 +27,7 @@ func newOwnedStore(kind, cwd string) *ownedStore {
 
 func (s *ownedStore) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: s.kind, Available: true, Capabilities: map[string]bool{
-		capri.Commands: true, capri.Compact: true, capri.ModelSwitch: true,
+		capri.Commands: true, capri.Compact: true, capri.ModelSwitch: true, capri.ModelCatalogCap: true,
 		capri.SessionUsage: true, capri.QueueEdit: true, capri.GrokSettings: true,
 	}}
 }
@@ -119,7 +119,7 @@ func TestIndependentStoresUseResolvedCoreAndCapabilities(t *testing.T) {
 	m := New(Config{Dir: dir, Preferred: "one"}, one, two, &testDriver{kind: "indexed"})
 	defer m.Shutdown()
 	ctx := t.Context()
-	if !m.RequireSession() || len(m.Snapshot().Roster) != 2 || m.Snapshot().SessionID != one.id {
+	if len(m.Snapshot().Roster) != 2 || m.Snapshot().SessionID != one.id {
 		t.Fatal(m.Snapshot())
 	}
 	if _, _, err := m.PromptWithOpts(ctx, "", nil, capri.PromptOpts{}); !errors.Is(err, missing) {
@@ -259,5 +259,48 @@ func TestQueueAdmissionAndInterjectionUseSessionOwner(t *testing.T) {
 	input.RuntimeID, input.SessionID = one.kind, one.id
 	if _, err := manager.Interject(ctx, input, "text"); !errors.Is(err, unsupported) {
 		t.Fatal("unsupported interjection admitted", err)
+	}
+}
+
+type opaqueStore struct{ *ownedStore }
+
+func (opaqueStore) OpaqueSessionIDs() {}
+
+func TestOpaqueStoreRequiresExplicitSessionAndOwnsNativeHistory(t *testing.T) {
+	dir := t.TempDir()
+	store := opaqueStore{newOwnedStore("grok", dir)}
+	m := newTestManager(dir, store)
+	defer m.Shutdown()
+	ctx := t.Context()
+	if _, _, err := m.PromptWithOpts(ctx, "", nil, capri.PromptOpts{}); !errors.Is(err, missing) {
+		t.Fatal(err)
+	}
+	m.CancelWithMeta("", nil)
+	if _, err := m.ResumeSession(ctx, "", dir); !errors.Is(err, missing) || store.opens != 0 || store.loads != 0 {
+		t.Fatal("missing target reached active session", err)
+	}
+	const nativeID = "0d4e35e1-1e96-4ef9-98a3-132879d31973"
+	if m.HasSession(nativeID) || m.ManagedSession(nativeID) || m.NativeInfo().ID != store.kind {
+		t.Fatal("wrong native owner")
+	}
+	if _, err := m.ResumeSession(ctx, nativeID, dir); err != nil || !m.HasSession(nativeID) || store.loads != 1 {
+		t.Fatal("unloaded native session could not resume", err)
+	}
+}
+
+func TestCapabilitiesRequireDeclarations(t *testing.T) {
+	dir := t.TempDir()
+	d := &capabilityDriver{caps: map[string]bool{capri.ModelSwitch: true}}
+	m := newTestManager(dir, d)
+	defer m.Shutdown()
+	id := createForTest(t, m, "custom", dir)
+	info := m.Snapshot().Runtimes[0]
+	for _, key := range []string{capri.ClientResponseCap, capri.ModelCatalogCap, capri.ModelSwitch, capri.SessionInfo, capri.SessionStats} {
+		if info.Capabilities[key] {
+			t.Fatalf("granted undeclared capability %s", key)
+		}
+	}
+	if _, err := m.SessionStats(t.Context(), dir, id); !errors.Is(err, unsupported) || m.SessionInfo(id) != nil {
+		t.Fatal("admitted undeclared controls", err)
 	}
 }

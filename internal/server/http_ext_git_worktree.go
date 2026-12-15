@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
@@ -12,67 +10,7 @@ import (
 
 // ── Worktree（x.ai/git/worktree/*，camelCase）────────────────────────
 
-// handleWorktreeCreate — POST /api/git/worktree/create {sourcePath,
-// worktreePath?, copyMode?, gitRef?, copyIgnoredInBackground?,
-// ignoredSkipPatterns?, worktreeType?, label?} → 同名 wire 方法
-// （sourcePath 必填）。sessionId：有活动会话时回落活动会话；home 空状态
-// 场景没有会话，而 agent 侧 CreateWorktreeRequest.session_id 是 serde
-// 必填字段——给它一个唯一占位，避免 XaiCall 把空串解析成活动会话而
-// 404（该创建不需要真实会话：session_id 在 agent 侧只用于日志与进行中
-// 注册表）。
-func (s *Server) handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID               string   `json:"sessionId"`
-		SourcePath              string   `json:"sourcePath"`
-		WorktreePath            string   `json:"worktreePath,omitempty"`
-		CopyMode                string   `json:"copyMode,omitempty"`
-		GitRef                  string   `json:"gitRef,omitempty"`
-		CopyIgnoredInBackground bool     `json:"copyIgnoredInBackground,omitempty"`
-		IgnoredSkipPatterns     []string `json:"ignoredSkipPatterns,omitempty"`
-		WorktreeType            string   `json:"worktreeType,omitempty"`
-		Label                   string   `json:"label,omitempty"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	if body.SourcePath == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sourcePath"})
-		return
-	}
-	params := map[string]any{"sourcePath": body.SourcePath}
-	sid := body.SessionID
-	if info := s.bridge.SessionInfo(""); sid == "" && info != nil {
-		sid = info.SessionID
-	}
-	if sid == "" {
-		sid = fmt.Sprintf("nosession-%d", time.Now().UnixNano())
-	}
-	params["sessionId"] = sid
-	if body.WorktreePath != "" {
-		params["worktreePath"] = body.WorktreePath
-	}
-	if body.CopyMode != "" {
-		params["copyMode"] = body.CopyMode
-	}
-	if body.GitRef != "" {
-		params["gitRef"] = body.GitRef
-	}
-	if body.CopyIgnoredInBackground {
-		params["copyIgnoredInBackground"] = true
-	}
-	if len(body.IgnoredSkipPatterns) > 0 {
-		params["ignoredSkipPatterns"] = body.IgnoredSkipPatterns
-	}
-	if body.WorktreeType != "" {
-		params["worktreeType"] = body.WorktreeType
-	}
-	if body.Label != "" {
-		params["label"] = body.Label
-	}
-	s.xaiCall(w, r, "x.ai/git/worktree/create", params)
-}
-
-// handleWorktreeRemove — POST /api/git/worktree/remove {worktreePath?,
+// handleWorktreeRemove — POST /api/extensions/grok/git/worktree/remove {worktreePath?,
 // idOrPath?, force?, dryRun?} → 同名 wire 方法（worktreePath/idOrPath 至少
 // 其一）。
 func (s *Server) handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +37,7 @@ func (s *Server) handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/git/worktree/remove", params)
 }
 
-// handleWorktreeApply — POST /api/git/worktree/apply {worktreePath, mode?} →
+// handleWorktreeApply — POST /api/extensions/grok/git/worktree/apply {worktreePath, mode?} →
 // x.ai/git/worktree/apply {sessionId, worktreePath, mode?}（worktreePath
 // 必填；mode 缺省 "overwrite"）。
 func (s *Server) handleWorktreeApply(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +60,7 @@ func (s *Server) handleWorktreeApply(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/git/worktree/apply", params)
 }
 
-// handleWorktreeCreateFromWorktree — POST /api/git/worktree/create-from-worktree
+// handleWorktreeCreateFromWorktree — POST /api/extensions/grok/git/worktree/create-from-worktree
 // {sourceWorktreePath, newSessionId, copyMode?, gitRef?, worktreeType?,
 // label?} → x.ai/git/worktree/create_from_worktree（无 sessionId 字段）。
 func (s *Server) handleWorktreeCreateFromWorktree(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +99,7 @@ func (s *Server) handleWorktreeCreateFromWorktree(w http.ResponseWriter, r *http
 }
 
 // handleWorktreeCreateFromWorktreeSync — POST
-// /api/git/worktree/create-from-worktree-sync（参数同上）→
+// /api/extensions/grok/git/worktree/create-from-worktree-sync（参数同上）→
 // x.ai/git/worktree/create_from_worktree_sync（同步变体）。
 func (s *Server) handleWorktreeCreateFromWorktreeSync(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -198,18 +136,10 @@ func (s *Server) handleWorktreeCreateFromWorktreeSync(w http.ResponseWriter, r *
 	s.xaiCall(w, r, "x.ai/git/worktree/create_from_worktree_sync", params)
 }
 
-// Legacy callers may omit the ID. Resolve it once, then pin both ID and cwd.
 func (s *Server) handleWorktreeResumeSession(w http.ResponseWriter, r *http.Request) {
 	var req capri.WorktreeResumeRequest
-	if readJSON(r, &req) != nil || req.SourceCwd == "" || req.RuntimeID != "" && req.SessionID == "" {
+	if readJSON(r, &req) != nil || req.SourceCwd == "" || req.SessionID == "" {
 		writeProtocolError(w, protocol.ErrInvalid)
-		return
-	}
-	if req.SessionID == "" && s.grok != nil {
-		req.SessionID = s.grok.ActiveSessionID()
-	}
-	if req.SessionID == "" {
-		writeProtocolError(w, protocol.ErrNotFound)
 		return
 	}
 	if !s.checkHistoryWorkspace(w, req.SessionID, req.SourceCwd) {
@@ -232,15 +162,14 @@ func (s *Server) handleWorktreeResumeSession(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, 200, map[string]any{"ok": true, "result": result})
 }
 
-// handleWorktreeList — POST /api/git/worktree/list {repo?, type?,
+// handleWorktreeList — POST /api/extensions/grok/git/worktree/list {repo?, type?,
 // includeAll?} → x.ai/git/worktree/list（grok 的 WorktreeListReq：
 // repo? / type?（小写数组键）/ include_all?；双发 include_all 与 includeAll）。
 func (s *Server) handleWorktreeList(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Repo         string   `json:"repo,omitempty"`
-		Types        []string `json:"type,omitempty"`
-		IncludeAll   bool     `json:"includeAll,omitempty"`
-		IncludeSnake bool     `json:"include_all,omitempty"`
+		Repo       string   `json:"repo,omitempty"`
+		Types      []string `json:"type,omitempty"`
+		IncludeAll bool     `json:"includeAll,omitempty"`
 	}
 	if !readBody(w, r, &body) {
 		return
@@ -252,14 +181,14 @@ func (s *Server) handleWorktreeList(w http.ResponseWriter, r *http.Request) {
 	if len(body.Types) > 0 {
 		params["type"] = body.Types
 	}
-	if body.IncludeAll || body.IncludeSnake {
+	if body.IncludeAll {
 		params["include_all"] = true
 		params["includeAll"] = true
 	}
 	s.xaiCall(w, r, "x.ai/git/worktree/list", params)
 }
 
-// handleWorktreeShow — POST /api/git/worktree/show {idOrPath} →
+// handleWorktreeShow — POST /api/extensions/grok/git/worktree/show {idOrPath} →
 // x.ai/git/worktree/show {idOrPath}（必填）。
 func (s *Server) handleWorktreeShow(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -275,7 +204,7 @@ func (s *Server) handleWorktreeShow(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/git/worktree/show", map[string]any{"idOrPath": body.IDOrPath})
 }
 
-// handleWorktreeDetach — POST /api/git/worktree/detach {idOrPath, allowCopy?}
+// handleWorktreeDetach — POST /api/extensions/grok/git/worktree/detach {idOrPath, allowCopy?}
 // → x.ai/git/worktree/detach {idOrPath, allowCopy?}。
 func (s *Server) handleWorktreeDetach(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -296,7 +225,7 @@ func (s *Server) handleWorktreeDetach(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/git/worktree/detach", params)
 }
 
-// handleWorktreeSalvage — POST /api/git/worktree/salvage {idOrPath, out}
+// handleWorktreeSalvage — POST /api/extensions/grok/git/worktree/salvage {idOrPath, out}
 // → x.ai/git/worktree/salvage {idOrPath, out}。
 func (s *Server) handleWorktreeSalvage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -316,7 +245,7 @@ func (s *Server) handleWorktreeSalvage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleWorktreeCleanArtifacts — POST /api/git/worktree/clean-artifacts {idOrPath}
+// handleWorktreeCleanArtifacts — POST /api/extensions/grok/git/worktree/clean-artifacts {idOrPath}
 // → x.ai/git/worktree/clean-artifacts {idOrPath}。
 func (s *Server) handleWorktreeCleanArtifacts(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -334,7 +263,7 @@ func (s *Server) handleWorktreeCleanArtifacts(w http.ResponseWriter, r *http.Req
 	})
 }
 
-// handleWorktreeGc — POST /api/git/worktree/gc {dryRun?, maxAge?, force?} →
+// handleWorktreeGc — POST /api/extensions/grok/git/worktree/gc {dryRun?, maxAge?, force?} →
 // x.ai/git/worktree/gc（maxAge 为 "7d"/"24h"/"30m"/"60s" 时长串）。
 func (s *Server) handleWorktreeGc(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -352,19 +281,19 @@ func (s *Server) handleWorktreeGc(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/git/worktree/gc", params)
 }
 
-// handleWorktreeDbStats — POST /api/git/worktree/db/stats →
+// handleWorktreeDbStats — POST /api/extensions/grok/git/worktree/db/stats →
 // x.ai/git/worktree/db/stats（无参）。
 func (s *Server) handleWorktreeDbStats(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/git/worktree/db/stats", map[string]any{})
 }
 
-// handleWorktreeDbRebuild — POST /api/git/worktree/db/rebuild →
+// handleWorktreeDbRebuild — POST /api/extensions/grok/git/worktree/db/rebuild →
 // x.ai/git/worktree/db/rebuild（无参）。
 func (s *Server) handleWorktreeDbRebuild(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/git/worktree/db/rebuild", map[string]any{})
 }
 
-// handleWorktreeDbPath — POST /api/git/worktree/db/path →
+// handleWorktreeDbPath — POST /api/extensions/grok/git/worktree/db/path →
 // x.ai/git/worktree/db/path（无参）。
 func (s *Server) handleWorktreeDbPath(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/git/worktree/db/path", map[string]any{})

@@ -207,8 +207,8 @@ func readActivity(d protocol.Driver, caps map[string]bool, source protocol.Histo
 }
 
 func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest, action string) (any, error) {
-	if req.SessionID == "" && !m.RequireSession() {
-		req.SessionID = m.legacy.Snapshot().SessionID
+	if (action == capri.TaskOutput || action == capri.TaskKill) && req.TaskID == "" {
+		return nil, protocol.ErrInvalid
 	}
 	key, err := m.activityTarget(req, action == capri.TaskOutput)
 	if err != nil {
@@ -229,7 +229,14 @@ func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest,
 		}
 		return log, nil
 	case capri.TaskKill:
-		return driver.(protocol.TaskKiller).KillActivityTask(ctx, key.source, req.TaskID, req.Source)
+		result, err := driver.(protocol.TaskKiller).KillActivityTask(ctx, key.source, req.TaskID, req.Source)
+		if err != nil {
+			return nil, err
+		}
+		if !result.ValidFor(req.TaskID) {
+			return nil, protocol.ErrConflict
+		}
+		return result, nil
 	case capri.SubagentCancel:
 		return driver.(protocol.SubagentCanceller).CancelActivitySubagent(ctx, key.source, req.SubagentID)
 	case capri.TerminalBackground:

@@ -11,6 +11,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/buildinfo"
 	"github.com/AgentsHarness/capri-hub/wire"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // Transport is one attached hub link. Recv blocks on the transport's own
@@ -430,7 +431,7 @@ func (s *session) sendHello() error {
 			Up:   up,
 			Down: s.c.downApplied(),
 		},
-		Caps: &wire.Caps{Deflate: true, TransportUnits: true, RelayAck: true},
+		Caps: &wire.Caps{Deflate: true, TransportUnits: true, CapabilityVersion: capri.CapabilityVersion, RelayAck: true},
 	})
 	payload, err := wire.Encode(hello)
 	if err != nil {

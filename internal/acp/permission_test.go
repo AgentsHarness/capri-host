@@ -2,9 +2,10 @@ package acp
 
 import (
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // permissionParams builds a session/request_permission params map with the
@@ -30,23 +31,38 @@ func rejectOnceOption() map[string]any {
 	return map[string]any{"optionId": "reject-once", "name": "Reject once", "kind": "reject_once"}
 }
 
-// pushPermission feeds an agent session/request_permission request into the
-// bridge (as if it arrived on the agent stdin) and returns the requestId
-// the browser-facing client gets. The bridge answers on the recordingStdin
-// asynchronously; waitForWireLine polls for the JSON-RPC response.
-func pushPermission(t *testing.T, b *Bridge, w *recordingStdin, params map[string]any, agentID float64) string {
+func pushPermission(t *testing.T, b *Bridge, params map[string]any, agentID float64) PendingReq {
 	t.Helper()
-	// The bridge stamps client request ids from nextClientReqID with
-	// Add(1) (post-increment), so the next id is counter+1. Read it first
-	// so the caller knows the requestId.
-	next := b.nextClientReqID.Load()
 	b.onAgentMessage(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      agentID,
 		"method":  "session/request_permission",
 		"params":  params,
 	})
-	return fmt.Sprintf("acp_cr_%d", next+1)
+	for _, row := range b.Snapshot().PendingRequests {
+		if row.SessionID == params["sessionId"] && row.InteractionKind == "permission" {
+			return row
+		}
+	}
+	t.Fatal("permission request missing from snapshot")
+	return PendingReq{}
+}
+
+func cardResponse(row PendingReq, result map[string]any) capri.ClientResponse {
+	return capri.ClientResponse{SessionID: row.SessionID, RequestID: row.RequestID, ReceivedAt: row.ReceivedAt,
+		InteractionKind: row.InteractionKind, Result: result}
+}
+
+func acceptPermission(row PendingReq, optionID string, scope *capri.PermissionScope) capri.ClientResponse {
+	result := map[string]any{"outcome": "accepted", "optionId": optionID}
+	if scope != nil {
+		result["scope"] = scope
+	}
+	return cardResponse(row, result)
+}
+
+func cancelCard(row PendingReq) capri.ClientResponse {
+	return cardResponse(row, map[string]any{"outcome": "cancelled"})
 }
 
 // waitForWireResponse polls the recording stdin until a JSON-RPC response
@@ -71,15 +87,15 @@ func waitForWireResponse(t *testing.T, b *Bridge, w *recordingStdin, id float64)
 // A Selected reply with a bash scope must carry the ACP `_meta` exactly as
 // the TUI sends it: BashCommandSelectedTerms {command_parts, is_glob} as a
 // sibling of outcome — and the outcome object must stay byte-compatible.
-func TestRespondPermissionWithMetaScope(t *testing.T) {
+func TestRespondInteractionScope(t *testing.T) {
 	b, w := readyBridge()
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption(), rejectOnceOption()), 7)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption(), rejectOnceOption()), 7)
 
-	if err := b.RespondPermissionWithMeta(reqID, "allow-always-command", false, &PermissionScope{
+	if err := b.RespondInteraction(acceptPermission(row, "allow-always-command", &capri.PermissionScope{
 		CommandParts: []string{"gh", "api"},
 		IsGlob:       false,
-	}, ""); err != nil {
-		t.Fatalf("RespondPermissionWithMeta = %v", err)
+	})); err != nil {
+		t.Fatalf("RespondInteraction = %v", err)
 	}
 
 	res := waitForWireResponse(t, b, w, 7)
@@ -102,15 +118,15 @@ func TestRespondPermissionWithMetaScope(t *testing.T) {
 
 // A glob-scoped selection keeps is_glob true and the authored pattern as
 // the single command part.
-func TestRespondPermissionWithMetaGlob(t *testing.T) {
+func TestRespondInteractionGlob(t *testing.T) {
 	b, w := readyBridge()
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption()), 7)
 
-	if err := b.RespondPermissionWithMeta(reqID, "allow-always-command", false, &PermissionScope{
+	if err := b.RespondInteraction(acceptPermission(row, "allow-always-command", &capri.PermissionScope{
 		CommandParts: []string{"rm -rf /tmp/*"},
 		IsGlob:       true,
-	}, ""); err != nil {
-		t.Fatalf("RespondPermissionWithMeta = %v", err)
+	})); err != nil {
+		t.Fatalf("RespondInteraction = %v", err)
 	}
 
 	res := waitForWireResponse(t, b, w, 7)
@@ -127,12 +143,12 @@ func TestRespondPermissionWithMetaGlob(t *testing.T) {
 // A cancelled reply with a followup message must resolve with the request's
 // RejectOnce option + {followup_message} meta (TUI dispatch_permission_followup:
 // the agent only reads followup text off the RejectOnce branch).
-func TestRespondPermissionWithMetaFollowupUsesRejectOnce(t *testing.T) {
+func TestRespondInteractionFollowupUsesRejectOnce(t *testing.T) {
 	b, w := readyBridge()
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption(), rejectOnceOption()), 7)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption(), rejectOnceOption()), 7)
 
-	if err := b.RespondPermissionWithMeta(reqID, "", true, nil, "  不要这么做  "); err != nil {
-		t.Fatalf("RespondPermissionWithMeta = %v", err)
+	if err := b.RespondInteraction(cardResponse(row, map[string]any{"outcome": "cancelled", "followupMessage": "  不要这么做  "})); err != nil {
+		t.Fatalf("RespondInteraction = %v", err)
 	}
 
 	res := waitForWireResponse(t, b, w, 7)
@@ -150,10 +166,10 @@ func TestRespondPermissionWithMetaFollowupUsesRejectOnce(t *testing.T) {
 // Cancelled outcome (no meta) — exactly the TUI's fallback.
 func TestRespondPermissionFollowupFallsBackToCancelled(t *testing.T) {
 	b, w := readyBridge()
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption()), 7)
 
-	if err := b.RespondPermissionWithMeta(reqID, "", true, nil, "不要这么做"); err != nil {
-		t.Fatalf("RespondPermissionWithMeta = %v", err)
+	if err := b.RespondInteraction(cardResponse(row, map[string]any{"outcome": "cancelled", "followupMessage": "不要这么做"})); err != nil {
+		t.Fatalf("RespondInteraction = %v", err)
 	}
 
 	res := waitForWireResponse(t, b, w, 7)
@@ -170,10 +186,10 @@ func TestRespondPermissionFollowupFallsBackToCancelled(t *testing.T) {
 // must not gain meta — no scope / followup means the old wire shape.
 func TestRespondPermissionNoMetaWireShape(t *testing.T) {
 	b, w := readyBridge()
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption()), 7)
 
-	if err := b.RespondPermissionWithMeta(reqID, "", true, nil, ""); err != nil {
-		t.Fatalf("RespondPermissionWithMeta = %v", err)
+	if err := b.RespondInteraction(cancelCard(row)); err != nil {
+		t.Fatalf("RespondInteraction = %v", err)
 	}
 	res := waitForWireResponse(t, b, w, 7)
 	outcome, _ := res["outcome"].(map[string]any)
@@ -185,9 +201,9 @@ func TestRespondPermissionNoMetaWireShape(t *testing.T) {
 	}
 
 	// Selected without scope: same shape, no meta.
-	reqID = pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 8)
-	if err := b.RespondPermissionWithMeta(reqID, "allow-always-command", false, nil, ""); err != nil {
-		t.Fatalf("RespondPermissionWithMeta = %v", err)
+	row = pushPermission(t, b, permissionParams(allowAlwaysOption()), 8)
+	if err := b.RespondInteraction(acceptPermission(row, "allow-always-command", nil)); err != nil {
+		t.Fatalf("RespondInteraction = %v", err)
 	}
 	res = waitForWireResponse(t, b, w, 8)
 	outcome, _ = res["outcome"].(map[string]any)
@@ -202,18 +218,19 @@ func TestRespondPermissionNoMetaWireShape(t *testing.T) {
 // A nil/empty scope must not attach meta; unknown request ids still error.
 func TestRespondPermissionMetaEdgeCases(t *testing.T) {
 	b, w := readyBridge()
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption()), 7)
 
-	if err := b.RespondPermissionWithMeta(reqID, "allow-always-command", false, nil, ""); err != nil {
-		t.Fatalf("RespondPermissionWithMeta(nil scope) = %v", err)
+	if err := b.RespondInteraction(acceptPermission(row, "allow-always-command", nil)); err != nil {
+		t.Fatalf("RespondInteraction(nil scope) = %v", err)
 	}
 	res := waitForWireResponse(t, b, w, 7)
 	if _, has := res["_meta"]; has {
 		t.Errorf("result = %v, want no _meta for nil scope", res)
 	}
 
-	if err := b.RespondPermissionWithMeta("acp_cr_missing", "x", false, nil, ""); err == nil {
-		t.Error("RespondPermissionWithMeta on unknown requestId = nil, want error")
+	row.RequestID = "acp_cr_missing"
+	if err := b.RespondInteraction(acceptPermission(row, "x", nil)); err == nil {
+		t.Error("RespondInteraction on unknown requestId = nil, want error")
 	}
 }
 
@@ -221,12 +238,12 @@ func TestRespondPermissionMetaEdgeCases(t *testing.T) {
 // the `_meta` key spelled exactly as the protocol expects (snake_case wire).
 func TestRespondPermissionMetaSerializesAsMetaKey(t *testing.T) {
 	b, w := readyBridge()
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption(), rejectOnceOption()), 7)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption(), rejectOnceOption()), 7)
 
-	if err := b.RespondPermissionWithMeta(reqID, "allow-always-command", false, &PermissionScope{
+	if err := b.RespondInteraction(acceptPermission(row, "allow-always-command", &capri.PermissionScope{
 		CommandParts: []string{"cargo", "test"},
-	}, ""); err != nil {
-		t.Fatalf("RespondPermissionWithMeta = %v", err)
+	})); err != nil {
+		t.Fatalf("RespondInteraction = %v", err)
 	}
 
 	deadline := time.Now().Add(5 * time.Second)

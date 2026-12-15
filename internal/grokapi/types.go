@@ -1,4 +1,4 @@
-// Package grokapi holds the compatibility types shared by the optional
+// Package grokapi holds the native types shared by the optional
 // extension handlers and the Grok implementation. It does not start an agent.
 package grokapi
 
@@ -11,18 +11,6 @@ const (
 	WireSessionID  = "sessionId"
 	WireSessionIDS = "session_id"
 )
-
-type PermissionResponse struct {
-	RequestID       string           `json:"requestId"`
-	SessionID       string           `json:"sessionId,omitempty"`
-	ReceivedAt      int64            `json:"receivedAt,omitempty"`
-	OptionID        string           `json:"optionId"`
-	Cancelled       bool             `json:"cancelled"`
-	Scope           *PermissionScope `json:"scope,omitempty"`
-	FollowupMessage string           `json:"followupMessage,omitempty"`
-}
-
-type PermissionScope = capri.PermissionScope
 
 type ModelFilters struct {
 	Hidden   []string

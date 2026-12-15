@@ -377,23 +377,12 @@ type PromptOpts = session.PromptOpts
 // looking like a completed turn with an empty stop reason.
 const StopReasonDuplicate = "duplicate"
 
-// PromptWithOpts sends session/prompt to the given session (default:
-// active) and blocks until the turn finishes. When no session exists yet
-// (the host never auto-creates one at boot), the first prompt restores the
-// last known session if one was remembered; only a machine with no
-// last-session pointer starts a brand-new conversation. A failed restore is
-// an error — never silently open a blank chat. Busy is per-session: other
-// sessions can keep running turns in parallel (the agent process is
-// multi-session), and a busy session is NOT rejected — the agent accepts
-// mid-turn session/prompt and queues it in its own authoritative
-// pending_inputs, so the host forwards and the turns run in submission
-// order. The optional fields (messageId / _meta) are forwarded on the
-// session/prompt params when set; empty opts omit them from the wire
-// entirely. Returns the turn's stopReason plus the response `_meta` (the
-// agent's prompt-result meta, nil when absent) so the HTTP layer can pass
-// it through to the browser. A retried promptId returns
-// StopReasonDuplicate without sending anything.
+// PromptWithOpts sends to the specified session and blocks until the turn
+// finishes. Grok owns mid-turn queuing and returns the stop reason and _meta.
 func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []ContentBlock, opts PromptOpts) (stopReason string, meta map[string]any, err error) {
+	if sessionID == "" {
+		return "", nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
+	}
 	// Retry idempotency: the FE mints one promptId per turn and reuses it
 	// when it re-sends a prompt whose acceptance it never saw. Claiming the
 	// id before the turn starts means a duplicate send is a no-op instead of
@@ -424,33 +413,7 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 		}()
 	}
 	b.mu.Lock()
-	if sessionID == "" {
-		sessionID = b.activeSessionID
-	}
 	s := b.sessions[sessionID]
-	if s == nil && sessionID == "" {
-		// No active conversation yet. Prefer restoring the last one
-		// (survives agent crash / host restart). Only create a fresh
-		// session when nothing was ever remembered. An explicitly
-		// targeted unknown sessionId below stays a 404.
-		hasLast := b.lastSessionID != ""
-		b.mu.Unlock()
-		if hasLast {
-			if err := b.restoreLastSession(ctx); err != nil {
-				// 受理即返回后 prompt 的 HTTP 响应不再携带回合级错误：
-				// 恢复失败必须经 live 通道送达。会话尚不存在 → 无
-				// sessionId，前端按 host 级错误渲染（横幅 + conn error）。
-				b.broadcastPromptError("", err)
-				return "", nil, err
-			}
-		} else if err := b.NewSession(ctx, SessionConfig{}); err != nil {
-			b.broadcastPromptError("", err)
-			return "", nil, err
-		}
-		b.mu.Lock()
-		sessionID = b.activeSessionID
-		s = b.sessions[sessionID]
-	}
 	if s == nil {
 		b.mu.Unlock()
 		// 显式未知会话通常被 handlePrompt 的同步检查拦成 HTTP 404；
@@ -740,7 +703,7 @@ func (b *Bridge) broadcastPromptError(sessionID string, err error) {
 	b.Broadcast(ev)
 }
 
-// Cancel sends session/cancel for the given session (default: active) and
+// Cancel sends session/cancel for the given session and
 // cancels its pending client requests.
 func (b *Bridge) Cancel(sessionID string) {
 	b.CancelWithMeta(sessionID, nil)
@@ -754,9 +717,6 @@ func (b *Bridge) Cancel(sessionID string) {
 func (b *Bridge) CancelWithMeta(sessionID string, meta map[string]any) {
 	b.clientReqMu.Lock()
 	b.mu.Lock()
-	if sessionID == "" {
-		sessionID = b.activeSessionID
-	}
 	s := b.sessions[sessionID]
 	compacting := s != nil && s.compact != nil
 	sid := ""

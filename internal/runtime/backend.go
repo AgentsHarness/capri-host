@@ -46,16 +46,12 @@ func (manager *Manager) resolve(id string) (sessionOwner, error) {
 	return manager.owner(id, false)
 }
 
-// Offline operations can address an unloaded record. Only the legacy store
+// Offline operations can address an unloaded record. Only the opaque store
 // accepts opaque IDs without an explicit matcher. Never use defaultID here.
 func (manager *Manager) owner(id string, offline bool) (sessionOwner, error) {
 	var owner sessionOwner
 	if id == "" {
-		if manager.RequireSession() {
-			return owner, missing
-		}
-		store := manager.legacy
-		return sessionOwner{driver: store, records: store, store: store}, nil
+		return owner, missing
 	}
 	current, found := manager.lookup(id)
 	if found {
@@ -75,8 +71,8 @@ func (manager *Manager) owner(id string, offline bool) (sessionOwner, error) {
 		owner = sessionOwner{id: id, driver: store, records: store, store: store}
 		unloaded = !live
 	}
-	if owner.driver == nil && offline && manager.legacy != nil {
-		store := manager.legacy
+	if owner.driver == nil && offline && manager.opaque != nil {
+		store := manager.opaque
 		owner = sessionOwner{id: id, driver: store, records: store, store: store}
 	}
 	if owner.driver == nil || !offline && unloaded {
@@ -87,7 +83,7 @@ func (manager *Manager) owner(id string, offline bool) (sessionOwner, error) {
 
 func (owner sessionOwner) state() *capri.SessionState {
 	state := owner.records.SessionStateOf(owner.id)
-	if state == nil || owner.id != "" && state.SessionID != owner.id {
+	if state == nil || state.SessionID != owner.id {
 		return nil
 	}
 	row := *state
@@ -118,9 +114,6 @@ func (owner sessionOwner) acquire(ctx context.Context) (protocol.Peer, func(), e
 }
 
 func (owner sessionOwner) borrow(ctx context.Context) (protocol.Peer, error) {
-	if owner.id == "" {
-		return nil, missing
-	}
 	peer, result, err := owner.driver.Open(ctx, protocol.OpenOptions{ID: owner.id, NativeID: owner.id}, protocol.Sink{})
 	if err != nil {
 		return nil, err

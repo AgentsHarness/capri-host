@@ -10,6 +10,11 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+func answerFor(row capri.PendingReq, result map[string]any) capri.ClientResponse {
+	return capri.ClientResponse{SessionID: row.SessionID, RequestID: row.RequestID, ReceivedAt: row.ReceivedAt,
+		InteractionKind: row.InteractionKind, Result: result}
+}
+
 func TestMinimalPeerClaimsOnlyValidScopedAnswers(t *testing.T) {
 	dir := t.TempDir()
 	d := &testDriver{kind: "custom"}
@@ -43,6 +48,7 @@ func TestMinimalPeerClaimsOnlyValidScopedAnswers(t *testing.T) {
 	}
 	for _, mutate := range []func(*capri.ClientResponse){
 		func(b *capri.ClientResponse) { b.InteractionKind = "question" },
+		func(b *capri.ClientResponse) { b.InteractionKind = "" },
 		func(b *capri.ClientResponse) { b.SessionID = "" },
 		func(b *capri.ClientResponse) { b.ReceivedAt = 0 },
 		func(b *capri.ClientResponse) {
@@ -62,7 +68,7 @@ func TestMinimalPeerClaimsOnlyValidScopedAnswers(t *testing.T) {
 		{"outcome": "accepted", "optionId": "once", "value": "invalid"},
 		{"outcome": "cancelled", "optionId": "once"},
 	} {
-		if !errors.Is(m.RespondClientRequest(r.RequestID, result, ""), protocol.ErrInvalid) {
+		if !errors.Is(m.RespondInteraction(answerFor(r, result)), protocol.ErrInvalid) {
 			t.Fatal(result)
 		}
 	}
@@ -92,8 +98,8 @@ func TestMinimalPeerClaimsOnlyValidScopedAnswers(t *testing.T) {
 		if row.InteractionKind != "editor" || row.Params["prefill"] != "  draft\n" {
 			t.Fatal(row)
 		}
-		result := map[string]any{"outcome": "accepted", "answers": map[string]any{"Edit": []any{"Other"}}, "annotations": map[string]any{"Edit": map[string]any{"notes": text}}}
-		if err := m.RespondClientRequest(row.RequestID, result, ""); err != nil {
+		result := map[string]any{"outcome": "accepted", "value": text}
+		if err := m.RespondInteraction(answerFor(row, result)); err != nil {
 			t.Fatal(err)
 		}
 		if a := <-got; a.Cancelled || a.Value != text {
@@ -121,7 +127,6 @@ func TestApprovalDuringHostedQueue(t *testing.T) {
 				return nil
 			})
 			row := m.Snapshot().PendingRequests[0]
-			id := row.RequestID
 			switch mode {
 			case "reconnect":
 				_, stop := m.Subscribe()
@@ -139,7 +144,7 @@ func TestApprovalDuringHostedQueue(t *testing.T) {
 				if mode == "reject" {
 					choice = mode
 				}
-				err := m.RespondClientRequest(id, map[string]any{"outcome": "accepted", "optionId": choice}, "")
+				err := m.RespondInteraction(answerFor(row, map[string]any{"outcome": "accepted", "optionId": choice}))
 				if (err != nil) != (mode == "failed-write" || mode == "exit") {
 					t.Fatal(err)
 				}
@@ -154,7 +159,7 @@ func TestApprovalDuringHostedQueue(t *testing.T) {
 					t.Fatal("missing answer")
 				}
 			}
-			if m.RespondClientRequest(id, nil, "again") == nil || len(got) > 0 || len(m.Snapshot().PendingRequests) > 0 {
+			if m.RespondInteraction(answerFor(row, map[string]any{"outcome": "cancelled"})) == nil || len(got) > 0 || len(m.Snapshot().PendingRequests) > 0 {
 				t.Fatal("stale interaction")
 			}
 			paused := mode == "failed-write" || mode == "cancel" || mode == "exit"
@@ -202,7 +207,7 @@ func TestClientResponseCapabilityCheckedAtClaim(t *testing.T) {
 }
 
 // A native provider can use any opaque browser ID, including the prefix used
-// by a managed driver. Unscoped compatibility replies must resolve uniquely.
+// by a managed driver. The session determines which peer receives the answer.
 type nativeInteractionFixture struct {
 	protocol.SessionStore
 	row     capri.PendingReq
@@ -210,12 +215,15 @@ type nativeInteractionFixture struct {
 }
 
 func (*nativeInteractionFixture) Info() capri.RuntimeInfo {
-	return capri.RuntimeInfo{ID: "native", Available: true}
+	return capri.RuntimeInfo{ID: "native", Available: true, Capabilities: map[string]bool{capri.ClientResponseCap: true}}
 }
 func (n *nativeInteractionFixture) Snapshot() capri.Status {
 	return capri.Status{PendingRequests: []capri.PendingReq{n.row}}
 }
-func (n *nativeInteractionFixture) RespondClientRequest(string, map[string]any, string) error {
+func (n *nativeInteractionFixture) RespondInteraction(body capri.ClientResponse) error {
+	if body.SessionID != n.row.SessionID || body.RequestID != n.row.RequestID || body.ReceivedAt != n.row.ReceivedAt || body.InteractionKind != n.row.InteractionKind {
+		return protocol.ErrNotFound
+	}
 	n.replies++
 	return nil
 }
@@ -232,22 +240,37 @@ func TestOpaqueRequestIDCollision(t *testing.T) {
 	managed := 0
 	d.get(sid).ask(protocol.Interaction{Kind: protocol.Input, AllowInput: true}, func(protocol.Answer) error { managed++; return nil })
 	_, pending, _ := m.sessions[sid].snapshot()
-	n.row = capri.PendingReq{RequestID: pending[0].RequestID, SessionID: "unrelated-native-session", ReceivedAt: 1}
-	for _, info := range m.Snapshot().Runtimes {
-		if info.ID == "native" && info.Capabilities[capri.ClientResponseCap] {
-			t.Fatal("ID-only independent store advertised scoped replies")
-		}
+	n.row = capri.PendingReq{RequestID: pending[0].RequestID, SessionID: "unrelated-native-session", ReceivedAt: 1, InteractionKind: "question"}
+	if !errors.Is(m.RespondInteraction(capri.ClientResponse{RequestID: n.row.RequestID, Error: "cancel"}), protocol.ErrInvalid) || managed != 0 || n.replies != 0 {
+		t.Fatal("unscoped response was routed")
 	}
-	if !errors.Is(m.RespondClientRequest(n.row.RequestID, nil, "cancel"), protocol.ErrNotFound) || managed != 0 || n.replies != 0 {
-		t.Fatal("ambiguous ID was routed")
-	}
-	if err := m.RespondInteraction(capri.ClientResponse{RequestID: n.row.RequestID, SessionID: sid, Error: "cancel"}); err != nil || managed != 1 || n.replies != 0 {
+	cancel := map[string]any{"outcome": "cancelled"}
+	if err := m.RespondInteraction(answerFor(pending[0], cancel)); err != nil || managed != 1 || n.replies != 0 {
 		t.Fatal(err)
 	}
-	if err := m.RespondInteraction(capri.ClientResponse{RequestID: n.row.RequestID, SessionID: n.row.SessionID, ReceivedAt: 1, InteractionKind: "question", Error: "decline"}); !errors.Is(err, protocol.ErrUnsupported) || n.replies != 0 {
-		t.Fatal("scoped response downgraded to legacy write", err)
-	}
-	if err := m.RespondClientRequest(n.row.RequestID, nil, "cancel"); err != nil || n.replies != 1 {
+	if err := m.RespondInteraction(answerFor(n.row, cancel)); err != nil || n.replies != 1 || managed != 1 {
 		t.Fatal(err)
+	}
+}
+
+func TestSelectRequiresOptionIDOrExplicitInput(t *testing.T) {
+	dir := t.TempDir()
+	d := &testDriver{kind: "custom"}
+	m := newTestManager(dir, d)
+	defer m.Shutdown()
+	sid := createForTest(t, m, d.kind, dir)
+	var got protocol.Answer
+	d.get(sid).ask(protocol.Interaction{Kind: protocol.Question, Title: "Pick", AllowInput: true,
+		Options: []protocol.Option{{ID: "opt-1", Label: "one"}}}, func(a protocol.Answer) error { got = a; return nil })
+	row := m.Snapshot().PendingRequests[0]
+	if row.InteractionKind != "select" || row.Method != "" || row.Params["interactionKind"] != nil || row.Params["deadlineAt"] != nil {
+		t.Fatal(row)
+	}
+	old := map[string]any{"outcome": "accepted", "answers": map[string]any{"Pick": []any{"one"}}}
+	if err := m.RespondInteraction(answerFor(row, old)); !errors.Is(err, protocol.ErrInvalid) {
+		t.Fatal("label-only result accepted", err)
+	}
+	if err := m.RespondInteraction(answerFor(row, map[string]any{"outcome": "accepted", "optionId": "opt-1"})); err != nil || got.OptionID != "opt-1" || got.Value != "one" {
+		t.Fatal(got, err)
 	}
 }

@@ -210,12 +210,12 @@ func (s *Server) handlePersonasDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerAgentRoutes(mux extensionRoutes) {
-	mux.HandleFunc("GET /api/agents", capri.GrokAgents, s.handleAgentsList)
-	mux.HandleFunc("POST /api/agents/default", capri.GrokAgentsManage, s.handleAgentsDefault)
-	mux.HandleFunc("POST /api/agents/toggle", capri.GrokAgentsManage, s.handleAgentsToggle)
-	mux.HandleFunc("GET /api/personas", capri.GrokPersonas, s.handlePersonasList)
-	mux.HandleFunc("POST /api/personas", capri.GrokPersonasManage, s.handlePersonasCreate)
-	mux.HandleFunc("POST /api/personas/delete", capri.GrokPersonasManage, s.handlePersonasDelete)
+	mux.HandleFunc("GET "+capri.GrokAgentsPath, capri.GrokAgents, s.handleAgentsList)
+	mux.HandleFunc("POST "+capri.GrokAgentsDefaultPath, capri.GrokAgentsManage, s.handleAgentsDefault)
+	mux.HandleFunc("POST "+capri.GrokAgentsTogglePath, capri.GrokAgentsManage, s.handleAgentsToggle)
+	mux.HandleFunc("GET "+capri.GrokPersonasPath, capri.GrokPersonas, s.handlePersonasList)
+	mux.HandleFunc("POST "+capri.GrokPersonasPath, capri.GrokPersonasManage, s.handlePersonasCreate)
+	mux.HandleFunc("POST "+capri.GrokPersonasDeletePath, capri.GrokPersonasManage, s.handlePersonasDelete)
 }
 
 func (s *Server) grokDir() (string, error) {

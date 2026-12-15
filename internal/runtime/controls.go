@@ -105,11 +105,11 @@ func (manager *Manager) SessionInfo(id string) *capri.Info {
 		return nil
 	}
 	provider, ok := owner.records.(sessionInfo)
-	if enabled, declared := owner.driver.Info().Capabilities[capri.SessionInfo]; !ok || declared && !enabled {
+	if !ok || !owner.driver.Info().Capabilities[capri.SessionInfo] {
 		return nil
 	}
 	info := provider.SessionInfo(id)
-	if info == nil || id != "" && info.SessionID != id {
+	if info == nil || info.SessionID != id {
 		return nil
 	}
 	result := *info

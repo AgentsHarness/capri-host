@@ -44,7 +44,7 @@ func (s *Server) registerStatsRoutes(mux *http.ServeMux) {
 func sessionRead(name string, read func(context.Context, string) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body capri.Target
-		if !readBody(w, r, &body) {
+		if !readBody(w, r, &body) || !requireTarget(w, body.SessionID) {
 			return
 		}
 		result, err := read(r.Context(), body.SessionID)

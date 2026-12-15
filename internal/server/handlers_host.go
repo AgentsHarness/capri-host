@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/AgentsHarness/capri-host/internal/buildinfo"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // deployment 是 FE 看到的部署形态：有 hub 地址 → hub 模式（内嵌前端跨源
@@ -22,6 +23,7 @@ func (s *Server) deployment() (mode, hubURL string) {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	snap := s.bridge.Snapshot()
+	snap.CapabilityVersion = capri.CapabilityVersion
 	snap.Mode, snap.HubURL = s.deployment()
 	snap.Workspace = s.workspaceCapabilities()
 	writeJSON(w, http.StatusOK, snap)

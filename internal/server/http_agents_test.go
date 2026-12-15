@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 func TestAgentsAndPersonasRoundTrip(t *testing.T) {
@@ -26,7 +28,7 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 	}
 
 	s := newLocalServer(t)
-	rec := getJSON(t, s, "/api/agents?cwd="+proj)
+	rec := getJSON(t, s, capri.GrokAgentsPath+"?cwd="+proj)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list %d %s", rec.Code, rec.Body.String())
 	}
@@ -56,15 +58,15 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 		}
 	}
 
-	rec = postJSON(t, s, "/api/agents/default", `{"name":"reviewer"}`)
+	rec = postJSON(t, s, capri.GrokAgentsDefaultPath, `{"name":"reviewer"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("default %d %s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, s, "/api/agents/toggle", `{"name":"explore","enabled":false}`)
+	rec = postJSON(t, s, capri.GrokAgentsTogglePath, `{"name":"explore","enabled":false}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("toggle %d %s", rec.Code, rec.Body.String())
 	}
-	rec = getJSON(t, s, "/api/agents")
+	rec = getJSON(t, s, capri.GrokAgentsPath)
 	body = decodeBody(t, rec)
 	for _, row := range body["agents"].([]any) {
 		m := row.(map[string]any)
@@ -76,12 +78,12 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 		}
 	}
 
-	rec = postJSON(t, s, "/api/personas", `{"name":"Careful","description":"slow","instructions":"think","scope":"user"}`)
+	rec = postJSON(t, s, capri.GrokPersonasPath, `{"name":"Careful","description":"slow","instructions":"think","scope":"user"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create %d %s", rec.Code, rec.Body.String())
 	}
 	created := decodeBody(t, rec)["path"].(string)
-	rec = getJSON(t, s, "/api/personas")
+	rec = getJSON(t, s, capri.GrokPersonasPath)
 	found := false
 	for _, row := range decodeBody(t, rec)["personas"].([]any) {
 		m := row.(map[string]any)
@@ -92,7 +94,7 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 	if !found {
 		t.Fatalf("persona missing: %s", rec.Body.String())
 	}
-	rec = postJSON(t, s, "/api/personas/delete", `{"path":"`+created+`"}`)
+	rec = postJSON(t, s, capri.GrokPersonasDeletePath, `{"path":"`+created+`"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete %d %s", rec.Code, rec.Body.String())
 	}
@@ -108,7 +110,7 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 	if err := os.WriteFile(bundledFile, []byte("description = \"stock\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rec = postJSON(t, s, "/api/personas/delete", `{"path":"`+bundledFile+`"}`)
+	rec = postJSON(t, s, capri.GrokPersonasDeletePath, `{"path":"`+bundledFile+`"}`)
 	if rec.Code == http.StatusOK {
 		t.Fatal("bundled persona must not delete")
 	}

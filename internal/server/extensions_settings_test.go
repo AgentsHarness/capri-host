@@ -11,11 +11,12 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/acp"
 	"github.com/AgentsHarness/capri-host/internal/config"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // newLocalServer builds a Server whose bridge never talks to a real
 // process — enough for the local-disk endpoints (/api/extensions,
-// /api/settings), which never touch the agent.
+// /api/extensions/grok/settings), which never touch the agent.
 func newLocalServer(t *testing.T) *Server {
 	t.Helper()
 	b := acp.NewBridge(acp.GrokConfig{
@@ -49,7 +50,7 @@ func withFakeGrokHome(t *testing.T) string {
 	return grok
 }
 
-// ── GET /api/extensions ─────────────────────────────────────────────
+// ── GET /api/extensions/grok/plugins ─────────────────────────────────────────────
 
 // An empty (or absent) ~/.grok yields 200 with empty arrays — never an
 // error and never null lists.
@@ -57,7 +58,7 @@ func TestExtensionsEmptyHome(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // no .grok at all
 	s := newLocalServer(t)
 
-	rec := getJSON(t, s, "/api/extensions")
+	rec := getJSON(t, s, capri.GrokPluginsPath)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -100,7 +101,7 @@ command = "echo bye"
 	os.WriteFile(filepath.Join(grok, "bundled", "skills", "bundled-skill", "SKILL.md"),
 		[]byte("# no frontmatter\n"), 0o644)
 
-	rec := getJSON(t, s, "/api/extensions")
+	rec := getJSON(t, s, capri.GrokPluginsPath)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -151,14 +152,14 @@ command = "echo bye"
 	}
 }
 
-// ── GET /api/settings ───────────────────────────────────────────────
+// ── GET /api/extensions/grok/settings ───────────────────────────────────────────────
 
 // Missing config.toml → 200 with {} (never an error, never written).
 func TestSettingsMissingFile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newLocalServer(t)
 
-	rec := getJSON(t, s, "/api/settings")
+	rec := getJSON(t, s, capri.GrokSettingsPath)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -206,7 +207,7 @@ api_key = "sk-other"
 minimal = true
 `), 0o644)
 
-	rec := getJSON(t, s, "/api/settings")
+	rec := getJSON(t, s, capri.GrokSettingsPath)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -246,7 +247,7 @@ minimal = true
 	}
 }
 
-// POST /api/settings writes only the FE-consumed [ui] scalars and
+// POST /api/extensions/grok/settings writes only the FE-consumed [ui] scalars and
 // returns the same GET payload. Other keys / sections survive.
 func TestSettingsUpdateEndpoint(t *testing.T) {
 	grok := withFakeGrokHome(t)
@@ -262,7 +263,7 @@ theme = "dark"
 default = "grok-4"
 `), 0o644)
 
-	rec := postJSON(t, s, "/api/settings", `{
+	rec := postJSON(t, s, capri.GrokSettingsPath, `{
 		"collapsed_edit_blocks": true,
 		"page_flip_on_send": false,
 		"remember_tool_approvals": true,
@@ -310,14 +311,14 @@ func TestSettingsUpdateRejectsUnknownAndEmpty(t *testing.T) {
 	withFakeGrokHome(t)
 	s := newLocalServer(t)
 
-	rec := postJSON(t, s, "/api/settings", `{}`)
+	rec := postJSON(t, s, capri.GrokSettingsPath, `{}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty: status = %d, want 400", rec.Code)
 	}
 
 	// Unknown keys get an explicit 400 up front (the struct decode would
 	// silently drop them and look like a successful no-op).
-	rec = postJSON(t, s, "/api/settings", `{"theme":"dark","yolo":true}`)
+	rec = postJSON(t, s, capri.GrokSettingsPath, `{"theme":"dark","yolo":true}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown-only: status = %d, want 400", rec.Code)
 	}
@@ -325,15 +326,15 @@ func TestSettingsUpdateRejectsUnknownAndEmpty(t *testing.T) {
 		t.Fatalf("unknown-only: error = %v, want 不允许的设置项", m["error"])
 	}
 
-	rec = postJSON(t, s, "/api/settings", `{"permission_mode":"yolo"}`)
+	rec = postJSON(t, s, capri.GrokSettingsPath, `{"permission_mode":"yolo"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad mode: status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, s, "/api/settings", `{"follow_up_behavior":"yolo"}`)
+	rec = postJSON(t, s, capri.GrokSettingsPath, `{"follow_up_behavior":"yolo"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad follow_up_behavior: status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, s, "/api/settings", `{"tool_call_density":"verbose"}`)
+	rec = postJSON(t, s, capri.GrokSettingsPath, `{"tool_call_density":"verbose"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad tool_call_density: status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
@@ -341,7 +342,7 @@ func TestSettingsUpdateRejectsUnknownAndEmpty(t *testing.T) {
 
 // POST tool_call_density writes [ui].tool_call_density, echoes it in the
 // response and in the next GET (the settings modal's selected level comes
-// from GET /api/settings). The retired keys stay untouched.
+// from GET /api/extensions/grok/settings). The retired keys stay untouched.
 func TestSettingsUpdateToolCallDensity(t *testing.T) {
 	grok := withFakeGrokHome(t)
 	s := newLocalServer(t)
@@ -353,12 +354,12 @@ group_tool_verbs = false
 `), 0o644)
 
 	// A retired key alone is not writable anymore.
-	rec := postJSON(t, s, "/api/settings", `{"group_tool_verbs":true}`)
+	rec := postJSON(t, s, capri.GrokSettingsPath, `{"group_tool_verbs":true}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("retired key: status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
 
-	rec = postJSON(t, s, "/api/settings", `{"tool_call_density":"compact-grouped"}`)
+	rec = postJSON(t, s, capri.GrokSettingsPath, `{"tool_call_density":"compact-grouped"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -381,7 +382,7 @@ group_tool_verbs = false
 		t.Errorf("config.toml missing [ui].tool_call_density:\n%s", raw)
 	}
 
-	rec = getJSON(t, s, "/api/settings")
+	rec = getJSON(t, s, capri.GrokSettingsPath)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -392,7 +393,7 @@ group_tool_verbs = false
 
 // POST follow_up_behavior writes [ui].follow_up_behavior into config.toml,
 // the POST response echoes it back, and a subsequent GET returns it too
-// (the capsule's selected state comes from GET /api/settings).
+// (the capsule's selected state comes from GET /api/extensions/grok/settings).
 func TestSettingsUpdateFollowUpBehavior(t *testing.T) {
 	grok := withFakeGrokHome(t)
 	s := newLocalServer(t)
@@ -403,7 +404,7 @@ yolo = true
 theme = "dark"
 `), 0o644)
 
-	rec := postJSON(t, s, "/api/settings", `{"follow_up_behavior":"steer"}`)
+	rec := postJSON(t, s, capri.GrokSettingsPath, `{"follow_up_behavior":"steer"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -425,7 +426,7 @@ theme = "dark"
 	}
 
 	// GET回读：胶囊选中态的数据源。
-	rec = getJSON(t, s, "/api/settings")
+	rec = getJSON(t, s, capri.GrokSettingsPath)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -434,7 +435,7 @@ theme = "dark"
 	}
 }
 
-// GET /api/settings exposes [toolset.ask_user_question] as the `toolset`
+// GET /api/extensions/grok/settings exposes [toolset.ask_user_question] as the `toolset`
 // section with only the two timeout scalars; other [toolset.*] tables are
 // shown under their own TOML path.
 func TestSettingsToolsetRead(t *testing.T) {
@@ -453,7 +454,7 @@ secret_key = "nope"
 find_bfs = true
 `), 0o644)
 
-	rec := getJSON(t, s, "/api/settings")
+	rec := getJSON(t, s, capri.GrokSettingsPath)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -479,7 +480,7 @@ find_bfs = true
 	}
 }
 
-// POST /api/settings writes [toolset.ask_user_question] timeout keys; the
+// POST /api/extensions/grok/settings writes [toolset.ask_user_question] timeout keys; the
 // POST response echoes the section and a subsequent GET reads it back.
 // Ill-typed / out-of-range / unknown values get a 400 before any write.
 func TestSettingsToolsetUpdate(t *testing.T) {
@@ -495,7 +496,7 @@ theme = "dark"
 find_bfs = true
 `), 0o644)
 
-	rec := postJSON(t, s, "/api/settings", `{
+	rec := postJSON(t, s, capri.GrokSettingsPath, `{
 		"toolset": {
 			"ask_user_question": {
 				"timeout_enabled": true,
@@ -525,7 +526,7 @@ find_bfs = true
 		}
 	}
 
-	rec = getJSON(t, s, "/api/settings")
+	rec = getJSON(t, s, capri.GrokSettingsPath)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d", rec.Code)
 	}
@@ -543,7 +544,7 @@ find_bfs = true
 		`{"toolset":{"ask_user_question":{"timeout_secs":3.5}}}`,
 		`{"toolset":{"ask_user_question":{"timeout_enabled":"yes"}}}`,
 	} {
-		rec = postJSON(t, s, "/api/settings", body)
+		rec = postJSON(t, s, capri.GrokSettingsPath, body)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status = %d, want 400", body, rec.Code)
 		}
@@ -558,7 +559,7 @@ find_bfs = true
 		`{"toolset":42}`,
 		`{"toolset":{"ask_user_question":[]}}`,
 	} {
-		rec = postJSON(t, s, "/api/settings", body)
+		rec = postJSON(t, s, capri.GrokSettingsPath, body)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status = %d, want 400", body, rec.Code)
 		}

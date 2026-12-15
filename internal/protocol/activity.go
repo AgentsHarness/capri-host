@@ -26,7 +26,7 @@ type TaskLogger interface {
 	ActivityLog(context.Context, HistorySource, string) (*capri.TaskLog, error)
 }
 type TaskKiller interface {
-	KillActivityTask(context.Context, HistorySource, string, string) (map[string]any, error)
+	KillActivityTask(context.Context, HistorySource, string, string) (capri.TaskKillResult, error)
 }
 type SubagentCanceller interface {
 	CancelActivitySubagent(context.Context, HistorySource, string) (map[string]any, error)

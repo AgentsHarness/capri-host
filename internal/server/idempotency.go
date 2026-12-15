@@ -169,53 +169,38 @@ func validIdemToken(v string, max int) bool {
 	return true
 }
 
-// Independent providers can register operations without a legacy alias.
-// Keep the existing list for standard actions and unversioned compatibility
-// routes. The two response endpoints accept different payloads.
+// Owner writes may arrive over either the direct or Hub connection.
 func idemOwnerRoute(path string) bool {
-	if strings.HasPrefix(path, capri.ExtensionPrefix) || extensionPaths[path] != "" || legacyExtensionPaths[path] != "" {
+	if strings.HasPrefix(path, capri.ExtensionPrefix) {
 		return true
 	}
 	switch path {
-	case capri.BranchPath, capri.RewindPath, capri.WorktreeResumePath, "/api/session-fork", "/api/rewind-execute",
-		capri.PromptPath, capri.CompactPath, "/api/compact", capri.CreatePath, capri.SetModelPath,
+	case capri.BranchPath, capri.RewindPath, capri.WorktreeResumePath,
+		capri.PromptPath, capri.CompactPath, capri.CreatePath, capri.SetModelPath,
 		capri.CancelPath, capri.InterjectPath, capri.QueueEditPath, capri.QueueRemovePath, capri.QueueClearPath,
 		capri.QueueReorderPath, capri.QueueInterjectPath, capri.QueueHoldEditPath, capri.QueueReleaseEditPath,
-		capri.RespondPath, "/api/permission-response":
+		capri.RespondPath, capri.HostGoalSetPath, capri.HostGoalStatusPath, capri.HostGoalPausePath, capri.HostGoalResumePath, capri.HostGoalClearPath:
 		return true
 	}
 	return false
 }
 
 func (s *idemStore) beginRequest(r *http.Request, scope, key string, body []byte) idemResult {
-	if !idemOwnerRoute(r.URL.EscapedPath()) || scope != idemScopeDirect && scope != "root" {
-		return s.begin(s.hostID, scope, key, idemFingerprint(r, body))
+	if (scope == idemScopeDirect || scope == "root") && idemOwnerRoute(r.URL.EscapedPath()) {
+		scope = "root"
+		// Match the representation produced by wire.Encode for Hub retries.
+		if encoded, err := json.Marshal(json.RawMessage(body)); err == nil {
+			body = encoded
+		}
 	}
-	other := idemScopeDirect
-	if scope == idemScopeDirect {
-		other = "root"
-	}
-	// wire.Encode compacts JSON and escapes HTML characters. Old direct
-	// writes to some of these paths were fingerprinted before that encoding.
-	var directFP string
-	if encoded, err := json.Marshal(json.RawMessage(body)); err == nil && !bytes.Equal(body, encoded) {
-		directFP = idemFingerprint(r, body)
-		body = encoded
-	}
-	return s.beginCompatible(s.hostID, scope, key, idemFingerprint(r, body), directFP, other)
+	return s.begin(s.hostID, scope, key, idemFingerprint(r, body))
 }
 
-// Hash each alias pair under the URI already used by pre-v10 journals.
-// Only replace the exact route, preserving raw query bytes and a trailing ?.
 func idemFingerprint(r *http.Request, body []byte) string {
-	target := *r.URL
-	if legacy := legacyExtensionPaths[target.EscapedPath()]; legacy != "" {
-		target.Path, target.RawPath = legacy, ""
-	}
 	h := sha256.New()
 	_, _ = h.Write([]byte(r.Method))
 	_, _ = h.Write([]byte("\n"))
-	_, _ = h.Write([]byte(target.RequestURI()))
+	_, _ = h.Write([]byte(r.URL.RequestURI()))
 	_, _ = h.Write([]byte("\n"))
 	_, _ = h.Write(body)
 	return hex.EncodeToString(h.Sum(nil))

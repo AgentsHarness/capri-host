@@ -16,8 +16,8 @@ type Driver struct {
 	*acp.Bridge
 }
 
-// LegacySessionIDs identifies the adapter for pre-Capri unqualified IDs.
-func (*Driver) LegacySessionIDs() {}
+// Grok assigns native IDs without a runtime prefix.
+func (*Driver) OpaqueSessionIDs() {}
 
 func (*Driver) CheckSessionSeeds(info capri.RuntimeInfo, servers []map[string]any, seeds ...map[string]any) error {
 	caps := info.Capabilities
@@ -44,6 +44,7 @@ func (*Driver) CheckSessionSeeds(info capri.RuntimeInfo, servers []map[string]an
 func (d *Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
 		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true, capri.Shell: true,
+			capri.ModelCatalogCap: true, capri.ClientResponseCap: true, capri.FileReferences: true,
 			capri.LiteralSlashBlock: true, capri.QueueShell: true,
 			capri.GrokAgents: true, capri.GrokAgentsManage: true, capri.GrokPersonas: true,
 			capri.GrokPersonasManage: true, capri.GrokMemory: true, capri.GrokMemoryManage: true,
@@ -66,7 +67,7 @@ func (d *Driver) Info() capri.RuntimeInfo {
 			capri.FollowUp: true, capri.Interject: true, capri.NativeFollowUpPreference: true,
 			capri.QueueEdit: true, capri.QueueRemove: true, capri.QueueReorder: true,
 			capri.QueueInterject: true, capri.QueueEditLock: true, capri.QueueClear: true,
-			capri.Billing: d.Bridge != nil, capri.GrokExtensions: true, capri.Commands: true,
+			capri.Billing: d.Bridge != nil, capri.Commands: true,
 			capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true, capri.ForkCommandClones: true,
 			capri.RewindConversation: true, capri.RewindFiles: true, capri.RewindAll: true,
 			capri.WorktreeResume: d.Bridge != nil, capri.Compact: d.Bridge != nil, capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}

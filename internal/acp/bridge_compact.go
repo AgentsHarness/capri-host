@@ -141,25 +141,22 @@ func (b *Bridge) CompactSession(ctx context.Context, id, instructions string) (m
 
 // Close, deletion and idle eviction all release the native actor. Reserve it
 // under the same lock as compaction before sending an asynchronous RPC.
-func (b *Bridge) reserveClose(id string) (string, func(), error) {
+func (b *Bridge) reserveClose(id string) (func(), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if id == "" {
-		id = b.activeSessionID
-	}
-	if id == "" {
-		return "", nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
+		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
 	}
 	if _, reserved := b.branchTargets.Load(id); reserved {
-		return "", nil, protocol.ErrBusy
+		return nil, protocol.ErrBusy
 	}
 	s := b.sessions[id]
 	if s == nil {
-		return id, func() {}, nil
+		return func() {}, nil
 	}
 	if s.compact != nil || s.switchingModel || s.historyWrite || s.closing {
-		return "", nil, protocol.ErrBusy
+		return nil, protocol.ErrBusy
 	}
 	s.closing = true
-	return id, func() { b.mu.Lock(); s.closing = false; b.mu.Unlock() }, nil
+	return func() { b.mu.Lock(); s.closing = false; b.mu.Unlock() }, nil
 }

@@ -39,23 +39,24 @@ func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.Runt
 	_, goals := driver.(protocol.Goals)
 	caps[capri.HostGoal] = info.Available && goals && caps[capri.HostGoal]
 	caps[capri.HostGoalManage] = caps[capri.HostGoal] && caps[capri.HostGoalManage]
-	legacy := m.legacy != nil && info.ID == m.legacy.Info().ID
+	grok := info.Available && info.ID == "grok" && m.opaque != nil && m.opaque.Info().ID == info.ID
 	for key, enabled := range caps {
 		if !enabled || key == capri.HostGoal || key == capri.HostGoalManage {
 			continue
 		}
-		if allowed, handled := capri.LegacyExtensionGrant(info, key, legacy); handled {
-			caps[key] = allowed
+		if key == capri.Billing {
+			caps[key] = grok && capri.NativeExtensionAllowed(info.Capabilities, capri.GrokBilling)
+			continue
+		}
+		if strings.HasPrefix(key, "grok.") {
+			caps[key] = grok && capri.NativeExtensionAllowed(info.Capabilities, key)
 			continue
 		}
 		owner, _, qualified := strings.Cut(key, ".")
 		if !qualified {
 			continue
 		}
-		granted := info.Available && owner == info.ID
-		if base := capri.NativeExtensionDependency(key); base != "" {
-			granted = granted && info.Capabilities[base]
-		}
+		granted := info.Available && owner == info.ID && capri.NativeExtensionAllowed(info.Capabilities, key)
 		caps[key] = granted && slices.ContainsFunc(m.privateExtensions[owner], func(action protocol.Extension) bool {
 			return action.Capability == key || action.Capability == key+".manage"
 		})

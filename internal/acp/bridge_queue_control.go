@@ -9,6 +9,9 @@ import (
 
 // Queue edits are ACP notifications. Only queue_changed confirms the result.
 func (b *Bridge) ControlQueue(ctx context.Context, id string, command protocol.QueueCommand) error {
+	if id == "" {
+		return protocol.ErrInvalid
+	}
 	params := map[string]any{kSessionID: id}
 	switch command.Action {
 	case "clear":
@@ -32,5 +35,8 @@ func (b *Bridge) ControlQueue(ctx context.Context, id string, command protocol.Q
 }
 
 func (b *Bridge) Interject(ctx context.Context, req capri.QueueRequest, text string) (any, error) {
+	if req.SessionID == "" {
+		return nil, protocol.ErrInvalid
+	}
 	return b.XaiCall(ctx, "x.ai/interject", map[string]any{kSessionID: req.SessionID, "text": text})
 }

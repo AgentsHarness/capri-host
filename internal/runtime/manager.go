@@ -34,14 +34,13 @@ type Manager struct {
 	defaultID         string
 	drivers           map[string]protocol.Driver
 	stores            []protocol.SessionStore
-	legacy            protocol.LegacySessions
+	opaque            protocol.OpaqueSessionStore
 	privateExtensions map[string][]protocol.Extension
 	mu                sync.RWMutex
 	identity          capri.Status
 	closed            bool
 	sessions          map[string]*session
 	activityReads     sync.Map // activityKey -> *activityRead
-	legacyQueues      sync.Map // driver ID -> observed HostQueue peer
 	residents         sync.Map // *session -> struct{}, only while a peer is attached
 	idleChanged       chan struct{}
 }
@@ -69,11 +68,11 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 		manager.registerExtensions(driver)
 		if store, ok := driver.(protocol.SessionStore); ok {
 			manager.stores = append(manager.stores, store)
-			if legacy, ok := driver.(protocol.LegacySessions); ok {
-				if manager.legacy != nil {
-					panic("multiple legacy session ID handlers")
+			if opaque, ok := store.(protocol.OpaqueSessionStore); ok {
+				if manager.opaque != nil {
+					panic("multiple opaque session ID handlers")
 				}
-				manager.legacy = legacy
+				manager.opaque = opaque
 			}
 		}
 		if info.ID == cfg.Preferred || manager.defaultID == "" {
@@ -123,36 +122,19 @@ func (manager *Manager) hostStatus() capri.Status {
 	return manager.identity
 }
 
-func (manager *Manager) RequireSession() bool {
-	if len(manager.stores) != 1 || manager.legacy == nil {
-		return true
-	}
-	for _, driver := range manager.drivers {
-		if _, store := driver.(protocol.SessionStore); !store && driver.Info().Available {
-			return true
-		}
-	}
-	return false
-}
-
-// ManagedSession is a compatibility guard for legacy private endpoints.
-// Unknown reserved IDs, conflicting IDs and other stores must all be excluded.
+// ManagedSession excludes IDs outside the bound Grok extension provider.
 func (manager *Manager) ManagedSession(id string) bool {
-	if manager.legacy == nil {
-		return true
-	}
-	if id == "" {
-		return false
-	}
 	owner, err := manager.owner(id, true)
-	return err != nil || owner.driver.Info().ID != manager.legacy.Info().ID
+	return err != nil || owner.driver.Info().ID != manager.NativeInfo().ID
 }
 
 func (manager *Manager) NativeInfo() capri.RuntimeInfo {
-	if manager.legacy == nil {
-		return capri.RuntimeInfo{}
+	if manager.opaque != nil {
+		if info := manager.opaque.Info(); info.ID == "grok" {
+			return info
+		}
 	}
-	return manager.legacy.Info()
+	return capri.RuntimeInfo{}
 }
 
 func (manager *Manager) all() []*session {
@@ -244,8 +226,10 @@ func (manager *Manager) Snapshot() capri.Status {
 
 func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 	info := driver.Info()
-	capabilities := map[string]bool{capri.SessionInfo: true, capri.SessionStats: true}
-	maps.Copy(capabilities, info.Capabilities)
+	capabilities := make(map[string]bool, len(info.Capabilities))
+	if info.Available {
+		maps.Copy(capabilities, info.Capabilities)
+	}
 	if _, store := driver.(protocol.SessionStore); store {
 		_, info := driver.(sessionInfo)
 		_, stats := driver.(sessionStats)
@@ -268,9 +252,6 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 	capabilities[capri.ClientResponseCap] = supportsClientResponse(driver, info)
 	setBranchCapabilities(driver, info.Available, capabilities)
 	setActivityCapabilities(driver, info.Available, capabilities)
-	if _, known := manager.legacyQueues.Load(info.ID); known {
-		legacyQueueDefaults(capabilities)
-	}
 	manager.filterDriverExtensions(driver, info, capabilities)
 	setQueueCapabilities(driver, info.Available, capabilities)
 	info.Capabilities = capabilities
@@ -379,7 +360,7 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 
 func (manager *Manager) HasSession(id string) bool {
 	_, err := manager.resolve(id)
-	return id != "" && err == nil
+	return err == nil
 }
 
 func (manager *Manager) SessionStateOf(id string) *capri.SessionState {

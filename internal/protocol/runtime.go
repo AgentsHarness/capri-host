@@ -115,7 +115,7 @@ type InteractionKind string
 
 const (
 	Permission InteractionKind = "permission"
-	Question   InteractionKind = "question"
+	Question   InteractionKind = "select"
 	Input      InteractionKind = "input"
 )
 

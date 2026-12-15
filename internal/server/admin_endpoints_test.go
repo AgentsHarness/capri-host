@@ -11,14 +11,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// ── POST /api/billing ───────────────────────────────────────────────
+// ── POST /api/extensions/grok/billing ───────────────────────────────────────────────
 
 func TestBillingEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/billing", `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.GrokBillingPath, `{"sessionId":"sess-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -35,7 +37,7 @@ func TestBillingEndpoint(t *testing.T) {
 	}
 
 	// No sessionId and no active session → 404 (task/list convention).
-	rec2 := postJSON(t, s, "/api/billing", `{}`)
+	rec2 := postJSON(t, s, capri.GrokBillingPath, `{}`)
 	if rec2.Code != http.StatusNotFound {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
@@ -44,12 +46,12 @@ func TestBillingEndpoint(t *testing.T) {
 	}
 }
 
-// ── POST /api/memory-flush ──────────────────────────────────────────
+// ── POST /api/extensions/grok/memory/flush ──────────────────────────────────────────
 
 func TestMemoryFlushEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/memory-flush", `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.GrokMemoryFlushPath, `{"sessionId":"sess-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -57,19 +59,19 @@ func TestMemoryFlushEndpoint(t *testing.T) {
 		t.Fatalf("resp = %s, want ok:true", rec.Body.String())
 	}
 
-	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/memory-flush", `{}`)
-	if rec2.Code != http.StatusNotFound {
+	// No sessionId and no active session → 400.
+	rec2 := postJSON(t, s, capri.GrokMemoryFlushPath, `{}`)
+	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/memory-rewrite ────────────────────────────────────────
+// ── POST /api/extensions/grok/memory/rewrite ────────────────────────────────────────
 
 func TestMemoryRewriteEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/memory-rewrite", `{"sessionId":"sess-1","rawText":"new memory","contextSummary":"ctx"}`)
+	rec := postJSON(t, s, capri.GrokMemoryRewritePath, `{"sessionId":"sess-1","rawText":"new memory","contextSummary":"ctx"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -78,24 +80,24 @@ func TestMemoryRewriteEndpoint(t *testing.T) {
 	}
 
 	// rawText is required by the agent contract — missing → 400.
-	recMissing := postJSON(t, s, "/api/memory-rewrite", `{"sessionId":"sess-1"}`)
+	recMissing := postJSON(t, s, capri.GrokMemoryRewritePath, `{"sessionId":"sess-1"}`)
 	if recMissing.Code != http.StatusBadRequest {
 		t.Fatalf("missing-rawText status = %d, body=%s", recMissing.Code, recMissing.Body.String())
 	}
 
-	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/memory-rewrite", `{"rawText":"x"}`)
-	if rec2.Code != http.StatusNotFound {
+	// No sessionId and no active session → 400.
+	rec2 := postJSON(t, s, capri.GrokMemoryRewritePath, `{"rawText":"x"}`)
+	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/memory-list ───────────────────────────────────────────
+// ── POST /api/extensions/grok/memory/list ───────────────────────────────────────────
 
 func TestMemoryListEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/memory-list", `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.GrokMemoryListPath, `{"sessionId":"sess-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -125,19 +127,19 @@ func TestMemoryListEndpoint(t *testing.T) {
 		t.Fatalf("topic entry = %v, want the title/generated passthrough", topic)
 	}
 
-	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/memory-list", `{}`)
-	if rec2.Code != http.StatusNotFound {
+	// No sessionId and no active session → 400.
+	rec2 := postJSON(t, s, capri.GrokMemoryListPath, `{}`)
+	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/memory-toggle ─────────────────────────────────────────
+// ── POST /api/extensions/grok/memory/toggle ─────────────────────────────────────────
 
 func TestMemoryToggleEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/memory-toggle", `{"sessionId":"sess-1","enabled":false}`)
+	rec := postJSON(t, s, capri.GrokMemoryTogglePath, `{"sessionId":"sess-1","enabled":false}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -154,24 +156,24 @@ func TestMemoryToggleEndpoint(t *testing.T) {
 
 	// enabled is required by the agent contract — a body without it must not
 	// be read as "off".
-	recMissing := postJSON(t, s, "/api/memory-toggle", `{"sessionId":"sess-1"}`)
+	recMissing := postJSON(t, s, capri.GrokMemoryTogglePath, `{"sessionId":"sess-1"}`)
 	if recMissing.Code != http.StatusBadRequest {
 		t.Fatalf("missing-enabled status = %d, body=%s", recMissing.Code, recMissing.Body.String())
 	}
 
-	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/memory-toggle", `{"enabled":true}`)
-	if rec2.Code != http.StatusNotFound {
+	// No sessionId and no active session → 400.
+	rec2 := postJSON(t, s, capri.GrokMemoryTogglePath, `{"enabled":true}`)
+	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/memory-dream ──────────────────────────────────────────
+// ── POST /api/extensions/grok/memory/dream ──────────────────────────────────────────
 
 func TestMemoryDreamEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/memory-dream", `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.GrokMemoryDreamPath, `{"sessionId":"sess-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -184,14 +186,14 @@ func TestMemoryDreamEndpoint(t *testing.T) {
 		t.Fatalf("result = %v, want the dream disposition passthrough", m["result"])
 	}
 
-	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/memory-dream", `{}`)
-	if rec2.Code != http.StatusNotFound {
+	// No sessionId and no active session → 400.
+	rec2 := postJSON(t, s, capri.GrokMemoryDreamPath, `{}`)
+	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/memory-forget ─────────────────────────────────────────
+// ── POST /api/extensions/grok/memory/forget ─────────────────────────────────────────
 
 func TestMemoryForgetEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
@@ -199,7 +201,7 @@ func TestMemoryForgetEndpoint(t *testing.T) {
 	// The store accepts only the digest of the bytes the client previewed: the
 	// fake agent's canned accept-digest stands in for that check.
 	body := `{"sessionId":"sess-1","path":"/ws/.grok/memory/topics/deploy-conventions.md","expectedContentHash":"` + fakeMemoryForgetHash + `"}`
-	rec := postJSON(t, s, "/api/memory-forget", body)
+	rec := postJSON(t, s, capri.GrokMemoryForgetPath, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -211,7 +213,7 @@ func TestMemoryForgetEndpoint(t *testing.T) {
 
 	// A stale digest is reported as the store's own rejection, not swallowed.
 	stale := `{"sessionId":"sess-1","path":"/ws/.grok/memory/topics/deploy-conventions.md","expectedContentHash":"` + strings.Repeat("0", 64) + `"}`
-	recStale := postJSON(t, s, "/api/memory-forget", stale)
+	recStale := postJSON(t, s, capri.GrokMemoryForgetPath, stale)
 	if recStale.Code != http.StatusOK {
 		t.Fatalf("stale status = %d, body=%s", recStale.Code, recStale.Body.String())
 	}
@@ -227,26 +229,26 @@ func TestMemoryForgetEndpoint(t *testing.T) {
 		"short hash":   `{"sessionId":"sess-1","path":"/ws/note.md","expectedContentHash":"abc123"}`,
 		"non-hex hash": `{"sessionId":"sess-1","path":"/ws/note.md","expectedContentHash":"` + strings.Repeat("z", 64) + `"}`,
 	} {
-		if rec := postJSON(t, s, "/api/memory-forget", bad); rec.Code != http.StatusBadRequest {
+		if rec := postJSON(t, s, capri.GrokMemoryForgetPath, bad); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s status = %d, body=%s", name, rec.Code, rec.Body.String())
 		}
 	}
 
-	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/memory-forget", `{"path":"/ws/note.md","expectedContentHash":"`+fakeMemoryForgetHash+`"}`)
-	if rec2.Code != http.StatusNotFound {
+	// No sessionId and no active session → 400.
+	rec2 := postJSON(t, s, capri.GrokMemoryForgetPath, `{"path":"/ws/note.md","expectedContentHash":"`+fakeMemoryForgetHash+`"}`)
+	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/toggle-plan-mode ──────────────────────────────────────
+// ── POST /api/extensions/grok/mode/toggle-plan ──────────────────────────────────────
 
 func TestTogglePlanModeEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, "/api/toggle-plan-mode", `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.GrokModeTogglePlanPath, `{"sessionId":"sess-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -274,20 +276,20 @@ func TestTogglePlanModeEndpoint(t *testing.T) {
 	}
 
 	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/toggle-plan-mode", `{}`)
+	rec2 := postJSON(t, s, capri.GrokModeTogglePlanPath, `{}`)
 	if rec2.Code != http.StatusNotFound {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/permissions-reset ─────────────────────────────────────
+// ── POST /api/extensions/grok/mode/reset ─────────────────────────────────────
 
 func TestPermissionsResetEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, "/api/permissions-reset", `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.GrokModeResetPath, `{"sessionId":"sess-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -309,13 +311,13 @@ func TestPermissionsResetEndpoint(t *testing.T) {
 	}
 
 	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, "/api/permissions-reset", `{}`)
+	rec2 := postJSON(t, s, capri.GrokModeResetPath, `{}`)
 	if rec2.Code != http.StatusNotFound {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/set-mode: permission-mode notification dispatch ───────
+// ── POST /api/extensions/grok/mode/set: permission-mode notification dispatch ───────
 
 // readRecordedNotifs polls the fake agent's notification record file until
 // it holds at least n lines, then returns them as parsed maps.
@@ -366,7 +368,7 @@ func TestSetModePermissionModeNotification(t *testing.T) {
 		{modeID: "yolo", yolo: true, auto: false, permission: "always-approve"},
 	}
 	for _, tc := range cases {
-		rec := postJSON(t, s, "/api/set-mode",
+		rec := postJSON(t, s, capri.GrokModeSetPath,
 			`{"modeId":`+strconv.Quote(tc.modeID)+`}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("set-mode %s status = %d, body=%s", tc.modeID, rec.Code, rec.Body.String())
@@ -415,7 +417,7 @@ func TestSetModePermissionModeNotification(t *testing.T) {
 	}
 }
 
-// Session-mode ids (plan) keep the legacy session/set_mode request path —
+// Session-mode ids (plan) use the native session/set_mode request path —
 // the fake agent answers it, so the endpoint still returns the agent result.
 func TestSetModePlanStillSessionSetMode(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
@@ -423,7 +425,7 @@ func TestSetModePlanStillSessionSetMode(t *testing.T) {
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, "/api/set-mode", `{"modeId":"plan","sessionId":"`+sid+`"}`)
+	rec := postJSON(t, s, capri.GrokModeSetPath, `{"modeId":"plan","sessionId":"`+sid+`"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -451,12 +453,12 @@ func TestSetModePlanStillSessionSetMode(t *testing.T) {
 	}
 }
 
-// ── GET /api/mcp/list ───────────────────────────────────────────────
+// ── GET /api/extensions/grok/mcp/list ───────────────────────────────────────────────
 
 func TestMCPListEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	req := httptest.NewRequest("GET", "http://127.0.0.1:8765/api/mcp/list", nil)
+	req := httptest.NewRequest("GET", "http://127.0.0.1:8765"+capri.GrokMCPListPath, nil)
 	rec := httptest.NewRecorder()
 	s.http.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -541,13 +543,13 @@ func TestNormalizeMCPServers(t *testing.T) {
 	}
 }
 
-// ── POST /api/mcp-toggle ────────────────────────────────────────────
+// ── POST /api/extensions/grok/mcp/toggle ────────────────────────────────────────────
 
 func TestMCPToggleEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/mcp-toggle", `{"name":"fs","enabled":true}`)
+	rec := postJSON(t, s, capri.GrokMCPTogglePath, `{"name":"fs","enabled":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -556,31 +558,31 @@ func TestMCPToggleEndpoint(t *testing.T) {
 	}
 
 	// enabled:false is legitimate — must not 400.
-	recFalse := postJSON(t, s, "/api/mcp-toggle", `{"name":"fs","enabled":false}`)
+	recFalse := postJSON(t, s, capri.GrokMCPTogglePath, `{"name":"fs","enabled":false}`)
 	if recFalse.Code != http.StatusOK {
 		t.Fatalf("enabled:false status = %d, body=%s", recFalse.Code, recFalse.Body.String())
 	}
 
 	// Missing name → 400.
-	rec2 := postJSON(t, s, "/api/mcp-toggle", `{"enabled":true}`)
+	rec2 := postJSON(t, s, capri.GrokMCPTogglePath, `{"enabled":true}`)
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("missing-name status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 
 	// Missing enabled → 400 (pointer distinguishes absent from false).
-	rec3 := postJSON(t, s, "/api/mcp-toggle", `{"name":"fs"}`)
+	rec3 := postJSON(t, s, capri.GrokMCPTogglePath, `{"name":"fs"}`)
 	if rec3.Code != http.StatusBadRequest {
 		t.Fatalf("missing-enabled status = %d, body=%s", rec3.Code, rec3.Body.String())
 	}
 }
 
-// ── POST /api/mcp-add ───────────────────────────────────────────────
+// ── POST /api/extensions/grok/mcp/add ───────────────────────────────────────────────
 
 func TestMCPAddEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/mcp-add",
+	rec := postJSON(t, s, capri.GrokMCPAddPath,
 		`{"server":{"name":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-fs"],"env":{"KEY":"v"}}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
@@ -590,25 +592,25 @@ func TestMCPAddEndpoint(t *testing.T) {
 	}
 
 	// Missing server → 400.
-	rec2 := postJSON(t, s, "/api/mcp-add", `{}`)
+	rec2 := postJSON(t, s, capri.GrokMCPAddPath, `{}`)
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("missing-server status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 
 	// Missing server.name → 400 (server object without a name is useless).
-	rec3 := postJSON(t, s, "/api/mcp-add", `{"server":{"command":"npx"}}`)
+	rec3 := postJSON(t, s, capri.GrokMCPAddPath, `{"server":{"command":"npx"}}`)
 	if rec3.Code != http.StatusBadRequest {
 		t.Fatalf("missing-name status = %d, body=%s", rec3.Code, rec3.Body.String())
 	}
 }
 
-// ── POST /api/mcp-remove ────────────────────────────────────────────
+// ── POST /api/extensions/grok/mcp/remove ────────────────────────────────────────────
 
 func TestMCPRemoveEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/mcp-remove", `{"name":"fs"}`)
+	rec := postJSON(t, s, capri.GrokMCPRemovePath, `{"name":"fs"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -617,19 +619,19 @@ func TestMCPRemoveEndpoint(t *testing.T) {
 	}
 
 	// Missing name → 400.
-	rec2 := postJSON(t, s, "/api/mcp-remove", `{}`)
+	rec2 := postJSON(t, s, capri.GrokMCPRemovePath, `{}`)
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("missing-name status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// ── POST /api/mcp-auth-trigger ──────────────────────────────────────
+// ── POST /api/extensions/grok/mcp/auth-trigger ──────────────────────────────────────
 
 func TestMCPAuthTriggerEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/mcp-auth-trigger", `{"name":"github"}`)
+	rec := postJSON(t, s, capri.GrokMCPAuthTriggerPath, `{"name":"github"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -643,7 +645,7 @@ func TestMCPAuthTriggerEndpoint(t *testing.T) {
 	}
 
 	// Missing name → 400.
-	rec2 := postJSON(t, s, "/api/mcp-auth-trigger", `{}`)
+	rec2 := postJSON(t, s, capri.GrokMCPAuthTriggerPath, `{}`)
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("missing-name status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
@@ -659,7 +661,7 @@ func TestAgentMethodUnsupportedDegradesTo200(t *testing.T) {
 	t.Setenv(ACPHostFakeAgentErrorMethod, "_x.ai/billing")
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, "/api/billing", `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.GrokBillingPath, `{"sessionId":"sess-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s — unsupported must degrade to 200", rec.Code, rec.Body.String())
 	}

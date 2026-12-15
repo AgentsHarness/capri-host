@@ -28,21 +28,10 @@ func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID    string `json:"sessionId"`
 		Instructions string `json:"customInstructions"`
-		Note         string `json:"note"`
 	}
 	if readJSON(r, &body) != nil {
 		writeProtocolError(w, protocol.ErrInvalid)
 		return
-	}
-	if r.URL.Path == "/api/compact" {
-		body.Instructions = body.Note
-		if body.SessionID == "" {
-			body.SessionID = s.grok.ActiveSessionID()
-			if body.SessionID == "" {
-				writeProtocolError(w, protocol.ErrNotFound)
-				return
-			}
-		}
 	}
 	if strings.TrimSpace(body.SessionID) == "" {
 		writeProtocolError(w, protocol.ErrInvalid)

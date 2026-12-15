@@ -3,6 +3,8 @@ package server
 import (
 	"path/filepath"
 	"testing"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // http_ext_mcp_test.go — MCP 直通端点测试。
@@ -12,15 +14,15 @@ func TestMCPTypedEndpoints(t *testing.T) {
 	createActiveSession(t, s)
 
 	// setup：camelCase wire（sessionId/serverName/values）。
-	rec := postJSON(t, s, "/api/mcp/setup", `{"serverName":"fs","values":{"token":"x"}}`)
+	rec := postJSON(t, s, capri.GrokMCPSetupPath, `{"serverName":"fs","values":{"token":"x"}}`)
 	wantOK(t, rec)
 
 	// toggle-tool：snake wire（session_id/server_name/tool_name/enabled）。
-	rec = postJSON(t, s, "/api/mcp/toggle-tool", `{"serverName":"fs","toolName":"read","enabled":true}`)
+	rec = postJSON(t, s, capri.GrokMCPToggleToolPath, `{"serverName":"fs","toolName":"read","enabled":true}`)
 	wantOK(t, rec)
 
 	// call：camelCase wire（server/tool/arguments）。
-	rec = postJSON(t, s, "/api/mcp/call", `{"server":"fs","tool":"read","arguments":{"path":"/ws"}}`)
+	rec = postJSON(t, s, capri.GrokMCPCallPath, `{"server":"fs","tool":"read","arguments":{"path":"/ws"}}`)
 	wantOK(t, rec)
 }
 
@@ -32,7 +34,7 @@ func TestMCPCallDefaultsActiveSession(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/mcp/call", `{"server":"jxust-yqlx","tool":"adminConfig"}`)
+	rec := postJSON(t, s, capri.GrokMCPCallPath, `{"server":"jxust-yqlx","tool":"adminConfig"}`)
 	wantOK(t, rec)
 	var last map[string]any
 	for _, m := range readRecordedRequests(t, recordPath) {
@@ -58,7 +60,7 @@ func TestMCPReadResourceDefaultsActiveSession(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/mcp/read-resource", `{"server":"fs","uri":"file:///a"}`)
+	rec := postJSON(t, s, capri.GrokMCPReadResourcePath, `{"server":"fs","uri":"file:///a"}`)
 	wantOK(t, rec)
 	var last map[string]any
 	for _, m := range readRecordedRequests(t, recordPath) {

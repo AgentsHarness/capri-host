@@ -391,7 +391,7 @@ func TestHostConfigGetAndPost(t *testing.T) {
 	}
 }
 
-func TestDetectGrokEndpoint(t *testing.T) {
+func TestDetectRuntimeEndpoint(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	grok := filepath.Join(tmpHome, ".local", "bin", "grok")
@@ -403,7 +403,13 @@ func TestDetectGrokEndpoint(t *testing.T) {
 	}
 
 	s := newControlServer(t)
-	rec := postControlJSON(t, s, "/api/host/detect-grok", `{}`)
+	const path = "/api/host/detect-runtime"
+	for _, body := range []string{`{}`, `{"target":"/bin/sh"}`} {
+		if rec := postControlJSON(t, s, path, body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid runtime target %s: %d", body, rec.Code)
+		}
+	}
+	rec := postControlJSON(t, s, path, `{"target":"grok"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}

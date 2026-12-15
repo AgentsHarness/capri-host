@@ -2,9 +2,11 @@ package server
 
 import (
 	"testing"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-func TestExtSkillsSubagentEndpoints(t *testing.T) {
+func TestExtSkillsEndpoints(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
@@ -12,10 +14,9 @@ func TestExtSkillsSubagentEndpoints(t *testing.T) {
 		path string
 		body string
 	}{
-		{"/api/skills/list", `{}`},
-		{"/api/skills/reset", `{"cwd":"/ws"}`},
-		{"/api/skills/config", `{"cwd":"/ws"}`},
-		{"/api/subagent/get", `{"subagentId":"sub-1","block":true,"timeoutMs":5000}`},
+		{capri.GrokSkillsListPath, `{}`},
+		{capri.GrokSkillsResetPath, `{"cwd":"/ws"}`},
+		{capri.GrokSkillsConfigPath, `{"cwd":"/ws"}`},
 	}
 	for _, c := range cases {
 		rec := postJSON(t, s, c.path, c.body)

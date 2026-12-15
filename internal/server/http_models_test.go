@@ -12,6 +12,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/acp"
 	"github.com/AgentsHarness/capri-host/internal/config"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // newFakeAgentServerWithGrokHome builds a fake-agent server whose bridge
@@ -45,7 +46,7 @@ func TestSetDefaultModelEndpoint(t *testing.T) {
 	s, _, path := newFakeAgentServerWithGrokHome(t)
 	sid := createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/set-default-model", fmt.Sprintf(`{"modelId":"deepseek-v4-flash-go","reasoningEffort":"max","sessionId":%q}`, sid))
+	rec := postJSON(t, s, capri.GrokModelsSetDefaultPath, fmt.Sprintf(`{"modelId":"deepseek-v4-flash-go","reasoningEffort":"max","sessionId":%q}`, sid))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -62,7 +63,7 @@ func TestSetDefaultModelEndpoint(t *testing.T) {
 
 func TestSetDefaultModelEndpointRejectsEmptyModel(t *testing.T) {
 	s, _, _ := newFakeAgentServerWithGrokHome(t)
-	rec := postJSON(t, s, "/api/set-default-model", `{"modelId":""}`)
+	rec := postJSON(t, s, capri.GrokModelsSetDefaultPath, `{"modelId":""}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
@@ -76,7 +77,7 @@ func TestSetDefaultModelWithoutSessionPersistsOnly(t *testing.T) {
 	s, _, path := newFakeAgentServerWithGrokHome(t)
 	createActiveSession(t, s)
 
-	rec := postJSON(t, s, "/api/set-default-model", `{"modelId":"m1","reasoningEffort":"max"}`)
+	rec := postJSON(t, s, capri.GrokModelsSetDefaultPath, `{"modelId":"m1","reasoningEffort":"max"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -100,7 +101,7 @@ func TestCustomModelsEndpoints(t *testing.T) {
 	s, b, path := newFakeAgentServerWithGrokHome(t)
 
 	// 初始为空。
-	rec := postJSON(t, s, "/api/custom-models", `{}`)
+	rec := postJSON(t, s, capri.GrokModelsListPath, `{}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -111,13 +112,13 @@ func TestCustomModelsEndpoints(t *testing.T) {
 	}
 
 	// 必填校验。
-	rec = postJSON(t, s, "/api/custom-model", `{"id":"m1","values":{"base_url":"https://x"}}`)
+	rec = postJSON(t, s, capri.GrokModelsUpsertPath, `{"id":"m1","values":{"base_url":"https://x"}}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing slug status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
 
 	// 新增。
-	rec = postJSON(t, s, "/api/custom-model", `{"id":"m1","values":{"model":"m1","base_url":"https://api.example.com/v1","name":"M1","context_window":200000}}`)
+	rec = postJSON(t, s, capri.GrokModelsUpsertPath, `{"id":"m1","values":{"model":"m1","base_url":"https://api.example.com/v1","name":"M1","context_window":200000}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("upsert status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -126,7 +127,7 @@ func TestCustomModelsEndpoints(t *testing.T) {
 	}
 
 	// 列表包含新条目。
-	rec = postJSON(t, s, "/api/custom-models", `{}`)
+	rec = postJSON(t, s, capri.GrokModelsListPath, `{}`)
 	m = decodeBody(t, rec)
 	models, _ = m["models"].([]any)
 	if len(models) != 1 {
@@ -138,7 +139,7 @@ func TestCustomModelsEndpoints(t *testing.T) {
 	}
 
 	// 删除（非默认 → defaultCleared=false）。
-	rec = postJSON(t, s, "/api/custom-model-delete", `{"id":"m1"}`)
+	rec = postJSON(t, s, capri.GrokModelsDeletePath, `{"id":"m1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -156,11 +157,11 @@ func TestCustomModelsEndpoints(t *testing.T) {
 	if err := b.SetDefaultModelConfig("m2", "max"); err != nil {
 		t.Fatalf("SetDefaultModelConfig: %v", err)
 	}
-	rec = postJSON(t, s, "/api/custom-model", `{"id":"m2","values":{"model":"m2","base_url":"https://api.example.com/v2"}}`)
+	rec = postJSON(t, s, capri.GrokModelsUpsertPath, `{"id":"m2","values":{"model":"m2","base_url":"https://api.example.com/v2"}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("upsert m2 status = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, s, "/api/custom-model-delete", `{"id":"m2"}`)
+	rec = postJSON(t, s, capri.GrokModelsDeletePath, `{"id":"m2"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete m2 status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -172,13 +173,13 @@ func TestCustomModelsEndpoints(t *testing.T) {
 	}
 }
 
-// ── POST /api/model-filters / /api/set-model-filters：目录过滤名单 ──
+// ── POST /api/extensions/grok/models/filters / /api/extensions/grok/models/set-filters：目录过滤名单 ──
 
 func TestModelFiltersEndpoints(t *testing.T) {
 	s, b, path := newFakeAgentServerWithGrokHome(t)
 
 	// 初始为空数组而不是 null：FE 侧直接把它当数组渲染。
-	rec := postJSON(t, s, "/api/model-filters", `{}`)
+	rec := postJSON(t, s, capri.GrokModelsFiltersPath, `{}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -194,7 +195,7 @@ func TestModelFiltersEndpoints(t *testing.T) {
 	if err := b.SetDefaultModelConfig("cc-ds", ""); err != nil {
 		t.Fatalf("SetDefaultModelConfig: %v", err)
 	}
-	rec = postJSON(t, s, "/api/set-model-filters", `{"hidden":[" grok-* "],"disabled":["grok-4.7","grok-4.7"]}`)
+	rec = postJSON(t, s, capri.GrokModelsSetFiltersPath, `{"hidden":[" grok-* "],"disabled":["grok-4.7","grok-4.7"]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("set status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -213,7 +214,7 @@ func TestModelFiltersEndpoints(t *testing.T) {
 	}
 
 	// 读回：与刚写入的一致，供 FE 回填。
-	m = decodeBody(t, postJSON(t, s, "/api/model-filters", `{}`))
+	m = decodeBody(t, postJSON(t, s, capri.GrokModelsFiltersPath, `{}`))
 	hidden, _ := m["hidden"].([]any)
 	disabled, _ := m["disabled"].([]any)
 	if len(hidden) != 1 || hidden[0] != "grok-*" {
@@ -224,7 +225,7 @@ func TestModelFiltersEndpoints(t *testing.T) {
 	}
 
 	// 只传 hidden=[]：清掉 hidden，没传的 disabled 保持原样（不是整体替换）。
-	rec = postJSON(t, s, "/api/set-model-filters", `{"hidden":[]}`)
+	rec = postJSON(t, s, capri.GrokModelsSetFiltersPath, `{"hidden":[]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("clear status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -243,11 +244,11 @@ func TestSetModelFiltersRejectsBadInput(t *testing.T) {
 		t.Fatalf("SetDefaultModelConfig: %v", err)
 	}
 	// 两个键都没传：没有要改的东西 → 400，而不是白重载一次。
-	if rec := postJSON(t, s, "/api/set-model-filters", `{}`); rec.Code != http.StatusBadRequest {
+	if rec := postJSON(t, s, capri.GrokModelsSetFiltersPath, `{}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("empty body status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
 	// 未闭合的 glob 会让 grok 侧整份名单静默失效，必须挡在写入之前。
-	rec := postJSON(t, s, "/api/set-model-filters", `{"disabled":["grok-4.7["]}`)
+	rec := postJSON(t, s, capri.GrokModelsSetFiltersPath, `{"disabled":["grok-4.7["]}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad glob status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}

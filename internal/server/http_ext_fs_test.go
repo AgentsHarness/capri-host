@@ -2,11 +2,13 @@ package server
 
 import (
 	"testing"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// http_ext_fs_test.go — 文件系统 / 检索端点测试。
+// http_ext_fs_test.go — 文件系统端点测试。
 
-func TestExtFSSearchEndpoints(t *testing.T) {
+func TestExtFSEndpoints(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
@@ -14,11 +16,8 @@ func TestExtFSSearchEndpoints(t *testing.T) {
 		path string
 		body string
 	}{
-		{"/api/fs/write-file", `{"path":"/ws/a.txt","content":"hi","createDirs":true}`},
-		{"/api/fs/delete-file", `{"path":"/ws/a.txt"}`},
-		{"/api/search/fuzzy/open", `{"cwd":"/ws","root":"src","hidden":true,"meta":{"routing":1}}`},
-		{"/api/search/fuzzy/change", `{"searchId":"sr-1","query":"foo","dirsOnly":true,"limit":10}`},
-		{"/api/search/fuzzy/close", `{"searchId":"sr-1"}`},
+		{capri.GrokFSWriteFilePath, `{"path":"/ws/a.txt","content":"hi","createDirs":true}`},
+		{capri.GrokFSDeleteFilePath, `{"path":"/ws/a.txt"}`},
 	}
 	for _, c := range cases {
 		rec := postJSON(t, s, c.path, c.body)

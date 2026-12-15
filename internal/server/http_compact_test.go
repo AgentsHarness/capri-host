@@ -70,7 +70,6 @@ func TestCompactAcrossBackends(t *testing.T) {
 	for _, tc := range []struct{ path, body, session, field, note string }{
 		{capri.CompactPath, `{"sessionId":"` + id + `","customInstructions":"retain <names>"}`, id, "userContext", "retain <names>"},
 		{capri.CompactPath, `{"sessionId":"` + id + `"}`, id, "userContext", ""},
-		{"/api/compact", `{"note":"old"}`, id, "userContext", "old"},
 		{capri.CompactPath, `{"sessionId":"` + other + `","customInstructions":"keep this"}`, other, "summary", "keep this"},
 	} {
 		events, unsub := host.Subscribe()

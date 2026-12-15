@@ -167,20 +167,34 @@ func (b *Bridge) ActivityLog(ctx context.Context, src protocol.HistorySource, id
 	return nil, protocol.ErrNotFound
 }
 
-func (b *Bridge) KillActivityTask(ctx context.Context, src protocol.HistorySource, id, source string) (map[string]any, error) {
+func (b *Bridge) KillActivityTask(ctx context.Context, src protocol.HistorySource, id, source string) (capri.TaskKillResult, error) {
 	rows, err := b.ActivityTasks(ctx, src)
 	if err != nil {
-		return nil, err
+		return capri.TaskKillResult{}, err
 	}
 	for _, t := range rows.Items {
-		if t.TaskID == id {
-			return b.TaskKill(ctx, src.ID, id, source)
+		if t.TaskID != id {
+			continue
 		}
+		raw, err := b.TaskKill(ctx, src.ID, id, source)
+		if err != nil {
+			return capri.TaskKillResult{}, err
+		}
+		data, err := nativeResult(raw)
+		if err != nil {
+			return capri.TaskKillResult{}, err
+		}
+		result := capri.TaskKillResult{TaskID: fieldText(data, "taskId", "task_id"), Outcome: fieldText(data, "outcome")}
+		owner := fieldText(data, "owner_session_id", "ownerSessionId", "session_id", "sessionId")
+		if !result.ValidFor(id) || owner != "" && owner != src.ID {
+			return capri.TaskKillResult{}, protocol.ErrConflict
+		}
+		return result, nil
 	}
 	if rows.Partial {
-		return nil, protocol.ErrConflict
+		return capri.TaskKillResult{}, protocol.ErrConflict
 	}
-	return map[string]any{"taskId": id, "outcome": "not_found"}, nil
+	return capri.TaskKillResult{TaskID: id, Outcome: "not_found"}, nil
 }
 
 func (b *Bridge) CancelActivitySubagent(ctx context.Context, src protocol.HistorySource, id string) (map[string]any, error) {

@@ -13,7 +13,6 @@ type GrokAPI interface {
 	permissionAPI
 	modelAPI
 	mcpAPI
-	taskAPI
 	statsAPI
 	miscAPI
 	extAPI
@@ -24,14 +23,9 @@ type lifecycleAPI interface {
 }
 
 type sessionAPI interface {
-	ForkSession(ctx context.Context, sessionID string, params map[string]any) (map[string]any, error)
 	SessionPlan(sessionID, cwd string) (string, bool)
-	SessionRunningTasks(sessionID, cwd string) ([]grokapi.TaskEvent, error)
-	DetachedRunningTasks(ctx context.Context, sessionID, cwd string) []grokapi.TaskEvent
 	SubagentMessage(ctx context.Context, sessionID, agentAddress string, queue bool, content []any) (map[string]any, error)
 	ActiveSessionID() string
-	RewindPoints(ctx context.Context, sessionID string) (map[string]any, error)
-	RewindExecute(ctx context.Context, sessionID string, targetIndex int, mode string) (map[string]any, error)
 	SchedulerDelete(ctx context.Context, sessionID, taskID string) (map[string]any, error)
 }
 
@@ -41,7 +35,6 @@ type permissionAPI interface {
 }
 
 type modelAPI interface {
-	SetConfigOption(ctx context.Context, sessionID, configID, value string) (any, error)
 	SetMode(ctx context.Context, sessionID, modeID string) (map[string]any, error)
 	TogglePlanMode(ctx context.Context, sessionID string) (map[string]any, error)
 	SetDefaultModelConfig(modelID, effort string) error
@@ -59,13 +52,6 @@ type mcpAPI interface {
 	MCPDelete(ctx context.Context, name string) (map[string]any, error)
 	MCPToggle(ctx context.Context, name string, enabled bool) (map[string]any, error)
 	MCPAuthTrigger(ctx context.Context, name string) (map[string]any, error)
-}
-
-type taskAPI interface {
-	TaskList(ctx context.Context, sessionID ...string) (map[string]any, error)
-	TaskKill(ctx context.Context, sessionID, taskID, source string) (map[string]any, error)
-	TaskLog(sessionID, cwd, taskID string) (*grokapi.TaskLog, error)
-	SubagentCancel(ctx context.Context, sessionID, subagentID string) (map[string]any, error)
 }
 
 type statsAPI interface {

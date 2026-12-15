@@ -1,10 +1,7 @@
 package server
 
 import (
-	"encoding/json"
-	capri "github.com/AgentsHarness/capri-hub/wire/session"
 	"net/http"
-	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
@@ -62,62 +59,5 @@ func gitRootParams(cwd string) map[string]any {
 // 填活动会话（无会话时 XaiCall 返回 404 → writeAgentError 透传）。
 // key 是该方法要求的 wire 键（"sessionId" 或 snake 的 "session_id"）。
 func sessionKey(key, sid string) map[string]any {
-	if sid != "" {
-		return map[string]any{key: sid}
-	}
-	return map[string]any{key: ""}
-}
-
-// ── 通用直通 ──────────────────────────────────────────────────────────
-
-// handleXaiCall — POST /api/xai-call {method, params?} → XaiCall。
-// method 形如 "x.ai/foo"；params 缺省时空 map；成功返回 {ok:true, result:<原始 result>}。
-func (s *Server) handleXaiCall(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Method string         `json:"method"`
-		Params map[string]any `json:"params"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	if body.Method == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 method"})
-		return
-	}
-	// Retain the tested state query. Never dispatch a caller-supplied method.
-	if method := strings.TrimPrefix(body.Method, "_"); method != "x.ai/session/state" {
-		if (strings.HasPrefix(method, "x.ai/git/") || strings.HasPrefix(method, "x.ai/fs/")) && !s.workspaceWriteAllowed(w, true) {
-			return
-		}
-		writeProtocolError(w, protocol.ErrUnsupported)
-		return
-	}
-	var target extensionTarget
-	data, err := json.Marshal(body.Params)
-	if err != nil || json.Unmarshal(data, &target) != nil {
-		writeProtocolError(w, protocol.ErrInvalid)
-		return
-	}
-	if target.ID == "" {
-		target.ID = target.LegacyID
-	}
-	if s.grok == nil {
-		writeProtocolError(w, protocol.ErrUnsupported)
-		return
-	}
-	if target.ID == "" {
-		target.ID = target.SourceID
-	}
-	if target.ID == "" {
-		target.ID = s.grok.ActiveSessionID()
-	}
-	if err := s.checkNativeTarget(target, capri.GrokSessions, false); err != nil {
-		writeProtocolError(w, err)
-		return
-	}
-	params := map[string]any{"sessionId": target.ID}
-	if target.Cwd != "" {
-		params["cwd"] = target.Cwd
-	}
-	s.xaiCall(w, r, "x.ai/session/state", params)
+	return map[string]any{key: sid}
 }

@@ -11,7 +11,7 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// Single-store cursors stay opaque and byte-for-byte compatible. With several
+// Single-store cursors stay opaque. With several
 // catalogs, advance only stores that returned a continuation on the last page.
 func (manager *Manager) storeList(ctx context.Context, opts capri.ListSessionsOpts) ([]any, string, map[string]any, error) {
 	var previous map[string]string
@@ -21,8 +21,6 @@ func (manager *Manager) storeList(ctx context.Context, opts capri.ListSessionsOp
 			if err != nil || json.Unmarshal(raw, &previous) != nil || len(previous) == 0 {
 				return nil, "", nil, protocol.ErrInvalid
 			}
-		} else if manager.legacy != nil {
-			previous = map[string]string{manager.legacy.Info().ID: opts.Cursor}
 		} else {
 			return nil, "", nil, protocol.ErrInvalid
 		}

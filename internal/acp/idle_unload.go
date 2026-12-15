@@ -234,7 +234,7 @@ func (b *Bridge) unloadResident(ctx context.Context, sessionID string) error {
 		return nil
 	}
 
-	_, release, err := b.reserveClose(sessionID)
+	release, err := b.reserveClose(sessionID)
 	if err != nil {
 		return err
 	}

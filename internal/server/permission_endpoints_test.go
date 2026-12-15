@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,6 +18,7 @@ func TestClientResponsePermissionIdentityAndSingleClaim(t *testing.T) {
 	for _, test := range []struct {
 		name, result, native string
 	}{
+		{"once", `{"outcome":"accepted","optionId":"allow-once"}`, `{"outcome":{"outcome":"selected","optionId":"allow-once"}}`},
 		{"command", `{"outcome":"accepted","optionId":"allow-always-command","scope":{"commandParts":["gh","api"],"isGlob":false}}`, `{"outcome":{"outcome":"selected","optionId":"allow-always-command"},"_meta":{"command_parts":["gh","api"],"is_glob":false}}`},
 		{"followup", `{"outcome":"cancelled","followupMessage":"revise"}`, `{"outcome":{"outcome":"selected","optionId":"reject-once"},"_meta":{"followup_message":"revise"}}`},
 		{"cancel", `{"outcome":"cancelled"}`, `{"outcome":{"outcome":"cancelled"}}`},
@@ -39,22 +39,26 @@ func TestClientResponsePermissionIdentityAndSingleClaim(t *testing.T) {
 					t.Fatalf("%s: got %d %s, want %d", body, rec.Code, rec.Body, want)
 				}
 			}
+			for _, fields := range []string{``, `,"result":{},"error":"failed"`, `,"result":null`} {
+				invalid := fmt.Sprintf(`{"sessionId":%q,"requestId":%q,"receivedAt":%d,"interactionKind":"permission"%s}`, sid, id, stamp, fields)
+				if rec := postJSON(t, s, capri.RespondPath, invalid); rec.Code != 400 {
+					t.Fatalf("invalid result/error: %s returned %d", invalid, rec.Code)
+				}
+			}
 			post("", "permission", stamp, test.result, 400)
+			post(sid, "", stamp, test.result, 400)
 			post(sid, "permission", 0, test.result, 400)
 			post(other, "permission", stamp, test.result, 404)
 			post(sid, "permission", stamp+1, test.result, 404)
 			post(sid, "question", stamp, test.result, 400)
 			mixed := fmt.Sprintf(`{"sessionId":%q,"requestId":%q,"receivedAt":%d,"interactionKind":"permission","cancelled":true,"result":%s}`, sid, id, stamp, test.result)
 			if rec := postJSON(t, s, capri.RespondPath, mixed); rec.Code != 400 {
-				t.Fatalf("mixed legacy and standard reply accepted: %d", rec.Code)
+				t.Fatalf("unexpected top-level cancellation accepted: %d", rec.Code)
 			}
 			post(sid, "permission", stamp, `{"outcome":"accepted","optionId":"allow-once","scope":{"unknown":true}}`, 400)
 			post(sid, "permission", stamp, `{"outcome":"accepted","optionId":"allow-once","cancelled":true}`, 400)
 			post(sid, "permission", stamp, test.result, 200)
 			post(sid, "permission", stamp, test.result, 404)
-			if rec := postJSON(t, s, "/api/permission-response", fmt.Sprintf(`{"requestId":%q,"optionId":"allow-once"}`, id)); rec.Code != 404 {
-				t.Fatalf("legacy replay status = %d", rec.Code)
-			}
 			lines := readRecordedResponses(t, path)
 			var want map[string]any
 			if err := json.Unmarshal([]byte(test.native), &want); err != nil || len(lines) != 1 || !reflect.DeepEqual(lines[0]["result"], want) {
@@ -102,124 +106,4 @@ func readRecordedResponses(t *testing.T, path string) []map[string]any {
 	}
 	t.Fatalf("fake agent never recorded a permission response in %s", path)
 	return nil
-}
-
-// ── POST /api/permission-response: scope meta round-trip ─────────────
-
-// A Selected reply with a bash scope must reach the agent as
-// result = {outcome:{outcome:"selected",optionId}, _meta:{command_parts,
-// is_glob}} — the exact wire shape the TUI sends for BashCommandSelectedTerms.
-func TestPermissionResponseScopeMetaRoundTrip(t *testing.T) {
-	t.Setenv(ACPHostFakeAgentEmitPermission, "1")
-	recordPath := filepath.Join(t.TempDir(), "responses.jsonl")
-	t.Setenv(ACPHostFakeAgentRecord, recordPath)
-	s, b := newFakeAgentServer(t)
-
-	// Boot + create a session; the fake agent emits a permission request
-	// right after answering session/new.
-	rec := postJSON(t, s, "/api/session", `{"cwd":"/tmp"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/api/session status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	reqID := waitPendingPermission(t, b)
-
-	rec2 := postJSON(t, s, "/api/permission-response",
-		fmt.Sprintf(`{"requestId":%q,"optionId":"allow-always-command","scope":{"commandParts":["gh","api"],"isGlob":false}}`, reqID))
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec2.Code, rec2.Body.String())
-	}
-
-	lines := readRecordedResponses(t, recordPath)
-	if len(lines) != 1 {
-		t.Fatalf("recorded %d lines, want 1: %v", len(lines), lines)
-	}
-	res, _ := lines[0]["result"].(map[string]any)
-	outcome, _ := res["outcome"].(map[string]any)
-	if outcome["outcome"] != "selected" || outcome["optionId"] != "allow-always-command" {
-		t.Fatalf("outcome = %v, want selected/allow-always-command", outcome)
-	}
-	meta, ok := res["_meta"].(map[string]any)
-	if !ok {
-		t.Fatalf("result = %v, want _meta (wire key `_meta`)", res)
-	}
-	parts, _ := meta["command_parts"].([]any)
-	if len(parts) != 2 || parts[0] != "gh" || parts[1] != "api" {
-		t.Errorf("command_parts = %v, want [gh api]", meta["command_parts"])
-	}
-	if meta["is_glob"] != false {
-		t.Errorf("is_glob = %v, want false", meta["is_glob"])
-	}
-}
-
-// ── POST /api/permission-response: followup message round-trip ────────
-
-// A cancelled reply with a followupMessage must reach the agent as the TUI's
-// followup dispatch: Selected on the request's RejectOnce option with
-// _meta:{followup_message} — the only branch the agent reads followup text
-// from. The HTTP body's optional fields are parsed and forwarded untouched.
-func TestPermissionResponseFollowupRoundTrip(t *testing.T) {
-	t.Setenv(ACPHostFakeAgentEmitPermission, "1")
-	recordPath := filepath.Join(t.TempDir(), "responses.jsonl")
-	t.Setenv(ACPHostFakeAgentRecord, recordPath)
-	s, b := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/session", `{"cwd":"/tmp"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/api/session status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	reqID := waitPendingPermission(t, b)
-
-	rec2 := postJSON(t, s, "/api/permission-response",
-		fmt.Sprintf(`{"requestId":%q,"cancelled":true,"followupMessage":"不要这么做"}`, reqID))
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec2.Code, rec2.Body.String())
-	}
-
-	lines := readRecordedResponses(t, recordPath)
-	if len(lines) != 1 {
-		t.Fatalf("recorded %d lines, want 1: %v", len(lines), lines)
-	}
-	res, _ := lines[0]["result"].(map[string]any)
-	outcome, _ := res["outcome"].(map[string]any)
-	if outcome["outcome"] != "selected" || outcome["optionId"] != "reject-once" {
-		t.Fatalf("outcome = %v, want selected/reject-once (TUI followup semantics)", outcome)
-	}
-	meta, _ := res["_meta"].(map[string]any)
-	if meta["followup_message"] != "不要这么做" {
-		t.Errorf("followup_message = %v, want 不要这么做", meta["followup_message"])
-	}
-}
-
-// Legacy compatibility: a response without scope/followupMessage must not
-// gain a _meta key on the wire (byte-identical to the old behavior).
-func TestPermissionResponseLegacyNoMeta(t *testing.T) {
-	t.Setenv(ACPHostFakeAgentEmitPermission, "1")
-	recordPath := filepath.Join(t.TempDir(), "responses.jsonl")
-	t.Setenv(ACPHostFakeAgentRecord, recordPath)
-	s, b := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/session", `{"cwd":"/tmp"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/api/session status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	reqID := waitPendingPermission(t, b)
-
-	rec2 := postJSON(t, s, "/api/permission-response",
-		fmt.Sprintf(`{"requestId":%q,"optionId":"allow-once"}`, reqID))
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec2.Code, rec2.Body.String())
-	}
-
-	lines := readRecordedResponses(t, recordPath)
-	if len(lines) != 1 {
-		t.Fatalf("recorded %d lines, want 1: %v", len(lines), lines)
-	}
-	res, _ := lines[0]["result"].(map[string]any)
-	outcome, _ := res["outcome"].(map[string]any)
-	if outcome["outcome"] != "selected" || outcome["optionId"] != "allow-once" {
-		t.Fatalf("outcome = %v, want selected/allow-once", outcome)
-	}
-	if _, has := res["_meta"]; has {
-		t.Errorf("result = %v, want no _meta without scope/followup", res)
-	}
 }

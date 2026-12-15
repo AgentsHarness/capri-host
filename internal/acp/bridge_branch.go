@@ -23,9 +23,6 @@ func (b *Bridge) reserveHistory(id, cwd string) (protocol.HistorySource, func(),
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var source protocol.HistorySource
-	if id == "" {
-		id = b.activeSessionID
-	}
 	s := b.sessions[id]
 	if s == nil || cwd != "" && s.Cwd != cwd {
 		return source, nil, &HTTPError{Code: 404, Msg: "暂无活动会话或工作目录不匹配"}
@@ -91,7 +88,7 @@ func (b *Bridge) nativeTimeline(source protocol.HistorySource) (*normalizedHisto
 	if !safeSessionID(source.ID) || source.ID == "." || !filepath.IsAbs(source.Cwd) {
 		return nil, protocol.ErrInvalid
 	}
-	// ForkSession uses the surviving *file* order. Do not scan other workspaces
+	// Grok forks use the surviving *file* order. Do not scan other workspaces
 	// for a similarly named session or infer ordinals from projected chunks.
 	lines, err := readUpdateLineMeta(sessionUpdatesFile(b.grokHome(), source.Cwd, source.ID), true)
 	if err != nil {
@@ -182,21 +179,21 @@ func (b *Bridge) Branch(ctx context.Context, source protocol.HistorySource, acti
 		return out, err
 	}
 	defer release()
-	params := map[string]any{}
 	view, err := b.nativeTimeline(current)
 	if err != nil {
 		return out, err
 	}
 	expected := len(view.promptStarts)
+	var target *int
 	if action == "fork" {
 		index, err := view.locate(current, entryID)
 		if err != nil {
 			return out, err
 		}
-		params["targetPromptIndex"] = uint64(index)
+		target = &index
 		expected = index + 1
 	}
-	res, err := b.forkNative(ctx, current, params, view)
+	res, err := b.forkNative(ctx, current, target, view)
 	if err != nil {
 		return out, err
 	}
@@ -214,62 +211,28 @@ func (b *Bridge) Branch(ctx context.Context, source protocol.HistorySource, acti
 	return out, nil
 }
 
-// The legacy endpoint accepts a native, zero-based inclusive index. Its
-// other parameters are preserved, but may never replace the source ID.
-func (b *Bridge) ForkSession(ctx context.Context, sessionID string, params map[string]any) (map[string]any, error) {
-	cwd, _ := params["sourceCwd"].(string)
-	source, release, err := b.reserveHistory(sessionID, cwd)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if raw, ok := params["targetPromptIndex"]; ok {
-		index, ok := raw.(uint64)
-		if !ok {
-			return nil, protocol.ErrInvalid
-		}
-		points, err := b.checkpoints(ctx, source, true)
-		if err != nil {
-			return nil, err
-		}
-		if index >= uint64(len(points)) {
-			return nil, protocol.ErrConflict
-		}
-	}
-	view, _ := b.nativeTimeline(source)
-	if index, ok := params["targetPromptIndex"].(uint64); ok && view != nil && index >= uint64(len(view.promptStarts)) {
-		return nil, protocol.ErrConflict
-	}
-	return b.forkNative(ctx, source, params, view)
-}
-
-func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, params map[string]any, view *normalizedHistory) (map[string]any, error) {
+func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, target *int, view *normalizedHistory) (map[string]any, error) {
 	if err := b.checkHistorySource(source); err != nil {
 		return nil, err
 	}
 	p := map[string]any{"sourceSessionId": source.ID, "sourceCwd": source.Cwd, "newCwd": source.Cwd, "sessionKind": "fork"}
-	for _, key := range []string{"newCwd", "newSessionId", "sourceWorkspaceDir", "targetPromptIndex"} {
-		if v, ok := params[key]; ok {
-			p[key] = v
-		}
+	if target != nil {
+		p["targetPromptIndex"] = *target
 	}
 	// A native targeted copy truncates the visible log but can keep a later
 	// summary in chat_history after compaction. Only the native rewind path
 	// rebuilds model context from the correct checkpoint. Run it on a new child.
 	rebuildAt := -1
-	if index, ok := p["targetPromptIndex"].(uint64); ok && view != nil && index+1 < uint64(len(view.promptStarts)) {
+	if target != nil && *target+1 < len(view.promptStarts) {
 		for _, line := range view.order {
 			if view.lines[line].isCompaction {
-				rebuildAt = int(index) + 1
+				rebuildAt = *target + 1
 				delete(p, "targetPromptIndex")
 				break
 			}
 		}
 	}
-	cwd, ok := p["newCwd"].(string)
-	if !ok || !filepath.IsAbs(cwd) {
-		return nil, protocol.ErrInvalid
-	}
+	cwd := source.Cwd
 	// Keep the native ID allocator. A stale receipt for a previous fork
 	// must never authorize a rewind of that fork.
 	var existing []os.DirEntry
@@ -278,19 +241,6 @@ func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, 
 		existing, err = os.ReadDir(sessionsCwdDir(b.grokHome(), cwd))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
-		}
-	}
-	if id, ok := p["newSessionId"].(string); ok {
-		if _, exists := b.branchTargets.LoadOrStore(id, true); exists {
-			return nil, protocol.ErrConflict
-		}
-		defer b.branchTargets.Delete(id)
-		if !safeSessionID(id) || id == "." || id == source.ID || b.HasSession(id) {
-			return nil, protocol.ErrConflict
-		}
-
-		if _, err := os.Lstat(filepath.Dir(sessionUpdatesFile(b.grokHome(), cwd, id))); !errors.Is(err, os.ErrNotExist) {
-			return nil, protocol.ErrConflict
 		}
 	}
 	if err := b.Boot(ctx); err != nil {
@@ -306,19 +256,17 @@ func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, 
 	}
 	id, _ := res["newSessionId"].(string)
 	if !safeSessionID(id) || strings.TrimSpace(id) == "" || id == "." || id == source.ID || b.HasSession(id) ||
-		res["parentSessionId"] != source.ID || res["newCwd"] != cwd || p["newSessionId"] != nil && id != p["newSessionId"] {
+		res["parentSessionId"] != source.ID || res["newCwd"] != cwd {
 		return nil, fmt.Errorf("%w，派生回执与源会话不匹配，请核对名册", protocol.ErrConflict)
 	}
 	if rebuildAt >= 0 {
 		if slices.ContainsFunc(existing, func(entry os.DirEntry) bool { return strings.EqualFold(entry.Name(), id) }) {
 			return nil, protocol.ErrConflict
 		}
-		if p["newSessionId"] == nil {
-			if _, exists := b.branchTargets.LoadOrStore(id, true); exists {
-				return nil, protocol.ErrConflict
-			}
-			defer b.branchTargets.Delete(id)
+		if _, exists := b.branchTargets.LoadOrStore(id, true); exists {
+			return nil, protocol.ErrConflict
 		}
+		defer b.branchTargets.Delete(id)
 		if err := b.rebuildChild(ctx, source, id, cwd, rebuildAt); err != nil {
 			res["warning"] = fmt.Sprintf("子会话 %s 已创建，压缩后的上下文恢复未完成，请从名册核对：%v", id, err)
 		}

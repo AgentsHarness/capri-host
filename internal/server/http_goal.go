@@ -7,8 +7,6 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// Goal engines belong to the session owner. Only the pre-v10 aliases may
-// default to the active session of a legacy single-provider client.
 func (s *Server) goals(target capri.Target, runtimeID string, manage, idle bool) (protocol.Goals, error) {
 	if catalog, ok := s.bridge.(interface {
 		GoalController(capri.Target, string, bool, bool) (protocol.Goals, error)
@@ -22,18 +20,17 @@ func (s *Server) goals(target capri.Target, runtimeID string, manage, idle bool)
 }
 
 func (s *Server) registerGoalRoutes(mux *http.ServeMux) {
-	for _, action := range []string{"set", "status", "pause", "resume", "clear"} {
-		legacy := "/api/goal/" + action
-		mux.HandleFunc("POST "+legacy, func(w http.ResponseWriter, r *http.Request) {
-			s.handleGoal(w, r, action, true)
-		})
-		mux.HandleFunc("POST "+extensionPaths[legacy], func(w http.ResponseWriter, r *http.Request) {
-			s.handleGoal(w, r, action, false)
+	for path, action := range map[string]string{
+		capri.HostGoalSetPath: "set", capri.HostGoalStatusPath: "status", capri.HostGoalPausePath: "pause",
+		capri.HostGoalResumePath: "resume", capri.HostGoalClearPath: "clear",
+	} {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			s.handleGoal(w, r, action)
 		})
 	}
 }
 
-func (s *Server) handleGoal(w http.ResponseWriter, r *http.Request, action string, legacy bool) {
+func (s *Server) handleGoal(w http.ResponseWriter, r *http.Request, action string) {
 	var body struct {
 		extensionTarget
 		Objective   string `json:"objective"`
@@ -42,18 +39,9 @@ func (s *Server) handleGoal(w http.ResponseWriter, r *http.Request, action strin
 	if !readBody(w, r, &body) {
 		return
 	}
-	if err := body.normalize(); err != nil {
-		writeProtocolError(w, err)
+	if body.ID == "" || body.normalize() != nil {
+		writeProtocolError(w, protocol.ErrInvalid)
 		return
-	}
-	if body.ID == "" {
-		if !legacy {
-			writeProtocolError(w, protocol.ErrInvalid)
-			return
-		}
-		if s.grok != nil {
-			body.ID = s.grok.ActiveSessionID()
-		}
 	}
 	target := capri.Target{SessionID: body.ID, Cwd: body.Cwd}
 	engine, err := s.goals(target, body.Runtime, action != "status", action == "set" || action == "resume")

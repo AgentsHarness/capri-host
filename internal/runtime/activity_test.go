@@ -7,7 +7,35 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+type mismatchedTaskDriver struct{ testDriver }
+
+func (d *mismatchedTaskDriver) Info() capri.RuntimeInfo {
+	info := d.testDriver.Info()
+	info.Capabilities[capri.TaskKill] = true
+	return info
+}
+
+func (*mismatchedTaskDriver) KillActivityTask(context.Context, protocol.HistorySource, string, string) (capri.TaskKillResult, error) {
+	return capri.TaskKillResult{TaskID: "foreign", Outcome: "killed"}, nil
+}
+
+func TestTaskKillRequiresMatchingReceipt(t *testing.T) {
+	dir := t.TempDir()
+	m := newTestManager(dir, &mismatchedTaskDriver{testDriver{kind: "worker"}})
+	defer m.Shutdown()
+	var req capri.ActivityRequest
+	req.SessionID = createForTest(t, m, "worker", dir)
+	if _, err := m.ActivityAction(t.Context(), req, capri.TaskKill); !errors.Is(err, protocol.ErrInvalid) {
+		t.Fatalf("empty task id: %v", err)
+	}
+	req.TaskID = "local"
+	if result, err := m.ActivityAction(t.Context(), req, capri.TaskKill); !errors.Is(err, protocol.ErrConflict) || result != nil {
+		t.Fatalf("misattributed receipt: %+v, %v", result, err)
+	}
+}
 
 func TestActivitySourceState(t *testing.T) {
 	blocked := make(chan struct{})

@@ -62,7 +62,7 @@ func (manager *Manager) newSession(record Record) *session {
 	driver := manager.drivers[record.Runtime]
 	native, _ := driver.(protocol.NativeHistory)
 	return &session{manager: manager, driver: driver, record: record, nativeHistory: native,
-		hosted: driver != nil && driver.Info().Capabilities[capri.HostQueue],
+		hosted: queueCapabilities(driver)[capri.HostQueue],
 		seen:   map[string]bool{}, pending: map[string]dialog{}}
 }
 
@@ -136,13 +136,6 @@ func (current *session) open(ctx context.Context) error {
 		return err
 	}
 	current.peer = peer
-	// Older drivers opted into HostQueue through their peer interface.
-	if _, declared := driver.Info().Capabilities[capri.HostQueue]; !declared {
-		_, current.hosted = peer.(protocol.HostQueue)
-		if current.hosted {
-			current.manager.legacyQueues.Store(current.record.Runtime, true)
-		}
-	}
 	detach := make(chan struct{})
 	current.detach = detach
 	oldModel, oldEffort := current.record.Model, current.record.Effort
@@ -591,10 +584,6 @@ func (manager *Manager) PromptWithOpts(ctx context.Context, id string, blocks []
 	if err != nil {
 		return "", nil, err
 	}
-	if id == "" {
-		// The legacy API can restore the last session before its first turn.
-		return manager.legacy.PromptWithOpts(ctx, id, blocks, opts)
-	}
 	return "", nil, manager.startPrompt(ctx, owner, blocks, opts)
 }
 
@@ -635,10 +624,6 @@ func (manager *Manager) startPrompt(ctx context.Context, owner sessionOwner, blo
 func (manager *Manager) CancelWithMeta(id string, meta map[string]any) {
 	owner, err := manager.resolve(id)
 	if err != nil {
-		return
-	}
-	if id == "" {
-		manager.legacy.CancelWithMeta(id, meta)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

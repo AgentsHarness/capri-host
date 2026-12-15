@@ -9,7 +9,7 @@ import (
 )
 
 func (s *Server) allowQueue(w http.ResponseWriter, body capri.QueueRequest, key string) bool {
-	if !s.requireTarget(w, body.SessionID) {
+	if !requireTarget(w, body.SessionID) {
 		return false
 	}
 	if owner, ok := s.bridge.(interface {
@@ -19,7 +19,7 @@ func (s *Server) allowQueue(w http.ResponseWriter, body capri.QueueRequest, key 
 			writeAgentError(w, key, err)
 			return false
 		}
-	} else if body.SessionID != "" && !s.bridge.HasSession(body.SessionID) {
+	} else if !s.bridge.HasSession(body.SessionID) {
 		writeProtocolError(w, protocol.ErrNotFound)
 		return false
 	}
@@ -89,10 +89,6 @@ func (s *Server) handleInterject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 	var body capri.QueueRequest
 	if !readBody(w, r, &body) {
-		return
-	}
-	if body.SessionID == "" {
-		writeProtocolError(w, protocol.ErrInvalid)
 		return
 	}
 	if !s.allowQueue(w, body, "status") {

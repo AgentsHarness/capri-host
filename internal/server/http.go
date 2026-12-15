@@ -167,6 +167,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		"hostId":            snap.HostID,
 		"hostName":          snap.HostName,
 		"homeDir":           snap.HomeDir,
+		"capabilityVersion": capri.CapabilityVersion,
 		"capabilities":      snap.Capabilities,
 		"agentCapabilities": snap.AgentCapabilities,
 		"workspace":         s.workspaceCapabilities(),

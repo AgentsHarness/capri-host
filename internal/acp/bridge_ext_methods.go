@@ -118,13 +118,14 @@ func (b *Bridge) QueueStatus(sessionID string) map[string]any {
 	return nil
 }
 
-// RenameSession calls x.ai/session/rename: {sessionId, title} (empty
-// sessionId resolves to the active one; unknown id → agent 404).
-func (b *Bridge) RenameSession(ctx context.Context, sessionID, title string) (map[string]any, error) {
+// RenameSession updates the selected native session and its roster title.
+func (b *Bridge) RenameSession(ctx context.Context, sid, title string) (map[string]any, error) {
+	if sid == "" {
+		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
+	}
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
-	sid := b.resolveSessionID(sessionID)
 	res, err := b.request(ctx, "_x.ai/session/rename", map[string]any{
 		kSessionID: sid,
 		kTitle:     title,
@@ -159,14 +160,16 @@ func (b *Bridge) Recap(ctx context.Context, sessionID string, auto bool) (map[st
 	}, 30*time.Second)
 }
 
-// SubagentCancel calls x.ai/subagent/cancel: {sessionId, subagentId}
-// (empty sessionId resolves to the active one; unknown id → agent 404).
+// SubagentCancel stops a subagent owned by the specified session.
 func (b *Bridge) SubagentCancel(ctx context.Context, sessionID, subagentID string) (map[string]any, error) {
+	if sessionID == "" {
+		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
+	}
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
 	return b.request(ctx, "_x.ai/subagent/cancel", map[string]any{
-		kSessionID:   b.resolveSessionID(sessionID),
+		kSessionID:   sessionID,
 		"subagentId": subagentID,
 	}, 30*time.Second)
 }
@@ -190,18 +193,20 @@ func (b *Bridge) SubagentMessage(ctx context.Context, sessionID, agentAddress st
 	return b.request(ctx, "_x.ai/subagent/message", params, 30*time.Second)
 }
 
-// TaskKill calls x.ai/task/kill: {sessionId, taskId, source?} (empty sessionId
-// resolves to the active one; unknown id → agent 404).
+// TaskKill sends a native task ID and its owning session to Grok.
 //
 // source 是 agent 侧 TaskKillSource 的 wire 名（clientUi / teardown），它决定
 // 任务收尾时 agent 要不要为这条终止唤醒模型；空 = 不上 wire，由 agent 用它的
 // 缺省值。宿主不猜语义，原样转发。
 func (b *Bridge) TaskKill(ctx context.Context, sessionID, taskID, source string) (map[string]any, error) {
+	if sessionID == "" {
+		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
+	}
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
 	params := map[string]any{
-		kSessionID: b.resolveSessionID(sessionID),
+		kSessionID: sessionID,
 		"taskId":   taskID,
 	}
 	if source != "" {
@@ -213,43 +218,22 @@ func (b *Bridge) TaskKill(ctx context.Context, sessionID, taskID, source string)
 // TaskList calls x.ai/task/list: {sessionId} → {tasks: [TaskSnapshot…]}.
 // Each snapshot includes output/command so the FE block viewer can show
 // live stdout (TUI OpenBlockViewer for BgTask).
-//
-// Without an explicit id it answers for the ACTIVE session (and 404s when
-// there is none). Callers that refresh a specific session — e.g. the top
-// task strip for a session being resumed — must pass that id: the agent
-// registry is per session, and asking for the active one would paint
-// another session's tasks onto this view.
-func (b *Bridge) TaskList(ctx context.Context, sessionID ...string) (map[string]any, error) {
+func (b *Bridge) TaskList(ctx context.Context, sessionID string) (map[string]any, error) {
+	if sessionID == "" {
+		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
+	}
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
-	if len(sessionID) > 0 && sessionID[0] != "" {
-		return b.request(ctx, "_x.ai/task/list", map[string]any{kSessionID: sessionID[0]},
-			30*time.Second)
-	}
-	b.mu.Lock()
-	act := b.activeSessionLocked()
-	var sid string
-	if act != nil {
-		sid = act.SessionID
-	}
-	b.mu.Unlock()
-	if sid == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
-	return b.request(ctx, "_x.ai/task/list", map[string]any{
-		kSessionID: sid,
-	}, 30*time.Second)
+	return b.request(ctx, "_x.ai/task/list", map[string]any{kSessionID: sessionID}, 30*time.Second)
 }
 
-// SessionDelete calls x.ai/session/delete: {sessionId} (defaults to the
-// active session). Deletion can take a while (worktree cleanup etc.), so
-// it gets a generous 60s timeout.
+// SessionDelete allows time for native worktree cleanup.
 func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[string]any, error) {
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
-	sessionID, release, err := b.reserveClose(sessionID)
+	release, err := b.reserveClose(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -260,12 +244,7 @@ func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	// Deleting the ACTIVE session drops the frontend into the EMPTY state
-	// (no auto-new). forgetSessionLocked clears the roster entry, the
-	// active-session pointer and any last-session hint pointing at the
-	// deleted session, so the next prompt without a sessionId creates a
-	// fresh session instead of trying to restore the deleted one (same
-	// cleanup as CloseSession).
+	// Clear roster and last-session pointers only after native confirmation.
 	b.mu.Lock()
 	b.forgetSessionLocked(sessionID)
 	b.mu.Unlock()

@@ -135,14 +135,14 @@ func TestBranchAndRewindRejectAliasedSessionFiles(t *testing.T) {
 			if _, err := b.SessionStats(t.Context(), source.Cwd, source.ID); err == nil {
 				t.Error("stats accepted a shared timeline")
 			}
-			if _, err := b.ForkSession(ctx, source.ID, nil); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
-				t.Fatal("legacy fork ignored unsafe local history", err)
+			if _, err := b.Branch(ctx, source, "clone", ""); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+				t.Fatal("clone ignored unsafe local history", err)
 			}
-			if _, err := b.RewindExecute(ctx, source.ID, 0, capri.ConversationOnly); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
-				t.Fatal("legacy rewind accepted shared history", err)
-			}
-			if _, err := b.RewindPoints(ctx, source.ID); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
-				t.Error("legacy rewind points accepted shared history", err)
+			for _, action := range []string{"list", "execute"} {
+				req := capri.RewindRequest{Action: action, Target: capri.Target{SessionID: source.ID, Cwd: source.Cwd}}
+				if _, err := b.Rewind(ctx, req); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+					t.Fatal("rewind accepted shared history", action, err)
+				}
 			}
 			req := capri.WorktreeResumeRequest{SessionID: source.ID, SourceCwd: source.Cwd}
 			if _, err := b.ResumeWorktree(ctx, req); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
@@ -222,7 +222,7 @@ func TestRewindRejectsUnconfirmedOrMismatchedReceipt(t *testing.T) {
 	source := protocol.HistorySource{ID: "s1", Cwd: "/ws"}
 	point := capri.RewindPoint{Index: 1}
 	req := capri.RewindRequest{Action: "execute", Mode: capri.ConversationOnly}
-	if _, _, err := b.applyRewind(t.Context(), source, point, req, false); !errors.Is(err, protocol.ErrInvalid) || w.last() != nil {
+	if _, err := b.applyRewind(t.Context(), source, point, req); !errors.Is(err, protocol.ErrInvalid) || w.last() != nil {
 		t.Fatal(err)
 	}
 	req.Confirmed = true
@@ -237,7 +237,7 @@ func TestRewindRejectsUnconfirmedOrMismatchedReceipt(t *testing.T) {
 		{"success": true, "mode": req.Mode, "targetPromptIndex": 1.5},
 	} {
 		done := make(chan error, 1)
-		go func() { _, _, err := b.applyRewind(t.Context(), source, point, req, false); done <- err }()
+		go func() { _, err := b.applyRewind(t.Context(), source, point, req); done <- err }()
 		resolveNext(t, b, w, reply)
 		if err := <-done; !errors.Is(err, protocol.ErrConflict) || len(events) != 0 {
 			t.Fatal(err, reply)
@@ -311,7 +311,7 @@ func TestRewindFilesContainmentAndRecheck(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			var err error
-			result, _, err = b.applyRewind(t.Context(), source, point, req, false)
+			result, err = b.applyRewind(t.Context(), source, point, req)
 			done <- err
 		}()
 		resolveNext(t, b, w, preview)

@@ -22,7 +22,7 @@ import (
 type commandDriver struct{ id string }
 
 func (d commandDriver) Info() capri.RuntimeInfo {
-	return capri.RuntimeInfo{ID: d.id, Available: true, Capabilities: map[string]bool{capri.Commands: true}}
+	return capri.RuntimeInfo{ID: d.id, Available: true, Capabilities: map[string]bool{capri.Commands: true, capri.SessionStats: true, capri.SessionInfo: true}}
 }
 
 func (d commandDriver) Open(_ context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -59,12 +59,13 @@ func TestCommandCatalogAndPrompt(t *testing.T) {
 	for _, path := range []string{capri.StatusPath, capri.RuntimesPath} {
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1"+path, nil))
-		if !reflect.DeepEqual(decodeBody(t, rec)["runtimes"], hello["runtimes"]) {
+		data := decodeBody(t, rec)
+		if hello["capabilityVersion"] != float64(capri.CapabilityVersion) || data["capabilityVersion"] != hello["capabilityVersion"] || !reflect.DeepEqual(data["runtimes"], hello["runtimes"]) {
 			t.Fatal(path)
 		}
 	}
 	for _, row := range host.Snapshot().Runtimes {
-		if row.CapabilityVersion != capri.CapabilityVersion || !row.Capabilities[capri.SessionStats] || row.Capabilities[capri.Billing] || row.Capabilities[capri.Commands] != (row.ID != "example") || row.Capabilities[capri.GrokExtensions] {
+		if row.CapabilityVersion != capri.CapabilityVersion || !row.Capabilities[capri.SessionStats] || row.Capabilities[capri.Billing] || row.Capabilities[capri.Commands] != (row.ID != "example") {
 			t.Fatal(row)
 		}
 	}
@@ -162,7 +163,7 @@ func TestExtensionWriteTargetsAndDeduplication(t *testing.T) {
 	s := NewWithExtensions(config.Config{}, host, native)
 	createActiveSessionIn(t, s, dir, "grok")
 	other := createActiveSessionIn(t, s, dir, "example")
-	for _, path := range []string{"/api/skills/toggle", "/api/hooks/action"} {
+	for _, path := range []string{capri.GrokSkillsTogglePath, capri.GrokHooksActionPath} {
 		for body, code := range map[string]int{
 			`{"sessionId":"missing"}`: 404, `{"sessionId":"sess-new","cwd":"/other"}`: 404, `{"sessionId":"` + other + `"}`: 422,
 		} {

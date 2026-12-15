@@ -147,7 +147,7 @@ func replayMetrics(t *testing.T, legacy bool) {
 		}
 		post("session-info")
 		post("session/info")
-		rec = postJSON(t, s, "/api/billing", `{}`)
+		rec = postJSON(t, s, capri.GrokBillingPath, `{}`)
 		if rec.Code != 422 || decodeBody(t, rec)["ok"] != false {
 			t.Fatal(rec.Body)
 		}

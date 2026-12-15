@@ -180,7 +180,7 @@ func effectiveURLPort(u *url.URL) string {
 
 // withCORS applies the same allowlist to every browser-facing API and live
 // endpoint, sensitive or not. `Access-Control-Allow-Origin: *` is never sent:
-// /api/prompt, /api/fs/write-file and the rest can drive the agent, so a
+// /api/prompt, /api/extensions/grok/fs/write-file and the rest can drive the agent, so a
 // random page must not be able to call them merely because it can reach
 // 127.0.0.1. Untrusted Origins are rejected outright (not merely left without
 // ACAO), which also blocks "simple" cross-origin POSTs that skip preflight.

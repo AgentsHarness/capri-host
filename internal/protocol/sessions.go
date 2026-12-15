@@ -52,7 +52,7 @@ type Sessions interface {
 	CancelWithMeta(sessionID string, meta map[string]any)
 	QueueStatus(sessionID string) map[string]any
 	SessionInfo(sessionID string) *capri.Info
-	RespondClientRequest(requestID string, result map[string]any, errMsg string) error
+	InteractionResponder
 	SetModel(ctx context.Context, sessionID, modelID, reasoningEffort string, contextWindow uint64) (warning string, err error)
 	SessionDetails(ctx context.Context, sessionID string) (any, error)
 	SessionUsage(ctx context.Context, sessionID string) (any, error)
@@ -61,11 +61,9 @@ type Sessions interface {
 	GitInfo(ctx context.Context, sessionID, cwd string) (map[string]any, error)
 }
 
-// LegacySessions is the sole compatibility target for clients that omit the
-// session ID or use opaque historical IDs predating driver registration.
-type LegacySessions interface {
+// OpaqueSessionStore owns unqualified native history IDs. Only one store can
+// serve an unloaded ID that has no explicit owner in the index or roster.
+type OpaqueSessionStore interface {
 	SessionStore
-	LegacySessionIDs()
-	PromptWithOpts(context.Context, string, []capri.ContentBlock, capri.PromptOpts) (string, map[string]any, error)
-	CancelWithMeta(string, map[string]any)
+	OpaqueSessionIDs()
 }

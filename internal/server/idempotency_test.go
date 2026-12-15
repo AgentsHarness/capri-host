@@ -60,6 +60,9 @@ func countingJSONHandler(hits *atomic.Int32) http.Handler {
 func TestPromptReceiptIsProvisionalUntilRuntimeReturns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "idem.jsonl")
 	s, store := newIdemTestServer(t, path)
+	fixture, _ := newFakeAgentServer(t)
+	createActiveSession(t, fixture)
+	s.bridge = fixture.bridge
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
@@ -72,7 +75,7 @@ func TestPromptReceiptIsProvisionalUntilRuntimeReturns(t *testing.T) {
 	}
 	send := func(server *Server) *httptest.ResponseRecorder {
 		res := httptest.NewRecorder()
-		req := idemRequest("POST", capri.PromptPath, `{"blocks":[{"type":"text","text":"test"}],"meta":{"promptId":"p1"}}`, "p1", "root")
+		req := idemRequest("POST", capri.PromptPath, `{"sessionId":"sess-new","blocks":[{"type":"text","text":"test"}],"meta":{"promptId":"p1"}}`, "p1", "root")
 		server.withIdempotency(server.withRequestLog(http.HandlerFunc(server.handlePrompt))).ServeHTTP(res, req)
 		return res
 	}
@@ -128,9 +131,9 @@ func TestOwnerPromptDeduplicatesAcrossRoutes(t *testing.T) {
 			var hits atomic.Int32
 			chain := s.withIdempotency(countingJSONHandler(&hits))
 			for _, scope := range []string{first, idemScopeDirect, "root", "user:u1", "guest:t1"} {
-				body := `{"blocks":[{"type":"text","text":"<a>"}]}`
+				body := `{"sessionId":"sess-new","blocks":[{"type":"text","text":"<a>"}]}`
 				if scope == "root" {
-					body = `{"blocks":[{"type":"text","text":"\u003ca\u003e"}]}`
+					body = `{"sessionId":"sess-new","blocks":[{"type":"text","text":"\u003ca\u003e"}]}`
 				}
 				res := httptest.NewRecorder()
 				chain.ServeHTTP(res, idemRequest("POST", capri.PromptPath, body, "owner-prompt", scope))

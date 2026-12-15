@@ -53,7 +53,7 @@ func TestActivityTaskOnlyDriver(t *testing.T) {
 		}
 	}
 	for _, r := range manager.Snapshot().Runtimes {
-		if r.CapabilityVersion < 8 || r.Capabilities[capri.TaskList] != (r.ID == "worker") || r.Capabilities[capri.TaskKill] {
+		if r.CapabilityVersion != capri.CapabilityVersion || r.Capabilities[capri.TaskList] != (r.ID == "worker") || r.Capabilities[capri.TaskKill] {
 			t.Fatal(r)
 		}
 	}

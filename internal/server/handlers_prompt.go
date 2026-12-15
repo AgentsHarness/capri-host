@@ -9,9 +9,9 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-func (s *Server) requireTarget(w http.ResponseWriter, id string) bool {
-	if manager, ok := s.bridge.(interface{ RequireSession() bool }); ok && manager.RequireSession() && id == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "多运行时主机必须指定 sessionId"})
+func requireTarget(w http.ResponseWriter, id string) bool {
+	if id == "" {
+		writeProtocolError(w, protocol.ErrInvalid)
 		return false
 	}
 	return true
@@ -27,14 +27,10 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "blocks 不能为空"})
 		return
 	}
-	if !s.requireTarget(w, body.SessionID) {
+	if !requireTarget(w, body.SessionID) {
 		return
 	}
-	// 显式指向的会话必须存在（纯内存检查，无 agent 交互）：未知会话在
-	// 受理前同步 404，不走受理流程。未显式指定会话（缺省 active）时
-	// 跳过——无活动会话时的恢复/新建是 agent roundtrip，留在后台完成，
-	// 失败经 SSE error 事件送达（bridge.PromptWithOpts 的广播）。
-	if body.SessionID != "" && !s.bridge.HasSession(body.SessionID) {
+	if !s.bridge.HasSession(body.SessionID) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "会话不存在"})
 		return
 	}
@@ -46,32 +42,30 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.SessionID != "" {
-		state := s.bridge.SessionStateOf(body.SessionID)
-		if state != nil && state.Compacting {
-			writeProtocolError(w, protocol.ErrBusy)
-			return
-		}
-		behavior, _ := body.Meta["streamingBehavior"].(string)
-		if behavior != "" && behavior != capri.FollowUp && behavior != capri.Steer {
-			writeProtocolError(w, protocol.ErrInvalid)
-			return
-		}
-		if behavior != "" || state != nil && state.Busy {
-			if queue, ok := s.bridge.(protocol.QueueAdmission); ok && s.promptFn == nil {
-				if err := queue.AdmitQueuedPrompt(context.WithoutCancel(r.Context()), body); err != nil {
-					writeAgentError(w, "prompt", err)
-					return
-				}
-				writeJSON(w, 200, map[string]any{"ok": true})
+	state := s.bridge.SessionStateOf(body.SessionID)
+	if state != nil && state.Compacting {
+		writeProtocolError(w, protocol.ErrBusy)
+		return
+	}
+	behavior, _ := body.Meta["streamingBehavior"].(string)
+	if behavior != "" && behavior != capri.FollowUp && behavior != capri.Steer {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
+	}
+	if behavior != "" || state != nil && state.Busy {
+		if queue, ok := s.bridge.(protocol.QueueAdmission); ok && s.promptFn == nil {
+			if err := queue.AdmitQueuedPrompt(context.WithoutCancel(r.Context()), body); err != nil {
+				writeAgentError(w, "prompt", err)
 				return
 			}
-			if behavior == "" {
-				behavior = capri.FollowUp
-			}
-			if !s.allowQueue(w, capri.QueueRequest{Target: capri.Target{SessionID: body.SessionID}}, behavior) {
-				return
-			}
+			writeJSON(w, 200, map[string]any{"ok": true})
+			return
+		}
+		if behavior == "" {
+			behavior = capri.FollowUp
+		}
+		if !s.allowQueue(w, capri.QueueRequest{Target: capri.Target{SessionID: body.SessionID}}, behavior) {
+			return
 		}
 	}
 	// 受理即返回：POST 只确认"已受理"（{ok:true}），回合在后台跑，结果
@@ -99,7 +93,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	var body capri.CancelRequest
-	if !readBody(w, r, &body) || !s.requireTarget(w, body.SessionID) {
+	if !readBody(w, r, &body) || !requireTarget(w, body.SessionID) {
 		return
 	}
 	meta := map[string]any{}

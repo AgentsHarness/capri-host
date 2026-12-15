@@ -26,7 +26,7 @@ func (s *Server) handleMCPReadResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// camelCase wire：sessionId 空串让 XaiCall 填活动会话（走会话 MCP 池，
-	// 与 /api/mcp/list 同源）。省略该键会被 agent 当成「无会话 → agent 池」，
+	// 与 /api/extensions/grok/mcp/list 同源）。省略该键会被 agent 当成「无会话 → agent 池」，
 	// 热加载进会话的 HTTP 服务器（如 jxust-yqlx）会报 server not found。
 	s.xaiCall(w, r, "x.ai/mcp/read_resource", map[string]any{
 		"sessionId": body.SessionID,
@@ -106,7 +106,7 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// camelCase wire：sessionId 空串让 XaiCall 填活动会话（走会话 MCP 池，
-	// 与 /api/mcp/list 同源）。省略该键会被 agent 当成「无会话 → agent 池」，
+	// 与 /api/extensions/grok/mcp/list 同源）。省略该键会被 agent 当成「无会话 → agent 池」，
 	// 热加载进会话的 HTTP 服务器会报 server not found。
 	params := map[string]any{
 		"sessionId": body.SessionID,
@@ -124,9 +124,9 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 
 // registerExtMCPRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtMCPRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/mcp/read-resource", capri.GrokMcp, s.handleMCPReadResource)
-	mux.HandleFunc("POST /api/mcp/auth-status", capri.GrokMcp, s.handleMCPAuthStatus)
-	mux.HandleFunc("POST /api/mcp/setup", capri.GrokMcpManage, s.handleMCPSetup)
-	mux.HandleFunc("POST /api/mcp/toggle-tool", capri.GrokMcpManage, s.handleMCPToggleTool)
-	mux.HandleFunc("POST /api/mcp/call", capri.GrokMcpCall, s.handleMCPCall)
+	mux.HandleFunc("POST "+capri.GrokMCPReadResourcePath, capri.GrokMcp, s.handleMCPReadResource)
+	mux.HandleFunc("POST "+capri.GrokMCPAuthStatusPath, capri.GrokMcp, s.handleMCPAuthStatus)
+	mux.HandleFunc("POST "+capri.GrokMCPSetupPath, capri.GrokMcpManage, s.handleMCPSetup)
+	mux.HandleFunc("POST "+capri.GrokMCPToggleToolPath, capri.GrokMcpManage, s.handleMCPToggleTool)
+	mux.HandleFunc("POST "+capri.GrokMCPCallPath, capri.GrokMcpCall, s.handleMCPCall)
 }

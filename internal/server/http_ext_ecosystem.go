@@ -11,7 +11,7 @@ import (
 
 func (s *Server) bindSkillTarget(w http.ResponseWriter, target *capri.Target) bool {
 	if target.SessionID == "" {
-		return true // Older clients pass just cwd.
+		return true // Workspace-wide settings can be read before starting a session.
 	}
 	state := s.bridge.SessionStateOf(target.SessionID)
 	if !matchesCwd(state, target.Cwd) || state.Cwd == "" {
@@ -151,19 +151,9 @@ func (s *Server) handleWorkflowsList(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/workflows/list", sessionKey(grokapi.WireSessionID, body.SessionID))
 }
 
-func (s *Server) handleCommandsList(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	s.xaiCall(w, r, "x.ai/commands/list", sessionKey(grokapi.WireSessionID, body.SessionID))
-}
-
 // ── 技能（x.ai/skills/reset、config）──────────────────────────────────
 
-// handleSkillsReset — POST /api/skills/reset {cwd?} →
+// handleSkillsReset — POST /api/extensions/grok/skills/reset {cwd?} →
 // x.ai/skills/reset（cwd 缺省 "."）。
 func (s *Server) handleSkillsReset(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -179,7 +169,7 @@ func (s *Server) handleSkillsReset(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/skills/reset", params)
 }
 
-// handleSkillsConfig — POST /api/skills/config {cwd?} →
+// handleSkillsConfig — POST /api/extensions/grok/skills/config {cwd?} →
 // x.ai/skills/config（cwd 缺省 "."）。
 func (s *Server) handleSkillsConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -197,14 +187,14 @@ func (s *Server) handleSkillsConfig(w http.ResponseWriter, r *http.Request) {
 
 // registerExtEcosystemRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerExtEcosystemRoutes(mux extensionRoutes) {
-	mux.HandleFunc("POST /api/skills/list", capri.GrokSkills, s.handleSkillsList)
-	mux.HandleFunc("POST /api/skills/toggle", capri.GrokSkillsManage, s.handleSkillsToggle)
-	mux.HandleFunc("POST /api/skills/add", capri.GrokSkillsManage, s.handleSkillsAdd)
-	mux.HandleFunc("POST /api/skills/remove", capri.GrokSkillsManage, s.handleSkillsRemove)
-	mux.HandleFunc("POST /api/skills/refresh-baseline", capri.GrokSkillsManage, s.handleSkillsRefreshBaseline)
-	mux.HandleFunc("POST /api/hooks/list", capri.GrokHooks, s.handleHooksList)
-	mux.HandleFunc("POST /api/hooks/action", capri.GrokHooksManage, s.handleHooksAction)
-	mux.HandleFunc("POST /api/workflows/list", capri.GrokWorkflows, s.handleWorkflowsList)
-	mux.HandleFunc("POST /api/skills/reset", capri.GrokSkillsManage, s.handleSkillsReset)
-	mux.HandleFunc("POST /api/skills/config", capri.GrokSkills, s.handleSkillsConfig)
+	mux.HandleFunc("POST "+capri.GrokSkillsListPath, capri.GrokSkills, s.handleSkillsList)
+	mux.HandleFunc("POST "+capri.GrokSkillsTogglePath, capri.GrokSkillsManage, s.handleSkillsToggle)
+	mux.HandleFunc("POST "+capri.GrokSkillsAddPath, capri.GrokSkillsManage, s.handleSkillsAdd)
+	mux.HandleFunc("POST "+capri.GrokSkillsRemovePath, capri.GrokSkillsManage, s.handleSkillsRemove)
+	mux.HandleFunc("POST "+capri.GrokSkillsRefreshBaselinePath, capri.GrokSkillsManage, s.handleSkillsRefreshBaseline)
+	mux.HandleFunc("POST "+capri.GrokHooksListPath, capri.GrokHooks, s.handleHooksList)
+	mux.HandleFunc("POST "+capri.GrokHooksActionPath, capri.GrokHooksManage, s.handleHooksAction)
+	mux.HandleFunc("POST "+capri.GrokWorkflowsListPath, capri.GrokWorkflows, s.handleWorkflowsList)
+	mux.HandleFunc("POST "+capri.GrokSkillsResetPath, capri.GrokSkillsManage, s.handleSkillsReset)
+	mux.HandleFunc("POST "+capri.GrokSkillsConfigPath, capri.GrokSkills, s.handleSkillsConfig)
 }

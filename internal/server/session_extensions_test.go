@@ -81,7 +81,7 @@ func TestSessionExtensionsAndGoalsWithoutACP(t *testing.T) {
 	const path = "/api/extensions/example/notes/save"
 	request := base + `,"runtimeId":"example","nativeId":"wrong","text":"hello"}`
 	caps := host.Snapshot().Runtimes[0].Capabilities
-	if !caps["example.notes.manage"] || caps["example.unregistered"] || !caps[capri.HostGoalManage] || caps[capri.GrokExtensions] {
+	if !caps["example.notes.manage"] || caps["example.unregistered"] || !caps[capri.HostGoalManage] {
 		t.Fatal(caps)
 	}
 	res := decodeBody(t, postJSON(t, s, path, request))
@@ -107,17 +107,17 @@ func TestSessionExtensionsAndGoalsWithoutACP(t *testing.T) {
 		}
 	}
 	driver.read, driver.write = true, true
-	if rec := postJSON(t, s, "/api/host/goal/set", base+`,"objective":"finish"}`); rec.Code != 200 {
+	if rec := postJSON(t, s, capri.HostGoalSetPath, base+`,"objective":"finish"}`); rec.Code != 200 {
 		t.Fatal(rec.Body)
 	}
-	for _, route := range []string{"/api/goal/status", "/api/host/goal/status", capri.UpdatesPath} {
+	for _, route := range []string{capri.HostGoalStatusPath, capri.UpdatesPath} {
 		out := decodeBody(t, postJSON(t, s, route, base+`}`))
 		goal, _ := out["goal"].(map[string]any)
 		if goal["objective"] != "finish" || goal["sessionId"] != id {
 			t.Fatalf("%s: %v", route, out)
 		}
 	}
-	if rec := postJSON(t, s, "/api/host/goal/clear", `{}`); rec.Code != 400 || driver.goal == nil {
+	if rec := postJSON(t, s, capri.HostGoalClearPath, `{}`); rec.Code != 400 || driver.goal == nil {
 		t.Fatal("unscoped mutation", rec.Body)
 	}
 	if _, _, err := host.PromptWithOpts(t.Context(), id, []capri.ContentBlock{{"type": "text", "text": "busy"}}, capri.PromptOpts{MessageID: "busy"}); err != nil {
@@ -128,33 +128,20 @@ func TestSessionExtensionsAndGoalsWithoutACP(t *testing.T) {
 	}
 }
 
-func TestProviderAliasesAreMountedAndShareState(t *testing.T) {
+func TestExtensionRoutesAreScoped(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	mux := s.routeMux()
-	for legacy, path := range capri.ExtensionPaths() {
-		mounted := false
-		for _, method := range []string{"GET", "POST"} {
-			_, old := mux.Handler(httptest.NewRequest(method, legacy, nil))
-			_, current := mux.Handler(httptest.NewRequest(method, path, nil))
-			if old == method+" "+legacy {
-				mounted = true
-				if current != method+" "+path {
-					t.Errorf("%s missing %s alias %s", legacy, method, path)
-				}
-			}
-		}
-		if !mounted {
-			t.Errorf("unknown route in wire contract: %s", legacy)
+	for _, path := range []string{"/api/xai-call", "/api/permission-response", "/api/goal/set", "/api/memory-list", "/api/session-plan", "/api/session-fork", "/api/compact", "/api/rewind-execute", "/api/task-list", "/api/search/content", "/api/git/status", "/api/models/list"} {
+		if _, pattern := mux.Handler(httptest.NewRequest("POST", path, nil)); pattern != "" {
+			t.Errorf("unexpected route %s", pattern)
 		}
 	}
 	id := createActiveSession(t, s)
-	if rec := postJSON(t, s, "/api/extensions/grok/memory/toggle", `{"sessionId":"`+id+`","enabled":false}`); rec.Code != 200 {
+	if rec := postJSON(t, s, capri.GrokMemoryTogglePath, `{"sessionId":"`+id+`","enabled":false}`); rec.Code != 200 {
 		t.Fatal(rec.Body)
 	}
-	for _, path := range []string{"/api/memory-list", "/api/extensions/grok/memory/list"} {
-		result := decodeBody(t, postJSON(t, s, path, `{"sessionId":"`+id+`"}`))["result"].(map[string]any)
-		if result["enabled"] != false || result["disabled_reason"] != "session_toggle" {
-			t.Fatal(path, result)
-		}
+	result := decodeBody(t, postJSON(t, s, capri.GrokMemoryListPath, `{"sessionId":"`+id+`"}`))["result"].(map[string]any)
+	if result["enabled"] != false || result["disabled_reason"] != "session_toggle" {
+		t.Fatal(result)
 	}
 }

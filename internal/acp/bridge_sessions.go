@@ -234,6 +234,9 @@ func (b *Bridge) SessionDone(id string) <-chan struct{} {
 // the TUI's SessionFlags.to_meta() analog. Omitted = current behavior
 // exactly (no `_meta` key on the wire).
 func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ...map[string]any) (map[string]any, error) {
+	if sessionID == "" {
+		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
+	}
 	b.mu.Lock()
 	if _, reserved := b.branchTargets.Load(sessionID); reserved {
 		b.mu.Unlock()
@@ -468,6 +471,9 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 // analog. Omitted = current behavior exactly (no `_meta` key on the wire;
 // additionalDirectories stays []).
 func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta ...map[string]any) (map[string]any, error) {
+	if sessionID == "" {
+		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
+	}
 	b.mu.Lock()
 	if _, reserved := b.branchTargets.Load(sessionID); reserved {
 		b.mu.Unlock()
@@ -661,7 +667,7 @@ func (b *Bridge) CloseSession(ctx context.Context, sessionID string) (map[string
 	if err := b.Boot(ctx); err != nil {
 		return nil, err
 	}
-	sessionID, release, err := b.reserveClose(sessionID)
+	release, err := b.reserveClose(sessionID)
 	if err != nil {
 		return nil, err
 	}

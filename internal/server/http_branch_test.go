@@ -34,7 +34,7 @@ func (d *branchDriver) Info() capri.RuntimeInfo {
 	if d.caps != nil {
 		return capri.RuntimeInfo{ID: "branches", Available: true, Capabilities: d.caps}
 	}
-	return capri.RuntimeInfo{ID: "branches", Available: true, Capabilities: map[string]bool{"compact": true, "fork": true, "clone": true, "branchTree": true}}
+	return capri.RuntimeInfo{ID: "branches", Available: true, Capabilities: map[string]bool{capri.ClientResponseCap: true, capri.Permissions: true, capri.Compact: true, "fork": true, "clone": true, "branchTree": true}}
 }
 
 func (d *branchDriver) Open(_ context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -302,11 +302,9 @@ func TestWorktreeTargetsOriginalTab(t *testing.T) {
 	if rec := postJSON(t, s, capri.WorktreeResumePath, body); rec.Code != 403 {
 		t.Fatal(rec.Code, rec.Body)
 	}
-	for _, path := range []string{capri.RewindPath, "/api/rewind-execute"} {
-		body := fmt.Sprintf(`{"sessionId":"first","runtimeId":"grok","cwd":%q,"action":"execute","targetIndex":0,"mode":"all","confirmed":true,"entryId":"point","previewId":"preview"}`, first)
-		if rec := postJSON(t, s, path, body); rec.Code != 403 {
-			t.Fatal(path, rec.Code, rec.Body)
-		}
+	rewind := fmt.Sprintf(`{"sessionId":"first","runtimeId":"grok","cwd":%q,"action":"execute","mode":"all","confirmed":true,"entryId":"point","previewId":"preview"}`, first)
+	if rec := postJSON(t, s, capri.RewindPath, rewind); rec.Code != 403 {
+		t.Fatal(rec.Code, rec.Body)
 	}
 }
 

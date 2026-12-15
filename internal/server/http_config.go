@@ -5,14 +5,17 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/config"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 type hostConfigResponse struct {
-	OK      bool        `json:"ok"`
-	Error   string      `json:"error,omitempty"`
-	Config  config.File `json:"config"`
-	Running struct {
+	CapabilityVersion int         `json:"capabilityVersion"`
+	OK                bool        `json:"ok"`
+	Error             string      `json:"error,omitempty"`
+	Config            config.File `json:"config"`
+	Running           struct {
 		Port     int    `json:"port"`
 		Bind     string `json:"bind"`
 		HostID   string `json:"hostId"`
@@ -38,14 +41,29 @@ type hostConfigUpdate struct {
 	KeepAwake         *bool              `json:"keep_awake"`
 }
 
-// handleDetectGrok 在 host 所在机器上按常见安装路径探测 grok，供设置页的
-// 「探测 grok」按钮使用。前端跑在浏览器里，读不到本机文件系统。
-func (s *Server) handleDetectGrok(w http.ResponseWriter, r *http.Request) {
-	path := config.DiscoverGrokBin()
+func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Target string `json:"target"`
+	}
+	if err := readJSON(r, &request); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无效的探测请求"})
+		return
+	}
+	var path string
+	switch request.Target {
+	case "grok":
+		path = stdio.Find(config.DiscoverGrokBin())
+		if path == "" {
+			path = stdio.Find("grok")
+		}
+	case "pi", "codex", "dsh":
+		path = stdio.Find(request.Target)
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的探测目标"})
+		return
+	}
 	if path == "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": false, "error": "没有找到 grok，请先安装 Grok Build 或填写绝对路径",
-		})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "未找到可执行的 " + request.Target + "，请先安装或填写绝对路径"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})
@@ -62,6 +80,7 @@ func (s *Server) handleGetHostConfig(w http.ResponseWriter, r *http.Request) {
 
 	var resp hostConfigResponse
 	resp.OK = true
+	resp.CapabilityVersion = capri.CapabilityVersion
 	resp.Config = cfgFile
 	resp.Running.Port = s.cfg.Port
 	resp.Running.Bind = s.cfg.BindAddr
@@ -174,6 +193,7 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 	saved, _ := config.LoadFile()
 	var resp hostConfigResponse
 	resp.OK = true
+	resp.CapabilityVersion = capri.CapabilityVersion
 	resp.Config = saved
 	resp.Running.Port = s.cfg.Port
 	resp.Running.Bind = s.cfg.BindAddr

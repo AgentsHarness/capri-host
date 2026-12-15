@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	"github.com/AgentsHarness/capri-host/internal/gitinfo"
-	"github.com/AgentsHarness/capri-host/internal/grokapi"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -114,19 +113,14 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 		"totalCount": page.TotalCount,
 		"hasMore":    page.HasMore,
 	}
-	// goal：该会话的 goal 快照（host 引擎内存态；null = 没有）。回放时
-	// FE 直接用它恢复 GoalChip，不再为每个会话单独打 /api/goal/status。
-	// 键恒存在（值可为 null），旧 FE 忽略未知键，新 FE 用它判别新 host。
+	// Include an explicit null when the session has no current goal.
 	out["goal"] = nil
 	if engine, err := s.goals(body.Target, "", false, false); err == nil {
 		if goal, err := engine.GoalStatus(body.SessionID); err == nil {
 			out["goal"] = goal
 		}
 	}
-	// 能力回显（契约 [B]）：projected/omittedBytes 只在投影真正生效时带，
-	// 旧 host 不带该键 → FE 判定不支持 lite。meta 档省略 updates 键本身
-	// （而不是回空数组）——FE 要能区分「没回信封」与「会话没有历史」。
-	// detail 为 full/缺省/未知值时这两条分支都不进，响应与今天逐字节一致。
+	// Meta pages omit updates, distinguishing them from empty histories.
 	if page.Projected != capri.DetailMeta {
 		out["updates"] = page.Updates
 	}
@@ -141,8 +135,7 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 		out["promptStarts"] = page.PromptStarts
 	}
 	// promptPreviews：与 promptStarts 平行的轮次首行预览（用户消息目录用，
-	// 本地归一化路径才有）。缺省 = 旧 host / 透传路径，FE 回退为目录只列
-	// 已加载轮。
+	// 本地归一化路径才有）。
 	if len(page.PromptPreviews) > 0 {
 		out["promptPreviews"] = page.PromptPreviews
 	}
@@ -159,45 +152,6 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 		out["streamed"] = true
 	}
 	writeJSON(w, 200, out)
-}
-
-// handleSessionRunningTasks returns the session's STILL-RUNNING tasks
-// (task_backgrounded orphans whose output log was written recently) plus
-// the detached subset — those the agent's own registry does not know and
-// therefore cannot kill. The persisted timeline is only used to surface
-// current work, not to replay history.
-func (s *Server) handleSessionRunningTasks(w http.ResponseWriter, r *http.Request) {
-	var body capri.UpdatesRequest
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if body.SessionID == "" || body.Cwd == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sessionId 和 cwd"})
-		return
-	}
-	if s.grok == nil || s.managed(body.SessionID) {
-		writeJSON(w, 200, map[string]any{"ok": true, "sessionId": body.SessionID, "events": []any{}, "detached": []any{}})
-		return
-	}
-	events, err := s.grok.SessionRunningTasks(body.SessionID, body.Cwd)
-	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	// Tasks the liveness probe still sees but the agent's registry does not
-	// know: the frontend must NOT list them as running tasks (it could not
-	// kill them) — it surfaces them as a one-off detached hint.
-	detached := s.grok.DetachedRunningTasks(r.Context(), body.SessionID, body.Cwd)
-	if detached == nil {
-		detached = []grokapi.TaskEvent{}
-	}
-	writeJSON(w, 200, map[string]any{
-		"ok":        true,
-		"sessionId": body.SessionID,
-		"events":    events,
-		"detached":  detached,
-	})
 }
 
 func (s *Server) handleGitInfo(w http.ResponseWriter, r *http.Request) {
@@ -224,64 +178,13 @@ func (s *Server) handleGitInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// handleSessionFork forks the given session via x.ai/session/fork
-// ({sessionId?} empty resolves to the active one).
-type forkBody struct {
-	SessionID     string `json:"sessionId,omitempty"`
-	SourceCwd     string `json:"sourceCwd"`
-	NewCwd        string `json:"newCwd"`
-	NewSessionID  string `json:"newSessionId"`
-	SourceWorkDir string `json:"sourceWorkspaceDir"`
-	// Fork truncation (agent ForkSessionRequest.target_prompt_index):
-	// keep turns 0..=targetPromptIndex (0-based, inclusive). Nil → full copy.
-	TargetPromptIndex *uint64 `json:"targetPromptIndex,omitempty"`
-}
-
-func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
-	var body forkBody
-	if readJSON(r, &body) != nil {
-		writeProtocolError(w, protocol.ErrInvalid)
-		return
-	}
-	key := capri.Clone
-	if body.TargetPromptIndex != nil {
-		key = capri.Fork
-	}
-	state := s.legacyHistoryTarget(w, body.SessionID, body.SourceCwd, key)
-	if state == nil {
-		return
-	}
-	body.SessionID, body.SourceCwd = state.SessionID, state.Cwd
-	params := map[string]any{}
-	if body.SourceCwd != "" {
-		params["sourceCwd"] = body.SourceCwd
-	}
-	if body.NewCwd != "" {
-		params["newCwd"] = body.NewCwd
-	}
-	if body.NewSessionID != "" {
-		params["newSessionId"] = body.NewSessionID
-	}
-	if body.SourceWorkDir != "" {
-		params["sourceWorkspaceDir"] = body.SourceWorkDir
-	}
-	if body.TargetPromptIndex != nil {
-		params["targetPromptIndex"] = *body.TargetPromptIndex
-	}
-	res, err := s.grok.ForkSession(context.WithoutCancel(r.Context()), body.SessionID, params)
-	if err != nil {
-		writeAgentError(w, "session/fork", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
-}
-
-// handleSessionRename renames the given session via x.ai/session/rename
-// ({sessionId?} empty resolves to the active one).
 func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 	var body capri.RenameRequest
 	if err := readJSON(r, &body); err != nil || body.Title == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 title"})
+		return
+	}
+	if !requireTarget(w, body.SessionID) {
 		return
 	}
 	res, err := s.bridge.RenameSession(r.Context(), body.SessionID, body.Title)
@@ -294,17 +197,14 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 
 // handleSessionInfo serves the given session's details on demand
 // (TUI /session-info analog) — no client-side state reconstruction.
-// {sessionId?}: empty resolves to the active session.
 func (s *Server) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
 	var body capri.Target
-	_ = readJSON(r, &body)
+	if !readBody(w, r, &body) || !requireTarget(w, body.SessionID) {
+		return
+	}
 	info := s.bridge.SessionInfo(body.SessionID)
 	if info == nil {
-		msg := "暂无活动会话"
-		if body.SessionID != "" {
-			msg = "未知会话"
-		}
-		writeJSON(w, 404, map[string]any{"ok": false, "error": msg})
+		writeJSON(w, 404, map[string]any{"ok": false, "error": "未知会话"})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "session": info})
@@ -322,12 +222,8 @@ func (s *Server) handleSessionPlan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if s.grok == nil || s.managed(body.SessionID) {
-		writeJSON(w, 200, map[string]any{"ok": true, "content": ""})
-		return
-	}
-	if err := s.checkNativeTarget(extensionTarget{ID: body.SessionID, Cwd: body.Cwd}, capri.GrokPlan, false); err != nil {
-		writeProtocolError(w, err)
+	if body.SessionID == "" || body.Cwd == "" {
+		writeProtocolError(w, protocol.ErrInvalid)
 		return
 	}
 	content, ok := s.grok.SessionPlan(body.SessionID, body.Cwd)
@@ -337,30 +233,20 @@ func (s *Server) handleSessionPlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "content": content})
 }
 
-// handleSubagentCancel cancels a subagent via x.ai/subagent/cancel
-// ({sessionId?} empty resolves to the active session).
 func (s *Server) handleSubagentCancel(w http.ResponseWriter, r *http.Request) {
 	var body capri.ActivityRequest
 	if err := readJSON(r, &body); err != nil || body.SubagentID == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 subagentId"})
 		return
 	}
-	if s.activityAction(w, r, body, capri.SubagentCancel) {
-		return
-	}
-	res, err := s.grok.SubagentCancel(r.Context(), body.SessionID, body.SubagentID)
-	if err != nil {
-		writeAgentError(w, "x.ai/subagent/cancel", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
+	s.activityAction(w, r, body, capri.SubagentCancel)
 }
 
 // handleSubagentMessage sends a steering or queued message to an active child subagent
-// via x.ai/subagent/message ({sessionId?, agentAddress/subagentId, text/content, queue?}).
+// via x.ai/subagent/message ({sessionId, agentAddress/subagentId, text/content, queue?}).
 func (s *Server) handleSubagentMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SessionID    string `json:"sessionId,omitempty"`
+		SessionID    string `json:"sessionId"`
 		AgentAddress string `json:"agentAddress,omitempty"`
 		SubagentID   string `json:"subagentId,omitempty"`
 		Text         string `json:"text,omitempty"`
@@ -394,7 +280,11 @@ func (s *Server) handleSubagentMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.activityAction(w, r, capri.ActivityRequest{Target: capri.Target{SessionID: body.SessionID}}, capri.SubagentMessage) {
+	if !requireTarget(w, body.SessionID) {
+		return
+	}
+	if _, ok := s.bridge.(nativeCatalog); ok || s.grok == nil {
+		s.activityAction(w, r, capri.ActivityRequest{Target: capri.Target{SessionID: body.SessionID}}, capri.SubagentMessage)
 		return
 	}
 	res, err := s.grok.SubagentMessage(r.Context(), body.SessionID, addr, body.Queue, content)
@@ -405,14 +295,13 @@ func (s *Server) handleSubagentMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// handleSessionDelete deletes a session via x.ai/session/delete.
-// Body: {sessionId, cwd} — sessionId defaults to the active session; cwd
-// is accepted for symmetry with the other session endpoints but the wire
-// method only carries {sessionId}.
 func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	var body capri.Target
 	if err := readJSON(r, &body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if !requireTarget(w, body.SessionID) {
 		return
 	}
 	res, err := s.bridge.SessionDelete(r.Context(), body.SessionID)
@@ -423,72 +312,8 @@ func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// handleRewindPoints lists a session's rewindable points via
-// x.ai/rewind/points. Body: {sessionId, cwd} — sessionId defaults to the
-// active session. Points are normalized to {index, timestamp, summary?}
-// regardless of the agent's snake_case/camelCase field names.
-func (s *Server) handleRewindPoints(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		Cwd       string `json:"cwd"`
-	}
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	state := s.legacyHistoryTarget(w, body.SessionID, body.Cwd, capri.RewindConversation)
-	if state == nil {
-		return
-	}
-	res, err := s.grok.RewindPoints(r.Context(), state.SessionID)
-	if err != nil {
-		writeAgentError(w, "session/rewind_points", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "points": grokapi.NormalizeRewindPoints(res)})
-}
-
-// handleRewindExecute rolls a session back to a rewind point via
-// x.ai/rewind/execute. Body: {sessionId, targetIndex, mode?} — mode is
-// optional ("all" | "conversation_only"); empty defaults to
-// "conversation_only" (TUI /rewind behavior, conversation-only rollback).
-func (s *Server) handleRewindExecute(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID   string `json:"sessionId"`
-		TargetIndex *int   `json:"targetIndex"`
-		Cwd         string `json:"cwd"`
-		Mode        string `json:"mode"`
-	}
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if body.TargetIndex == nil || *body.TargetIndex < 0 {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 targetIndex"})
-		return
-	}
-	if body.Mode != "" && body.Mode != "all" && body.Mode != "conversation_only" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "mode 必须是 all 或 conversation_only"})
-		return
-	}
-	key := capri.RewindConversation
-	if body.Mode == capri.ConversationAndFiles {
-		key = capri.RewindAll
-	}
-	state := s.legacyHistoryTarget(w, body.SessionID, body.Cwd, key)
-	if state == nil || key == capri.RewindAll && !s.checkHistoryWorkspace(w, state.SessionID, state.Cwd) {
-		return
-	}
-	res, err := s.grok.RewindExecute(context.WithoutCancel(r.Context()), state.SessionID, *body.TargetIndex, body.Mode)
-	if err != nil {
-		writeAgentError(w, "session/rewind", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
-}
-
 // handleSchedulerDelete deletes a scheduled task via x.ai/scheduler/delete.
-// Body: {sessionId, taskId} — sessionId defaults to the active session.
+// Body: {sessionId, taskId}.
 func (s *Server) handleSchedulerDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID string `json:"sessionId"`
@@ -508,28 +333,6 @@ func (s *Server) handleSchedulerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
-}
-
-func (s *Server) legacyHistoryTarget(w http.ResponseWriter, id, cwd, capability string) *capri.SessionState {
-	if id == "" {
-		id = s.grok.ActiveSessionID()
-	}
-	state := s.bridge.SessionStateOf(id)
-	if id == "" || s.managed(id) || !matchesCwd(state, cwd) {
-		writeProtocolError(w, protocol.ErrNotFound)
-		return nil
-	}
-	if state.Busy || state.AwaitingInput || state.Compacting {
-		writeProtocolError(w, protocol.ErrBusy)
-		return nil
-	}
-	for _, info := range s.bridge.Snapshot().Runtimes {
-		if info.ID == state.RuntimeID && (!info.Available || !info.Capabilities[capability]) {
-			writeProtocolError(w, protocol.ErrUnsupported)
-			return nil
-		}
-	}
-	return state
 }
 
 func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {

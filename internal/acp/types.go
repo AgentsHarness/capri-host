@@ -1,9 +1,6 @@
 package acp
 
-import (
-	"github.com/AgentsHarness/capri-host/internal/grokapi"
-	"github.com/AgentsHarness/capri-hub/wire/session"
-)
+import "github.com/AgentsHarness/capri-hub/wire/session"
 
 // Event is pushed to browsers via SSE (and later Hub).
 type Event = session.Event
@@ -14,12 +11,6 @@ type RuntimeInfo = session.RuntimeInfo
 
 // SessionConfig for session/new.
 type SessionConfig = session.SessionConfig
-
-// PermissionScope is the bash command scope a client attaches to a
-// permission selection (the TUI's BashCommandSelectedTerms analog). The
-// bridge serializes it into the ACP response `_meta` as the wire keys
-// command_parts / is_glob.
-type PermissionScope = grokapi.PermissionScope
 
 // Status is a snapshot for GET /api/status and SSE hello.
 type Status = session.Status

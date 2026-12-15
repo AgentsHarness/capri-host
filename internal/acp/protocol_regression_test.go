@@ -42,15 +42,15 @@ func TestInitializeCapabilitiesUseACPMetadataKey(t *testing.T) {
 }
 
 func TestAgentRequestMustNotResolveSameIDHostRequest(t *testing.T) {
-	b, w := metaReadyBridge(t)
+	b, _ := metaReadyBridge(t)
 	pending := make(chan rpcResult, 1)
 	b.pending.Store("7", pending)
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
-	t.Cleanup(func() { _ = b.RespondPermissionWithMeta(reqID, "", true, nil, "") })
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption()), 7)
+	t.Cleanup(func() { _ = b.RespondInteraction(cancelCard(row)) })
 	if _, ok := b.pending.Load("7"); !ok {
 		t.Fatal("agent permission request consumed unrelated host RPC with same numeric id")
 	}
-	if _, ok := b.clientReqs.Load(reqID); !ok {
+	if _, ok := b.clientReqs.Load(row.RequestID); !ok {
 		t.Fatal("permission was not forwarded")
 	}
 	b.onAgentMessage(map[string]any{"id": float64(7), "result": map[string]any{"stopReason": "end_turn"}})
@@ -65,21 +65,40 @@ func TestAgentRequestMustNotResolveSameIDHostRequest(t *testing.T) {
 }
 
 func TestUnknownSessionCancelIsIsolated(t *testing.T) {
-	b, w := metaReadyBridge(t)
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
-	t.Cleanup(func() { _ = b.RespondPermissionWithMeta(reqID, "", true, nil, "") })
+	b, _ := metaReadyBridge(t)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption()), 7)
+	t.Cleanup(func() { _ = b.RespondInteraction(cancelCard(row)) })
 	b.CancelWithMeta("missing-session", nil)
-	if _, ok := b.clientReqs.Load(reqID); !ok {
+	if _, ok := b.clientReqs.Load(row.RequestID); !ok {
 		t.Fatal("cancelling an unknown session removed another session's permission request")
 	}
 }
 
 func TestProcessResetRetiresClientRequests(t *testing.T) {
-	b, w := metaReadyBridge(t)
-	reqID := pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
-	t.Cleanup(func() { _ = b.RespondPermissionWithMeta(reqID, "", true, nil, "") })
+	b, _ := metaReadyBridge(t)
+	row := pushPermission(t, b, permissionParams(allowAlwaysOption()), 7)
+	t.Cleanup(func() { _ = b.RespondInteraction(cancelCard(row)) })
 	b.resetRoster("test-process-exit")
-	if _, ok := b.clientReqs.Load(reqID); ok {
-		t.Fatalf("request %s remains actionable after process reset", reqID)
+	if _, ok := b.clientReqs.Load(row.RequestID); ok {
+		t.Fatalf("request %s remains actionable after process reset", row.RequestID)
+	}
+}
+
+func TestExplicitSessionRequiredEvenWithActiveGrokSession(t *testing.T) {
+	b, w := metaReadyBridge(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := b.PromptWithOpts(ctx, "", []ContentBlock{{"type": "text", "text": "hello"}}, PromptOpts{}); err == nil {
+		t.Fatal("implicit prompt accepted")
+	}
+	b.Cancel("")
+	if _, err := b.SessionDelete(ctx, ""); err == nil {
+		t.Fatal("implicit deletion accepted")
+	}
+	if _, err := b.CloseSession(ctx, ""); err == nil {
+		t.Fatal("implicit close accepted")
+	}
+	if w.last() != nil || b.SessionInfo("") != nil || !b.HasSession("s1") {
+		t.Fatal("operation reached the active session", w.last())
 	}
 }

@@ -49,8 +49,7 @@ func (current *session) queueState() map[string]any {
 		state["settledPromptIds"] = slices.Clone(current.settledIDs)
 	}
 	if hosted && current.peer != nil {
-		_, acceptsSteer := current.peer.(protocol.HostQueue)
-		state["steer"] = acceptsSteer
+		state["steer"] = current.queueCapabilities()[capri.Steer]
 	}
 	if hosted {
 		state["hostQueue"] = true

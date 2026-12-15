@@ -116,7 +116,7 @@ func normalizeMCPServers(res map[string]any) []any {
 	return out
 }
 
-// handleBilling — POST /api/billing {sessionId?} → _x.ai/billing.
+// handleBilling — POST /api/extensions/grok/billing {sessionId?} → _x.ai/billing.
 // sessionId defaults to the active session.
 func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -134,7 +134,7 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// handleTogglePlanMode — POST /api/toggle-plan-mode {sessionId?} →
+// handleTogglePlanMode — POST /api/extensions/grok/mode/toggle-plan {sessionId?} →
 // _x.ai/toggle_plan_mode (sent as a fire-and-forget notification; the
 // agent has no request branch for it). The frontend applies its local
 // desired planMode, so a bare ok is the contract.
@@ -153,7 +153,7 @@ func (s *Server) handleTogglePlanMode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// handlePermissionsReset — POST /api/permissions-reset {sessionId?} →
+// handlePermissionsReset — POST /api/extensions/grok/mode/reset {sessionId?} →
 // _x.ai/permissions/reset.
 func (s *Server) handlePermissionsReset(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -171,7 +171,7 @@ func (s *Server) handlePermissionsReset(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// handleMCPList — GET /api/mcp/list → _x.ai/mcp/list. The agent's server
+// handleMCPList — GET /api/extensions/grok/mcp/list → _x.ai/mcp/list. The agent's server
 // registry is returned defensively normalized under {servers:[…]}.
 func (s *Server) handleMCPList(w http.ResponseWriter, r *http.Request) {
 	res, err := s.grok.MCPList(r.Context())
@@ -182,7 +182,7 @@ func (s *Server) handleMCPList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "servers": normalizeMCPServers(res)})
 }
 
-// handleMCPToggle — POST /api/mcp-toggle {name, enabled} → _x.ai/mcp/toggle.
+// handleMCPToggle — POST /api/extensions/grok/mcp/toggle {name, enabled} → _x.ai/mcp/toggle.
 func (s *Server) handleMCPToggle(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name    string `json:"name"`
@@ -204,7 +204,7 @@ func (s *Server) handleMCPToggle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// handleMCPAdd — POST /api/mcp-add {server:{name, command, args?, env?}} →
+// handleMCPAdd — POST /api/extensions/grok/mcp/add {server:{name, command, args?, env?}} →
 // _x.ai/mcp/upsert. The server object is passed through verbatim — the
 // agent is the authority on its schema — only server.name is validated
 // host-side.
@@ -232,7 +232,7 @@ func (s *Server) handleMCPAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// handleMCPRemove — POST /api/mcp-remove {name} → _x.ai/mcp/delete.
+// handleMCPRemove — POST /api/extensions/grok/mcp/remove {name} → _x.ai/mcp/delete.
 func (s *Server) handleMCPRemove(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
@@ -249,7 +249,7 @@ func (s *Server) handleMCPRemove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
-// handleMCPAuthTrigger — POST /api/mcp-auth-trigger {name} →
+// handleMCPAuthTrigger — POST /api/extensions/grok/mcp/auth-trigger {name} →
 // _x.ai/mcp/auth_trigger.
 func (s *Server) handleMCPAuthTrigger(w http.ResponseWriter, r *http.Request) {
 	var body struct {

@@ -28,9 +28,6 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 	if !images && !shell {
 		return nil
 	}
-	if id == "" && !m.RequireSession() {
-		id = m.legacy.Snapshot().SessionID
-	}
 	state := m.SessionStateOf(id)
 	if state == nil {
 		return protocol.ErrNotFound

@@ -10,10 +10,8 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// Older drivers advertised only modelSwitch. An explicit read denial wins.
 func modelAccess(info capri.RuntimeInfo) bool {
-	read, declared := info.Capabilities[capri.ModelCatalogCap]
-	return info.Available && (read || !declared && info.Capabilities[capri.ModelSwitch])
+	return info.Available && info.Capabilities[capri.ModelCatalogCap]
 }
 
 func normalizeCatalog(data capri.ModelCatalog) capri.ModelCatalog {

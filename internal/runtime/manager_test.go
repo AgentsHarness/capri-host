@@ -28,7 +28,7 @@ type testPeer struct {
 }
 
 func (driver *testDriver) Info() capri.RuntimeInfo {
-	return capri.RuntimeInfo{ID: driver.kind, Name: driver.kind, Available: true, Capabilities: map[string]bool{capri.FollowUp: true, capri.Steer: true}}
+	return capri.RuntimeInfo{ID: driver.kind, Name: driver.kind, Available: true, Capabilities: map[string]bool{capri.FollowUp: true, capri.Steer: true, capri.ClientResponseCap: true, capri.SessionInfo: true, capri.SessionStats: true}}
 }
 func (driver *testDriver) Open(_ context.Context, record protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
 	peer := &testPeer{opened: record, done: make(chan struct{}), emit: sink.Emit, ask: sink.Ask}
@@ -343,11 +343,11 @@ func TestDialogOwnershipAndQueue(test *testing.T) {
 	if len(pending) != 2 || pending[0].RequestID == pending[1].RequestID {
 		test.Fatal("approval collision")
 	}
-	result := map[string]any{"outcome": "accepted", "answers": map[string]any{"same": []any{"allow"}}}
-	if err := manager.RespondClientRequest(pending[0].RequestID, result, ""); err != nil || reply != pending[0].SessionID+"allowfalse" {
+	result := map[string]any{"outcome": "accepted", "optionId": "allow"}
+	if err := manager.RespondInteraction(answerFor(pending[0], result)); err != nil || reply != pending[0].SessionID+"allowfalse" {
 		test.Fatal(reply, err)
 	}
-	if err := manager.RespondClientRequest(pending[0].RequestID, result, ""); err == nil {
+	if err := manager.RespondInteraction(answerFor(pending[0], result)); err == nil {
 		test.Fatal("double approval")
 	}
 	if len(manager.Snapshot().PendingRequests) != 1 {

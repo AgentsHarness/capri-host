@@ -340,15 +340,15 @@ func (d *capabilityDriver) Info() capri.RuntimeInfo {
 
 func TestManagedQueueNegotiation(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		follow, steer, legacy bool
+		name                      string
+		follow, steer, undeclared bool
 	}{
-		{"follow", true, false, false}, {"steer", false, true, false}, {"both", true, true, false}, {"none", false, false, false}, {"legacy", true, true, true},
+		{"follow", true, false, false}, {"steer", false, true, false}, {"both", true, true, false}, {"none", false, false, false}, {"no-host-queue", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			caps := map[string]bool{capri.FollowUp: tc.follow, capri.Steer: tc.steer, capri.QueueEdit: true, capri.QueueRemove: false}
-			if !tc.legacy {
+			if !tc.undeclared {
 				caps[capri.HostQueue] = true
 			}
 			d := &capabilityDriver{caps: caps}
@@ -358,7 +358,7 @@ func TestManagedQueueNegotiation(t *testing.T) {
 			sendForTest(t, m, id, "running")
 			<-d.p.started
 			info := m.Snapshot().Runtimes[0]
-			for key, want := range map[string]bool{capri.HostQueue: tc.follow || tc.steer, capri.FollowUp: tc.follow, capri.Steer: tc.steer, capri.QueueEdit: tc.follow, capri.QueueRemove: false, capri.QueueReorder: tc.legacy, capri.QueueEditLock: false} {
+			for key, want := range map[string]bool{capri.HostQueue: !tc.undeclared && (tc.follow || tc.steer), capri.FollowUp: tc.follow, capri.Steer: tc.steer, capri.QueueEdit: tc.follow && !tc.undeclared, capri.QueueRemove: false, capri.QueueReorder: false, capri.QueueEditLock: false} {
 				if got := info.Capabilities[key]; got != want || (m.QueueAccess(id, "custom", dir, key) == nil) != want {
 					t.Fatalf("%s want %t, advertised %v", key, want, info)
 				}
@@ -372,7 +372,11 @@ func TestManagedQueueNegotiation(t *testing.T) {
 					t.Fatalf("%s %v", behavior, err)
 				}
 			}
-			if len(d.p.started) > 0 || (len(d.p.steered) == 1) != tc.steer {
+			if tc.undeclared {
+				if len(d.p.started) != 2 || len(d.p.steered) != 0 {
+					t.Fatal("peer type unexpectedly enabled host queue")
+				}
+			} else if len(d.p.started) > 0 || (len(d.p.steered) == 1) != tc.steer {
 				t.Fatal("wrong delivery count")
 			}
 		})

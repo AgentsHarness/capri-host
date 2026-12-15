@@ -13,7 +13,7 @@ import (
 
 func TestQueueCatalogAndConcurrentEdits(t *testing.T) {
 	dir := t.TempDir()
-	driver := &branchDriver{caps: map[string]bool{capri.FollowUp: true, capri.HostQueue: true, capri.QueueEdit: true, capri.QueueRemove: false}}
+	driver := &branchDriver{caps: map[string]bool{capri.ClientResponseCap: true, capri.Permissions: true, capri.FollowUp: true, capri.HostQueue: true, capri.QueueEdit: true, capri.QueueRemove: false}}
 	host := runtime.New(runtime.Config{Dir: dir}, driver)
 	defer host.Shutdown()
 	s := New(config.Config{}, host)
@@ -27,7 +27,7 @@ func TestQueueCatalogAndConcurrentEdits(t *testing.T) {
 		}
 	}
 	info := host.Snapshot().Runtimes[0]
-	if !info.Capabilities[capri.QueueEdit] || !info.Capabilities[capri.HostQueue] || info.Capabilities[capri.QueueRemove] || info.Capabilities[capri.Steer] || info.CapabilityVersion < 6 {
+	if !info.Capabilities[capri.QueueEdit] || !info.Capabilities[capri.HostQueue] || info.Capabilities[capri.QueueRemove] || info.Capabilities[capri.Steer] || info.CapabilityVersion != capri.CapabilityVersion {
 		t.Fatal(info)
 	}
 	for _, pid := range []string{"active", "queued"} {

@@ -13,7 +13,7 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 打开 `http://127.0.0.1:18765`，新建 Pi 对话。按 Ctrl+C 退出。单独的 `CAPRI_HOME` 隔离 Capri 的配对、偏好与历史索引，Pi 依然使用当前用户的原生配置、凭据和会话目录。若从源码运行，扩展路径改用 `"$PWD/extensions/pi-approval.ts"`，可执行命令改用 `go run ./cmd/capri-host`。
 
-接入已有 Hub 时，沿用原有配对流程。保持同一设备只有一个正在连接该 Hub 的 Host，每台设备使用不同的 `HOST_ID`。Hub 支持原有 wire v3，无需按运行时新增端口或改配对方式。独立部署 Web 前端时需要同步更新 FE 静态文件。不要将未配置访问令牌的 Host 直接暴露在公网。
+接入已有 Hub 时，沿用原有配对流程。保持同一设备只有一个正在连接该 Hub 的 Host，每台设备使用不同的 `HOST_ID`。Host 和 Hub 使用 wire v3，Hub 要求 Host 声明会话协议 v11 或更高版本。升级时同步更新 Hub、Host 和独立部署的 Web 前端。不要将未配置访问令牌的 Host 直接暴露在公网。
 
 ## 配置与选择
 
@@ -59,7 +59,7 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 在「设置 → 高级 → Grok 高级功能」查看代理、人格、记忆和目标。`/agents`、`/personas`、`/memory`、`/dream`、`/flush`、`/remember` 和 `/goal` 在默认列表及 `/help` 中收起，输入关键词搜索或直接输入完整命令即可使用获准的操作。可在高级区域填写目标与可选 Token 预算，也可输入 `/goal 整理报告 --budget 12345`，用 `/goal status`、`/goal pause`、`/goal resume`、`/goal clear` 查看、暂停、恢复或结束目标。运行中的目标及待答卡在会话里继续显示。
 
-已有驱动在 `Info().Capabilities` 中声明 `commands:true`，由 Peer 实现 `protocol.Commands` 的 `Commands(context.Context) ([]protocol.Command, error)`。只需提供当前会话允许用户调用的公开元数据，由已有 `Start` 处理原生文本。新面板、专用权限和需要独立 RPC 的动作涉及交互或写入语义，需另行约定能力、路由和 FE 处理器。版本 9 起逐项声明读写能力，`grokExtensions` 用于兼容旧协议。详见[命令协议](capri-protocol.md#slash-命令目录)、[私有扩展与接入边界](private-extensions.md)和[独立驱动回归](../internal/server/http_commands_test.go)。
+已有驱动在 `Info().Capabilities` 中声明 `commands:true`，由 Peer 实现 `protocol.Commands` 的 `Commands(context.Context) ([]protocol.Command, error)`。只需提供当前会话允许用户调用的公开元数据，由已有 `Start` 处理原生文本。新面板、专用权限和需要独立 RPC 的动作涉及交互或写入语义，需另行约定能力、路由和 FE 处理器。扩展按操作逐项声明读写能力和依赖。详见[命令协议](capri-protocol.md#slash-命令目录)、[私有扩展与接入边界](private-extensions.md)和[独立驱动回归](../internal/server/http_commands_test.go)。
 
 ## 设备工作区
 
@@ -67,7 +67,7 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 `CAPRI_WORKSPACE_READ_ONLY=1` 禁用新建目录、Git 写入、同步及工作树创建。`CAPRI_WORKSPACE_OFFLINE=1` 单独禁用 Git 同步。两项均为启动 Host 时的环境变量，默认关闭。它们约束工作区 API，运行时工具和命令仍由各自的权限策略管理。访客只看授权会话的分支和工作树标记。
 
-提交、分支管理、同步和创建工作树需要选择仓库根目录。首次提交后，可在空对话打开 Worktree 开关，首条消息将创建独立工作树并在其中开始会话。带历史的 `/fork --worktree` 依赖原生后端的注册和恢复能力。详见[工作区接口与旧版兼容表](capri-protocol.md#设备工作区-v1)。
+提交、分支管理、同步和创建工作树需要选择仓库根目录。首次提交后，可在空对话打开 Worktree 开关，首条消息将创建独立工作树并在其中开始会话。带历史的 `/fork --worktree` 依赖原生后端的注册和恢复能力。详见[工作区接口与授权范围](capri-protocol.md#设备工作区-v1)。
 
 Pi 和 Grok 均可通过 `/clone` 完整复制当前分支并共用目录。Grok 的 `/fork` 和 `/fork --no-worktree` 也完整复制。要按轮分叉，在会话信息选择分叉点，或使用回复旁的分叉动作。Grok 保留所选轮及回复，Pi 停在该提问之前并回填草稿。旧 Pi v1 数据先完整复制，再在副本上选点。
 
@@ -75,7 +75,7 @@ Grok 的 `/rewind` 直接修改当前会话或目录。可选仅对话、仅文�
 
 ## Pi 工具审批
 
-运行时目录从版本 7 开始单独声明 `clientResponse`。普通驱动继续使用 `Driver` 和 `Peer` 的六个必要方法。Host 为可用驱动提供 `Sink.Ask` 的标准应答通道，显式设置 `clientResponse:false` 可以关闭。驱动将原生请求转换成 `Interaction`，为选项保留稳定 ID，按连接传入唯一 `NativeID` 去重，以闭包绑定原始连接，并用 `Answer.Cancelled` 处理取消或超时。多行编辑通过 `Input`、`AllowInput`、`Multiline` 和 `Prefill` 表达。原生后端可实现可选 `InteractionResponder`，在同一个临界区核对会话、创建时间、选项、截止时间并认领。新增复合表单或专用授权范围需要同步定义载荷校验、可交互视图及访客投影。详见[交互协商与时序](capri-protocol.md#交互协商与时序)。
+驱动须声明 `clientResponse:true` 才能应答。普通驱动通过 `Sink.Ask` 发布请求，客户端统一用 `POST /api/client-response` 回传会话、请求 ID、收到时间、交互类型和应答。驱动将原生请求转换成 `Interaction`，为选项保留稳定 ID，按连接传入唯一 `NativeID` 去重，以闭包绑定原始连接，并用 `Answer.Cancelled` 处理取消或超时。多行编辑通过 `Input`、`AllowInput`、`Multiline` 和 `Prefill` 表达。自管 `SessionStore` 要支持应答，还需实现 `InteractionResponder`，在同一个临界区核对会话、创建时间、选项、截止时间并认领。新增复合表单或专用授权范围需要同步定义载荷校验、可交互视图及访客投影。详见[交互协商与时序](capri-protocol.md#交互协商与时序)。
 
 Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均可通过 `clientResponse` 处理普通 UI 的 `select`、`confirm`、`input` 和 `editor`。无法识别的双向 UI 请求按取消处理。
 
@@ -97,15 +97,15 @@ Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均�
 
 ## 开发约定
 
-普通驱动按原有 `Driver`、`Peer` 六个必需方法接入，提供真实会话工作目录即可复用设备工作区，无需实现 Git、搜索或 shell。输入框无法使用文件引用时声明 `fileReferences:false`。按需实现 `Brancher`、`Rewinder`、`WorktreeResumer` 并逐项声明能力。只有提供原生工作区注册及会话恢复的后端才声明 `worktreeResume`。详见[分支能力和恢复契约](branches.md#能力兼容与驱动接入)。
+普通驱动按原有 `Driver`、`Peer` 六个必需方法接入，提供真实会话工作目录即可复用设备工作区，无需实现 Git、搜索或 shell。支持输入框文件引用时声明 `fileReferences:true`。按需实现 `Brancher`、`Rewinder`、`WorktreeResumer` 并逐项声明能力。只有提供原生工作区注册及会话恢复的后端才声明 `worktreeResume`。详见[分支能力和恢复契约](branches.md#能力兼容与驱动接入)。
 
-Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中继分配同一套序号。`internal/protocol` 定义驱动和宿主会话接口。Grok 适配器保留原生会话、队列与扩展。未找到 Grok 时，Host 直接使用可用驱动。接口、事件和兼容规则见 [Capri 会话与运行时协议](capri-protocol.md)。
+Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中继分配同一套序号。`internal/protocol` 定义驱动和宿主会话接口。Grok 适配器保留原生会话、队列与扩展。未找到 Grok 时，Host 直接使用可用驱动。接口、事件和能力规则见 [Capri 会话与运行时协议](capri-protocol.md)。
 
-`GET /api/runtimes` 返回运行时列表和默认值。`POST /api/session` 接收 `runtimeId`、`cwd`，可附带 `runtimeModel` 和 `runtimeEffort`。创建响应直接返回 `sessionId`。发送和取消必须使用该 ID。`POST /api/runtime-models` 使用请求体传 `runtimeId`、`sessionId`。选择模型复用 `POST /api/set-model`。会话 ID 对 Hub 是不透明的。
+`GET /api/runtimes` 返回 `capabilityVersion`、运行时列表和默认值。`POST /api/session` 接收 `runtimeId`、`cwd`，可附带 `runtimeModel` 和 `runtimeEffort`。创建响应直接返回 `sessionId`。发送和取消必须使用该 ID。`POST /api/runtime-models` 传 `runtimeId`，查询已有会话时附 `sessionId`。选择模型复用 `POST /api/set-model`。会话 ID 对 Hub 是不透明的。
 
 ## Capri 会话协议
 
-直连和 Hub 中继共用 `acp-hub/wire/session` 的路径和数据结构。客户端从 `GET /api/runtimes` 或 hello 读取 `capabilities`，按 `sessionInfo`、`sessionStats`、`contextUsage`、`sessionUsage` 展示入口。点击输入框下的运行时名称可查看会话信息。支持的会话也可输入 `/session-info`、`/context`、`/usage`。
+直连和 Hub 中继共用 `acp-hub/wire/session` 的路径和数据结构。客户端从 `GET /api/runtimes`、`GET /api/status` 或直连 `hello` 读取运行时条目的 `capabilities`，按 `sessionInfo`、`sessionStats`、`contextUsage`、`sessionUsage` 展示入口。点击输入框下的运行时名称可查看会话信息。支持的会话也可输入 `/session-info`、`/context`、`/usage`。
 
 | POST 路径 | 请求字段 | 成功响应中的数据 |
 | --- | --- | --- |
@@ -117,7 +117,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 | `/api/git-info` | `sessionId`、`cwd` | `branch`、`isWorktree`、`mainRepo` |
 | `/api/usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`，指定会话时需带 `cwd` | `result` 为主机、工作区或单会话按时间和模型的汇总，仅对有设备访问权限的非访客开放 |
 
-从能力版本 4 起，以上统计入口各自按声明开放。`sessionInfo` 和 `sessionStats` 默认由 Host 提供，驱动可以显式关闭。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。设备用量面板独立查询报表，只有声明 `billing:true` 的提供者会话才显示额度，版本 9 起还需 `grok.billing:true`。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)和[验证记录](metrics-replay.md)。
+统计入口按驱动显式声明的能力开放，包括 `sessionInfo` 和 `sessionStats`。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。设备用量面板独立查询报表，只有同时声明 `billing:true` 和 `grok.billing:true` 的提供者会话才显示额度。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)和[验证记录](metrics-replay.md)。
 
 ### 接入新 Agent
 
@@ -134,7 +134,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 
 ### 接入后台任务与子代理
 
-`capabilityVersion` 从 8 起逐项协商。驱动在 `Info().Capabilities` 声明键，并按需实现 [Driver 的可选接口](../internal/protocol/activity.go)。Host 同时检查驱动可用、键为 `true` 和方法存在。基础 `Driver`、`Peer` 的六个必要方法保持原契约。只读任务驱动仅需 `taskList` 和 `ActivityTasks(ctx, HistorySource)`，见[普通驱动与 HTTP 回归](../internal/server/http_activity_test.go)。
+驱动在 `Info().Capabilities` 逐项声明能力，并按需实现 [Driver 的可选接口](../internal/protocol/activity.go)。Host 同时检查驱动可用、键为 `true` 和方法存在。基础 `Driver`、`Peer` 的六个必要方法保持原契约。只读任务驱动仅需 `taskList` 和 `ActivityTasks(ctx, HistorySource)`，见[普通驱动与 HTTP 回归](../internal/server/http_activity_test.go)。
 
 | 能力 | 可选接口 | 驱动职责 |
 | --- | --- | --- |
@@ -142,7 +142,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 | `subagentList` | `SubagentRegistry` | 列出仍在运行的子代理，区分取消 ID、父 ID 和回放用子会话 ID |
 | `taskProbe` | `TaskProber` | 提供本会话存活证据，Host 计算游离提示 |
 | `taskOutput` | `TaskLogger` | 按会话和任务 ID 读取详情 |
-| `taskKill` | `TaskKiller` | 校验注册表归属，传递 `clientUi` 或 `teardown`，返回 `outcome` |
+| `taskKill` | `TaskKiller` | 校验注册表归属，传递 `clientUi` 或 `teardown`，返回 `TaskKillResult{taskId, outcome}` |
 | `subagentCancel` | `SubagentCanceller` | 按父会话和子代理 ID 取消 |
 | `terminalBackground` | `TerminalBackgrounder` | 按会话转移运行中终端 |
 

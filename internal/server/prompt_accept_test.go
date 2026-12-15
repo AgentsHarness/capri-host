@@ -2,14 +2,11 @@ package server
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/acp"
-	"github.com/AgentsHarness/capri-host/internal/config"
 )
 
 // prompt_accept_test.go — POST /api/prompt 受理即返回（async accept）的
@@ -41,7 +38,7 @@ func TestPromptAgentRejectionBroadcastsError(t *testing.T) {
 	ch, unsub := b.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, "/api/prompt", `{"blocks":[{"type":"text","text":"hi"}]}`)
+	rec := postJSON(t, s, "/api/prompt", `{"sessionId":"sess-new","blocks":[{"type":"text","text":"hi"}]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/api/prompt status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -61,43 +58,15 @@ func TestPromptAgentRejectionBroadcastsError(t *testing.T) {
 	}
 }
 
-// 无活动会话且 last-session 恢复失败：受理已确认（无 HTTP 错误面），
-// 失败经 SSE error 事件送达（会话尚不存在 → 无 sessionId，前端按
-// host 级错误渲染）。
-func TestPromptRestoreFailureBroadcastsError(t *testing.T) {
-	lsPath := filepath.Join(t.TempDir(), "last-session.json")
-	if err := os.WriteFile(lsPath, []byte(`{"sessionId":"sess-gone","cwd":"/ws"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(ACPHostFakeAgentEnv, "1")
-	t.Setenv(ACPHostFakeAgentErrorMethod, "session/load")
-	b := acp.NewBridge(acp.GrokConfig{
-		Bin:             os.Args[0],
-		HostID:          "h",
-		HostName:        "host",
-		LastSessionFile: lsPath,
-	})
-	t.Cleanup(b.Shutdown)
-	s := New(config.Config{Port: 0, GrokBin: "grok"}, b)
-	ch, unsub := b.Subscribe()
-	defer unsub()
-
-	rec := postJSON(t, s, "/api/prompt", `{"blocks":[{"type":"text","text":"hi"}]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/api/prompt status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	if m := decodeBody(t, rec); m["ok"] != true {
-		t.Fatalf("accepted body = %v, want ok:true", m)
-	}
-	ev := waitEvent(t, ch, func(ev acp.Event) bool { return ev["type"] == "error" })
-	msg, _ := ev["message"].(string)
-	if !strings.Contains(msg, "恢复会话失败") {
-		t.Errorf("error message = %v, want 恢复会话失败", ev["message"])
-	}
-	if _, has := ev["sessionId"]; has {
-		t.Errorf("restore-failure error must not carry sessionId (none exists): %v", ev)
-	}
-	if src, _ := ev["source"].(string); src != "agent" {
-		t.Errorf("error source = %v, want agent", ev["source"])
+func TestPromptRequiresExplicitSession(t *testing.T) {
+	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
+	for body, status := range map[string]int{
+		`{"blocks":[{"type":"text","text":"hi"}]}`:                       400,
+		`{"sessionId":"missing","blocks":[{"type":"text","text":"hi"}]}`: 404,
+	} {
+		if rec := postJSON(t, s, "/api/prompt", body); rec.Code != status {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		}
 	}
 }

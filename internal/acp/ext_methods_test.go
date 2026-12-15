@@ -8,6 +8,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // recordingStdin captures every JSON-RPC request the bridge writes, so
@@ -77,10 +80,7 @@ func resolveNext(t *testing.T, b *Bridge, w *recordingStdin, result map[string]a
 	t.Fatal("bridge never wrote a request to stdin")
 }
 
-// The five new extension methods must hit the wire with the "_" prefix
-// (bare method names get -32601) and the expected params; sessionId
-// defaults to the active session. Timeouts (60s / 60s / 60s / 60s / 30s)
-// are hardcoded in the request calls and not observable here.
+// Check Grok native method names, prefixes and parameters.
 func TestExtensionMethodsWirePayloads(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -90,8 +90,8 @@ func TestExtensionMethodsWirePayloads(t *testing.T) {
 		params map[string]any
 	}{
 		{
-			name:   "session/delete defaults to active",
-			call:   func(b *Bridge) (map[string]any, error) { return b.SessionDelete(ctx, "") },
+			name:   "session/delete",
+			call:   func(b *Bridge) (map[string]any, error) { return b.SessionDelete(ctx, "s1") },
 			method: "_x.ai/session/delete",
 			params: map[string]any{"sessionId": "s1"},
 		},
@@ -108,8 +108,10 @@ func TestExtensionMethodsWirePayloads(t *testing.T) {
 			params: map[string]any{"sessionId": "s1"},
 		},
 		{
-			name:   "rewind/points",
-			call:   func(b *Bridge) (map[string]any, error) { return b.RewindPoints(ctx, "") },
+			name: "rewind/points",
+			call: func(b *Bridge) (map[string]any, error) {
+				return b.rewindPoints(ctx, protocol.HistorySource{ID: "s1", Cwd: "/ws"})
+			},
 			method: "_x.ai/rewind/points",
 			params: map[string]any{"sessionId": "s1"},
 		},
@@ -213,8 +215,8 @@ func TestExtensionMethodsNoActiveSession(t *testing.T) {
 		fn   func() error
 	}{
 		{"session/delete", func() error { _, err := b.SessionDelete(ctx, ""); return err }},
-		{"rewind/points", func() error { _, err := b.RewindPoints(ctx, ""); return err }},
-		{"rewind/execute", func() error { _, err := b.RewindExecute(ctx, "", 0, ""); return err }},
+		{"rewind/points", func() error { _, err := b.Rewind(ctx, capri.RewindRequest{Action: "list"}); return err }},
+		{"rewind/execute", func() error { _, err := b.Rewind(ctx, capri.RewindRequest{Action: "execute"}); return err }},
 		{"scheduler/delete", func() error { _, err := b.SchedulerDelete(ctx, "", "t-1"); return err }},
 		{"billing", func() error { _, err := b.Billing(ctx, ""); return err }},
 		{"memory/flush", func() error { _, err := b.MemoryFlush(ctx, ""); return err }},

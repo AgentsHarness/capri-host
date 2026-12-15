@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 type minimalDriver struct{}
 
 func (minimalDriver) Info() capri.RuntimeInfo {
-	return capri.RuntimeInfo{ID: "example", Name: "Example", Available: true, Capabilities: map[string]bool{capri.Permissions: true, capri.SessionUsage: true}}
+	return capri.RuntimeInfo{ID: "example", Name: "Example", Available: true, Capabilities: map[string]bool{capri.ClientResponseCap: true, capri.SessionStats: true, capri.SessionInfo: true, capri.Permissions: true, capri.SessionUsage: true}}
 }
 
 func (minimalDriver) Open(_ context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -64,8 +65,8 @@ func TestCapriHostWithoutNativeBackend(t *testing.T) {
 	if state := host.Snapshot(); !state.Ready || state.DefaultRuntimeID != "example" || len(state.Runtimes) != 1 {
 		t.Fatal(state)
 	}
-	for _, path := range []string{"/api/compact", "/api/goal/status", "/api/xai-call"} {
-		rec := postJSON(t, s, path, `{"method":"x.ai/test"}`)
+	for _, path := range []string{capri.CompactPath, capri.HostGoalStatusPath, capri.GrokPlanPath} {
+		rec := postJSON(t, s, path, `{"sessionId":"`+sid+`"}`)
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("%s returned %d", path, rec.Code)
 		}
@@ -79,10 +80,10 @@ func TestCapriHostWithoutNativeBackend(t *testing.T) {
 	}
 	ask := waitEvent(t, ch, func(ev capri.Event) bool { return ev["type"] == "client_request" })
 	pending := host.Snapshot().PendingRequests
-	if len(pending) != 1 || pending[0].RequestID != ask["requestId"] || pending[0].SessionID != sid || pending[0].Params["deadlineAt"] == nil {
+	if len(pending) != 1 || pending[0].RequestID != ask["requestId"] || pending[0].SessionID != sid || pending[0].DeadlineAt == 0 || pending[0].DeadlineAt != ask["deadlineAt"] {
 		t.Fatal(pending, ask)
 	}
-	response := `{"requestId":"` + pending[0].RequestID + `","result":{"outcome":"accepted",`
+	response := fmt.Sprintf(`{"sessionId":%q,"requestId":%q,"receivedAt":%d,"interactionKind":%q,"result":{"outcome":"accepted",`, sid, pending[0].RequestID, pending[0].ReceivedAt, pending[0].InteractionKind)
 	if rec := postJSON(t, s, capri.RespondPath, response+`"answers":{"Continue?":["Allow"]}}}`); rec.Code != 400 {
 		t.Fatal("ambiguous approval accepted", rec.Body)
 	}
@@ -162,19 +163,19 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	if rec := postJSON(t, s, capri.RuntimeModelsPath, target); rec.Code != 200 || decodeBody(t, rec)["models"] == nil {
 		t.Fatal(rec.Body)
 	}
-	if rec := postJSON(t, s, "/api/billing", target); rec.Code != 200 || decodeBody(t, rec)["ok"] != true {
+	if rec := postJSON(t, s, capri.GrokBillingPath, target); rec.Code != 200 || decodeBody(t, rec)["ok"] != true {
 		t.Fatal(rec.Body)
 	}
-	if rec := postJSON(t, s, "/api/billing", `{"sessionId":"unowned"}`); rec.Code != 422 {
+	if rec := postJSON(t, s, capri.GrokBillingPath, `{"sessionId":"unowned"}`); rec.Code != 422 {
 		t.Fatal(rec.Body)
 	}
-	for _, path := range []string{"/api/billing", "/api/compact", "/api/queue/clear", "/api/set-mode"} {
+	for _, path := range []string{capri.GrokBillingPath, capri.CompactPath, "/api/queue/clear", capri.GrokModeSetPath} {
 		rec := postJSON(t, s, path, `{"sessionId":"`+other+`","modeId":"auto"}`)
 		if rec.Code != 422 {
 			t.Fatalf("wrong provider received %s: %s", path, rec.Body)
 		}
 	}
-	if rec := postJSON(t, s, "/api/compact", `{"sessionId":"sess-new"}`); rec.Code != 200 {
+	if rec := postJSON(t, s, capri.CompactPath, `{"sessionId":"sess-new"}`); rec.Code != 200 {
 		t.Fatal(rec.Body)
 	}
 	ch, unsub := host.Subscribe()

@@ -47,6 +47,7 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		name = "Codex"
 	}
 	return capri.RuntimeInfo{ID: driver.Kind, Name: name, Available: driver.Bin != "", Capabilities: map[string]bool{
+		capri.ModelCatalogCap: true, capri.ClientResponseCap: true, capri.FileReferences: true, capri.SessionInfo: true, capri.SessionStats: true,
 		capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.Permissions: true, capri.Images: true, capri.ImageHandshake: !codex, capri.ContextUsageCap: !codex, capri.InteractiveQuestions: codex,
 	}}
 }

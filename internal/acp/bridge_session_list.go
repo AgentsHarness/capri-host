@@ -201,20 +201,11 @@ func (b *Bridge) SessionStateOf(sessionID string) *session.SessionState {
 	return &cp
 }
 
-// SessionInfo returns authoritative live details of the given session
-// (empty sessionId resolves to the active one; TUI /session-info analog),
-// served on demand via POST /api/session-info: roster fields, tracked
-// context usage / git head, and the model from the session's
-// SessionModelState catalog. Nil when the session is unknown or none is
-// active.
+// SessionInfo returns live details for the specified roster entry.
 func (b *Bridge) SessionInfo(sessionID string) *SessionInfoDetail {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	act := b.activeSessionLocked()
-	if sessionID == "" && act != nil {
-		sessionID = act.SessionID
-	}
-	act = b.sessions[sessionID]
+	act := b.sessions[sessionID]
 	if act == nil {
 		return nil
 	}

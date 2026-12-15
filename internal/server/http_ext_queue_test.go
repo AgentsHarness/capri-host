@@ -21,8 +21,7 @@ import (
 // request 型会回 -32601 → 宿主降级 ok:false，队列操作静默失效）。TUI 同款
 // （xai-grok-pager app/effects/mod.rs 全以 ExtNotification 发送）；wire
 // 键按 shell 侧 parse_queue_edit_command 的约定（id/orderedIds/newText/
-// expectedVersion），sessionId 由宿主解析为活动会话 —— 请求体带可选
-// sessionId 时显式指定目标会话（直通，不经活动会话解析）。
+// expectedVersion），sessionId 显式指定目标会话。
 func TestQueueEndpointsSendNotifications(t *testing.T) {
 	notifPath := filepath.Join(t.TempDir(), "notifs.jsonl")
 	t.Setenv(ACPHostFakeAgentRecordNotifs, notifPath)
@@ -36,25 +35,25 @@ func TestQueueEndpointsSendNotifications(t *testing.T) {
 		body string
 		want map[string]any
 	}{
-		{"/api/queue/remove", `{"id":"p1"}`,
+		{"/api/queue/remove", `{"sessionId":"sess-new","id":"p1"}`,
 			map[string]any{"sessionId": "sess-new", "id": "p1"}},
-		{"/api/queue/remove", `{"id":"p2","expectedVersion":3}`,
+		{"/api/queue/remove", `{"sessionId":"sess-new","id":"p2","expectedVersion":3}`,
 			map[string]any{"sessionId": "sess-new", "id": "p2", "expectedVersion": float64(3)}},
-		{"/api/queue/clear", `{}`,
+		{"/api/queue/clear", `{"sessionId":"sess-new"}`,
 			map[string]any{"sessionId": "sess-new"}},
-		{"/api/queue/reorder", `{"ids":["a","b"]}`,
+		{"/api/queue/reorder", `{"sessionId":"sess-new","ids":["a","b"]}`,
 			map[string]any{"sessionId": "sess-new", "orderedIds": []any{"a", "b"}}},
-		{"/api/queue/edit", `{"id":"p3","newText":"x"}`,
+		{"/api/queue/edit", `{"sessionId":"sess-new","id":"p3","newText":"x"}`,
 			map[string]any{"sessionId": "sess-new", "id": "p3", "newText": "x"}},
-		{"/api/queue/interject", `{"id":"p4"}`,
+		{"/api/queue/interject", `{"sessionId":"sess-new","id":"p4"}`,
 			map[string]any{"sessionId": "sess-new", "id": "p4"}},
-		{"/api/queue/interject", `{"id":"p4","newText":"y","expectedVersion":1}`,
+		{"/api/queue/interject", `{"sessionId":"sess-new","id":"p4","newText":"y","expectedVersion":1}`,
 			map[string]any{"sessionId": "sess-new", "id": "p4", "newText": "y", "expectedVersion": float64(1)}},
-		{"/api/queue/hold-edit", `{"id":"p5"}`,
+		{"/api/queue/hold-edit", `{"sessionId":"sess-new","id":"p5"}`,
 			map[string]any{"sessionId": "sess-new", "id": "p5"}},
-		{"/api/queue/release-edit", `{"id":"p5"}`,
+		{"/api/queue/release-edit", `{"sessionId":"sess-new","id":"p5"}`,
 			map[string]any{"sessionId": "sess-new", "id": "p5"}},
-		// 可选 sessionId：显式指定时直达该会话（不经活动会话解析）。
+		// 指定后台会话时必须直达该会话。
 		{"/api/queue/remove", `{"id":"p6","sessionId":"sess-B"}`,
 			map[string]any{"sessionId": "sess-B", "id": "p6"}},
 		{"/api/queue/clear", `{"sessionId":"sess-B"}`,
@@ -121,11 +120,11 @@ func TestQueueEndpointsValidation(t *testing.T) {
 		}
 	}
 
-	// 无活动会话：404（XaiNotify 解析不到 sessionId）。
+	// 缺失 sessionId 直接拒绝。
 	s2, _ := newFakeAgentServer(t)
 	rec := postJSON(t, s2, "/api/queue/clear", `{}`)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("no-session status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("no-session status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 	}
 
 	// An explicit ID must belong to a loaded native session.

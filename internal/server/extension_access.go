@@ -15,7 +15,7 @@ type nativeCatalog interface{ NativeInfo() capri.RuntimeInfo }
 
 type extensionTarget struct {
 	ID        string `json:"sessionId"`
-	LegacyID  string `json:"session_id"`
+	SnakeID   string `json:"session_id"`
 	Runtime   string `json:"runtimeId"`
 	Cwd       string `json:"cwd"`
 	SourceCwd string `json:"sourceCwd"`
@@ -27,7 +27,7 @@ func (s *Server) nativeAllows(key string) bool {
 	catalog, ok := s.bridge.(nativeCatalog)
 	if !ok {
 		return s.grok != nil
-	} // Legacy single-backend server.
+	}
 	info := catalog.NativeInfo()
 	if !info.Available || s.grok == nil {
 		return false
@@ -35,38 +35,21 @@ func (s *Server) nativeAllows(key string) bool {
 	caps := info.Capabilities
 	if key == "" {
 		return true
-	} // The legacy history handler checks the selected action.
-	if key == capri.ClientResponseCap {
-		enabled, declared := caps[key]
-		return enabled || !declared
-	}
-	if key == capri.ModelCatalogCap {
-		read, declared := caps[key]
-		return read || !declared && caps[capri.ModelSwitch]
 	}
 	if strings.HasPrefix(key, "grok.") || strings.HasPrefix(key, "host.") {
 		return capri.NativeExtensionAllowed(caps, key)
-	}
-	if key == capri.ModelSwitch || key == capri.ReasoningEffort {
-		return caps[key] && caps[capri.ModelSwitch] && s.nativeAllows(capri.ModelCatalogCap)
 	}
 	return caps[key]
 }
 
 func (t *extensionTarget) normalize() error {
-	if t.ID == "" {
-		t.ID = t.LegacyID
-	}
-	if t.ID == "" {
-		t.ID = t.SourceID
-	}
 	if t.SourceCwd != "" {
 		if t.Cwd != "" && t.SourceCwd != t.Cwd {
 			return protocol.ErrInvalid
 		}
 		t.Cwd = t.SourceCwd
 	}
-	if t.LegacyID != "" && t.ID != t.LegacyID || t.SourceID != "" && t.ID != t.SourceID {
+	if t.SnakeID != "" && t.ID != t.SnakeID || t.SourceID != "" && t.ID != t.SourceID {
 		return protocol.ErrInvalid
 	}
 	return nil
@@ -109,7 +92,7 @@ func (s *Server) checkNativeTarget(t extensionTarget, key string, idle bool) err
 	return nil
 }
 
-func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, path, key string) error {
+func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, key string) error {
 	if r.Method == http.MethodGet {
 		if key == capri.GrokPlugins && (s.nativeAllows(capri.GrokSkills) || s.nativeAllows(capri.GrokHooks)) {
 			key = ""
@@ -120,9 +103,9 @@ func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, path, ke
 				return protocol.ErrInvalid
 			}
 		}
-		target := extensionTarget{ID: q.Get("sessionId"), LegacyID: q.Get("session_id"), SourceID: q.Get("sourceSessionId"),
+		target := extensionTarget{ID: q.Get("sessionId"), SnakeID: q.Get("session_id"), SourceID: q.Get("sourceSessionId"),
 			Runtime: q.Get("runtimeId"), Cwd: q.Get("cwd"), SourceCwd: q.Get("sourceCwd")}
-		if target.Cwd != "" && target.ID == "" && target.LegacyID == "" && target.SourceID == "" {
+		if target.Cwd != "" && target.ID == "" && target.SnakeID == "" && target.SourceID == "" {
 			target.ID = s.grok.ActiveSessionID()
 		}
 		return s.checkNativeTarget(target, key, false)
@@ -137,19 +120,13 @@ func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, path, ke
 	if len(body) > 0 && json.Unmarshal(body, &target) != nil {
 		return protocol.ErrInvalid
 	}
-	// Resolve aliases and the legacy active-session fallback exactly once.
-	// Pin the canonical ID in the private handler's copy, after idempotency
-	// has already fingerprinted the original bytes.
-	if target.ID == "" {
-		target.ID = target.LegacyID
+	// Actions on a particular conversation always require its public ID.
+	// A device setting may use the active native context when one exists.
+	if target.ID == "" && sessionBoundExtension(r.URL.Path) {
+		return protocol.ErrInvalid
 	}
-	if target.ID == "" {
-		target.ID = target.SourceID
-	}
-	if target.ID == "" && sessionBoundExtension(path) {
+	if target.ID == "" && usesNativeContext(r.URL.Path) && len(body) > 0 {
 		target.ID = s.grok.ActiveSessionID()
-	}
-	if target.ID != "" && len(body) > 0 {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(body, &fields) != nil || fields == nil {
 			return protocol.ErrInvalid
@@ -168,26 +145,32 @@ func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, path, ke
 		}
 		r.Body = io.NopCloser(bytes.NewReader(encoded))
 	}
-	idle := false
-	switch path {
-	case "/api/session/config-option":
-		idle = true
-	case "/api/settings":
+	if r.URL.Path == capri.GrokSettingsPath {
 		var patch settingsUpdateBody
 		if json.Unmarshal(body, &patch) == nil && patch.PermissionMode != nil && !s.nativeAllows(capri.GrokMode) {
 			return protocol.ErrUnsupported
 		}
 	}
-	return s.checkNativeTarget(target, key, idle)
+	return s.checkNativeTarget(target, key, false)
 }
 
 func sessionBoundExtension(path string) bool {
 	switch path {
-	case "/api/feedback", "/api/mcp/toggle-tool", "/api/personas", "/api/personas/delete",
-		"/api/btw", "/api/billing", capri.TaskListPath, capri.SubagentListPath,
-		"/api/session/share", "/api/session/state", "/api/session-import", "/api/session-repair", "/api/session-rehydrate", "/api/session-update-mcp-servers", "/api/session-add-local-workspace", "/api/session-resolve-worktree-resume",
-		"/api/session/config-option", "/api/set-mode", "/api/toggle-plan-mode", "/api/permissions-reset", "/api/scheduler-delete",
-		"/api/git/checkout-session-head", "/api/git/worktree/apply", "/api/mcp/setup", "/api/mcp/call", "/api/mcp/auth-status", "/api/mcp/read-resource", "/api/hooks/list", "/api/hooks/action", "/api/workflows/list", "/api/commands-list":
+	case capri.GrokFeedbackPath, capri.GrokBtwPath, capri.GrokPlanPath, capri.GrokSchedulerDeletePath,
+		capri.GrokSessionSharePath, capri.GrokSessionStatePath, capri.GrokSessionImportPath, capri.GrokSessionRepairPath,
+		capri.GrokSessionRehydratePath, capri.GrokSessionUpdateMCPServersPath, capri.GrokSessionAddLocalWorkspacePath,
+		capri.GrokSessionResolveWorktreeResumePath, capri.GrokGitCheckoutSessionHeadPath, capri.GrokGitWorktreeApplyPath:
+		return true
+	}
+	return false
+}
+
+func usesNativeContext(path string) bool {
+	switch path {
+	case capri.GrokMCPToggleToolPath, capri.GrokPersonasPath, capri.GrokPersonasDeletePath, capri.GrokBillingPath,
+		capri.GrokModeSetPath, capri.GrokModeTogglePlanPath, capri.GrokModeResetPath, capri.GrokMCPSetupPath,
+		capri.GrokMCPCallPath, capri.GrokMCPAuthStatusPath, capri.GrokMCPReadResourcePath, capri.GrokHooksListPath,
+		capri.GrokHooksActionPath, capri.GrokWorkflowsListPath:
 		return true
 	}
 	return false

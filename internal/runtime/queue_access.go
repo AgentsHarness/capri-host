@@ -28,30 +28,19 @@ func setQueueCapabilities(driver protocol.Driver, available bool, caps map[strin
 	caps[capri.NativeFollowUpPreference] = native && caps[capri.FollowUp] && caps[capri.NativeFollowUpPreference]
 }
 
-func legacyQueueDefaults(caps map[string]bool) {
-	for _, key := range []string{capri.HostQueue, capri.QueueEdit, capri.QueueRemove, capri.QueueReorder, capri.QueueClear, capri.QueueInterject} {
-		if _, declared := caps[key]; !declared {
-			caps[key] = true
-		}
-	}
-}
-
-func queueCapabilities(driver protocol.Driver, hosted bool) map[string]bool {
+func queueCapabilities(driver protocol.Driver) map[string]bool {
 	caps := make(map[string]bool)
 	if driver == nil {
 		return caps
 	}
 	info := driver.Info()
 	maps.Copy(caps, info.Capabilities)
-	if _, declared := caps[capri.HostQueue]; !declared && hosted {
-		legacyQueueDefaults(caps)
-	}
 	setQueueCapabilities(driver, info.Available, caps)
 	return caps
 }
 
 func (current *session) queueCapabilities() map[string]bool {
-	caps := queueCapabilities(current.driver, current.hosted)
+	caps := queueCapabilities(current.driver)
 	if current.hosted && current.peer != nil {
 		if _, ok := current.peer.(protocol.HostQueue); !ok {
 			caps[capri.Steer] = false
@@ -67,11 +56,9 @@ func (manager *Manager) QueueAccess(id, runtimeID, cwd, key string) error {
 	if err != nil {
 		return err
 	}
-	if id != "" {
-		state := owner.state()
-		if state == nil || runtimeID != "" && runtimeID != state.RuntimeID || cwd != "" && cwd != state.Cwd {
-			return missing
-		}
+	state := owner.state()
+	if state == nil || runtimeID != "" && runtimeID != state.RuntimeID || cwd != "" && cwd != state.Cwd {
+		return missing
 	}
 	return owner.queueAccess(key)
 }
@@ -86,7 +73,7 @@ func (owner sessionOwner) queueAccess(key string) error {
 		}
 		caps = current.queueCapabilities()
 	} else {
-		caps = queueCapabilities(owner.driver, false)
+		caps = queueCapabilities(owner.driver)
 	}
 	if key == "status" && (caps[capri.FollowUp] || caps[capri.Steer] || caps[capri.Interject]) || caps[key] {
 		return nil
@@ -97,9 +84,6 @@ func (owner sessionOwner) queueAccess(key string) error {
 func (manager *Manager) Interject(ctx context.Context, req capri.QueueRequest, text string) (any, error) {
 	if text == "" {
 		return nil, protocol.ErrInvalid
-	}
-	if req.SessionID == "" && !manager.RequireSession() {
-		req.SessionID = manager.legacy.Snapshot().SessionID
 	}
 	owner, err := manager.resolve(req.SessionID)
 	if err != nil {

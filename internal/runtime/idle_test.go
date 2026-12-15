@@ -127,7 +127,7 @@ func TestIdleEvictionProtectsWork(t *testing.T) {
 		t.Fatal("evicted a pending approval")
 	}
 	request := manager.Snapshot().PendingRequests[0]
-	if err := manager.RespondClientRequest(request.RequestID, nil, "cancel"); err != nil {
+	if err := manager.RespondInteraction(answerFor(request, map[string]any{"outcome": "cancelled"})); err != nil {
 		t.Fatal(err)
 	}
 	if !current.evict(expired) {
