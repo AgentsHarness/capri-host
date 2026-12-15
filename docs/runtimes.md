@@ -21,9 +21,9 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 | 配置字段 | 环境变量 | 含义 |
 | --- | --- | --- |
-| `default_runtime` | `CAPRI_DEFAULT_RUNTIME` | `grok`、`pi`、`dsh` 或 `codex`。已有浏览器偏好优先。未设置时优先保留可用的 Grok，然后选 Pi |
+| `default_runtime` | `CAPRI_DEFAULT_RUNTIME` | `grok`、`pi`、`dsh` 或 `codex`。已有浏览器偏好优先。Host 首选项为空或不可用时，按运行时 ID 升序选择第一个可用项 |
 | `pi_bin` | `PI_BIN` | 默认自动寻找 `pi`。托盘环境找不到时指定绝对路径 |
-| `grok_bin` | `GROK_BIN` | 原有 Grok 路径 |
+| `grok_bin` | `GROK_BIN` | 自动探测 Grok Build，也可指定命令名或绝对路径 |
 | `pi_sessions_dir` | `CAPRI_PI_SESSIONS_DIR` | 可选。启动时发现这个绝对路径下的 Pi 原生 JSONL 历史，如 `~/.pi/agent/sessions` 展开后的路径 |
 | `pi_approval_extension` | `CAPRI_PI_APPROVAL_EXTENSION` | 可选。指定随附的 `pi-approval.ts` 绝对路径 |
 | `dsh_bin` | `CAPRI_DSH_BIN` | 实验功能。设置为 `dsh` 或可执行文件绝对路径后启用 |
@@ -57,7 +57,7 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 在会话里输入 `/` 查看当前可用命令，`/help` 列出同一批命令和别名。Tab 补全，Enter 执行。Pi 的扩展命令、提示模板和 `/skill:名称` 来自 `get_commands`。Grok 的 `/workflow 名称 参数` 启动工作流，`/workflow runs` 打开运行面板，`/workflows` 浏览目录。扩展面板按标签加载已安装插件、技能、hooks 和工作流，支持技能启停与 hooks 热重载。
 
-在「设置 → 高级 → Grok 高级功能」查看代理、人格、记忆和目标。`/agents`、`/personas`、`/memory`、`/dream`、`/flush`、`/remember` 和 `/goal` 在默认列表及 `/help` 中收起，输入关键词搜索或直接输入完整命令即可使用获准的操作。可在高级区域填写目标与可选 Token 预算，也可输入 `/goal 整理报告 --budget 12345`，用 `/goal status`、`/goal pause`、`/goal resume`、`/goal clear` 查看、暂停、恢复或结束目标。运行中的目标及待答卡在会话里继续显示。
+在「设置 → 高级 → 高级功能」查看当前运行时支持的代理、人格、记忆和目标。会话目标可独立启用。`/agents`、`/personas`、`/memory`、`/dream`、`/flush`、`/remember` 和 `/goal` 在默认列表及 `/help` 中收起，输入关键词搜索或直接输入完整命令即可使用获准的操作。可在高级区域填写目标与可选 Token 预算，也可输入 `/goal 整理报告 --budget 12345`，用 `/goal status`、`/goal pause`、`/goal resume`、`/goal clear` 查看、暂停、恢复或结束目标。运行中的目标及待答卡在会话里继续显示。
 
 恢复会话时，`restoreSavedEffort` 允许在模型 ID 映射后沿用已保存的推理档位。运行时显式返回空串时清空档位。命令目录中的 `reservedPromptCommands` 用于保留工作流、循环和媒体命令名，避免同名命令或别名绕过授权。两项均按会话所属驱动判断。
 

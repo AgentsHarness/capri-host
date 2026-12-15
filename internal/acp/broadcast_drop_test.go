@@ -56,3 +56,19 @@ func TestBroadcastGradedDrop(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessEventsCarryRuntimeOwnership(t *testing.T) {
+	b := NewBridge(GrokConfig{})
+	events, unsubscribe := b.Subscribe()
+	defer unsubscribe()
+	for _, kind := range []string{"ready", "error", "status", "permissions_reset", "yolo_mode_changed"} {
+		b.Broadcast(Event{kType: kind})
+		if ev := <-events; ev["runtimeId"] != "grok" || ev[kSessionID] != nil {
+			t.Fatalf("%s is a process event: %v", kind, ev)
+		}
+	}
+	b.Broadcast(Event{kType: "sessions_changed"})
+	if ev := <-events; ev["runtimeId"] != nil {
+		t.Fatalf("roster change must reach every workspace: %v", ev)
+	}
+}

@@ -7,7 +7,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 使用者 | 契约 | 实现或示例 |
 | --- | --- | --- |
 | 驱动作者 | [Driver、Peer、Sink 和能力接口](../internal/protocol/runtime.go) · [驱动事件](../internal/protocol/event.go) | [最小驱动与 HTTP 测试](../internal/server/runtime_protocol_test.go) · [Pi](../internal/adapters/pi/pi.go) · [RPC](../internal/adapters/rpc/pool.go) |
-| Host 作者 | [Sessions](../internal/protocol/sessions.go) · [HTTP 服务需要的接口](../internal/server/bridge_api.go) | [Manager](../internal/runtime/manager.go) · [注册入口](../cmd/capri-host/main.go) |
+| Host 作者 | [Sessions](../internal/protocol/sessions.go) · [HTTP 服务需要的接口](../internal/server/bridge_api.go) | [Manager](../internal/runtime/manager.go) · [注册入口](../internal/adapters/builtin.go) |
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
@@ -59,7 +59,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `git-info` | `cwd`、可选 `sessionId` | `branch`、`isWorktree`、`mainRepo` |
 | `usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`。指定会话时同时传 `cwd` | `result`，含会话数、总计、模型分项和数据覆盖区间 |
 
-发送、取消、队列、应答和其他会话操作都需要显式指定 `sessionId`。创建会话时，首选运行时可用时优先选择，否则按注册顺序选择首个可用项。目录展示顺序按 ID 排序。
+发送、取消、队列、应答和其他会话操作都需要显式指定 `sessionId`。创建会话时，浏览器优先使用该设备上仍可用的偏好。Host 优先选择已配置且可用的 `default_runtime`，否则按运行时 ID 升序选择第一个可用项。已有会话按原运行时分派。
 
 `commands`、`shell`、`modelPreference`、`compact`、`clone`、`fork`、`branchTree`、`queueEdit`、`queueClear` 分别控制运行时入口。`shell` 仅接受单一文本块，块的 `_meta.bash_command` 与 `text` 必须一致。
 
@@ -278,7 +278,9 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 ## 接入一个驱动
 
-实现 `Driver.Info` 和 `Driver.Open`，在 `cmd/capri-host/main.go` 的 `runtime.New` 调用中注册。`Info` 返回稳定唯一的 ID、名称、可用性和能力表。`sessionInfo`、`sessionStats`、`modelCatalog`、`clientResponse`、`images`、`permissions`、`interactiveQuestions`、`steer`、`followUp`、`modelSwitch`、`reasoningEffort`、`modelPreview`、`contextUsage`、`sessionUsage` 按实际能力声明。
+需要预热或常驻服务的驱动可实现 `protocol.BackgroundDriver`。Host 调用 `StartDrivers` 后，每个可用驱动的 `RunBackground` 最多启动一次，关闭时取消上下文并等待退出。进程级事件用 `runtimeId` 标明归属，`sessions_changed` 刷新整台设备的名册。原生会话和通用会话都通过 `internal/timeline` 生成 `lite` 历史。
+
+实现 `Driver.Info` 和 `Driver.Open`，在 `internal/adapters/builtin.go` 的 `adapters.Builtins` 中注册。`Info` 返回稳定唯一的 ID、名称、可用性和能力表。`sessionInfo`、`sessionStats`、`modelCatalog`、`clientResponse`、`images`、`permissions`、`interactiveQuestions`、`steer`、`followUp`、`modelSwitch`、`reasoningEffort`、`modelPreview`、`contextUsage`、`sessionUsage` 按实际能力声明。
 
 `Open` 读取 `OpenOptions`，返回 `Peer` 和 `OpenResult`。创建成功后回传原生 ID，恢复时校验身份并遵守 `RequireFile`。若无法恢复所需文件，返回错误。Host 负责持久化并保留既有统计字段。`Peer` 实现 `Start`、`Cancel`、`Close` 和 `Done`。`Start` 的上下文限制受理时间，长回合在受理后独立运行。每次打开获得独立的 `Sink`，能识别归属时在事件里带上 Capri 的 `TurnID`。Host 丢弃已退出连接和旧回合的迟到事件。
 

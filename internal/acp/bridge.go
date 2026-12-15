@@ -209,11 +209,10 @@ type Bridge struct {
 }
 
 type GrokConfig struct {
-	Disabled    bool
-	ScopeErrors bool
-	Bin         string
-	HostID      string
-	HostName    string
+	Disabled bool
+	Bin      string
+	HostID   string
+	HostName string
 	// LastSessionFile overrides the default ~/.capri-host/last-session.json
 	// so tests can inject a temp path without touching the real home.
 	LastSessionFile string
@@ -452,7 +451,9 @@ func (b *Bridge) Broadcast(ev Event) {
 		b.replayDropped.Add(1)
 		return
 	}
-	if b.cfg.ScopeErrors && ev[kType] == kError && ev[kSessionID] == nil {
+	// Process-level state belongs to this runtime even before a session exists.
+	// Roster changes refresh the device-wide list, including other runtimes.
+	if sid, _ := ev[kSessionID].(string); sid == "" && ev[kType] != "sessions_changed" {
 		ev["runtimeId"] = "grok"
 	}
 	b.bus.Publish(ev)

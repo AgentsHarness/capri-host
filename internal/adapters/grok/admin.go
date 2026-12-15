@@ -169,11 +169,13 @@ func (d *Driver) handleSetMode(ctx context.Context, req protocol.ExtensionReques
 	// only understands the session-mode ids and would silently no-op on
 	// normal/auto/always-approve. Session-mode ids use session/set_mode.
 	switch body.ModeID {
-	case "normal", "auto", "always-approve", "always_approve", "yolo":
+	case "normal", "auto", "always-approve":
 		if _, err := d.SetPermissionMode(ctx, body.ModeID); err != nil {
 			return nil, &protocol.MethodError{Method: "set-permission-mode", Err: err}
 		}
 		return map[string]any{"ok": true}, nil
+	case "always_approve", "yolo":
+		return nil, badRequest("无效的权限模式")
 	}
 	res, err := d.SetMode(ctx, req.SessionID, body.ModeID)
 	if err != nil {

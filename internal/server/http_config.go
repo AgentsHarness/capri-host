@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/adapters/catalog"
 	"github.com/AgentsHarness/capri-host/internal/config"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -24,13 +24,13 @@ type hostConfigResponse struct {
 }
 
 type hostConfigUpdate struct {
+	catalog.RuntimePatch
 	Bind              *string            `json:"bind"`
 	Port              *int               `json:"port"`
 	HostID            *string            `json:"host_id"`
 	HostName          *string            `json:"host_name"`
 	HubURL            *string            `json:"hub_url"`
 	FEToken           *string            `json:"fe_token"`
-	GrokBin           *string            `json:"grok_bin"`
 	AgentEnv          *map[string]string `json:"agent_env"`
 	Proxy             *string            `json:"proxy"`
 	NoProxy           *string            `json:"no_proxy"`
@@ -49,16 +49,8 @@ func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无效的探测请求"})
 		return
 	}
-	var path string
-	switch request.Target {
-	case "grok":
-		path = stdio.Find(config.DiscoverGrokBin())
-		if path == "" {
-			path = stdio.Find("grok")
-		}
-	case "pi", "codex", "dsh":
-		path = stdio.Find(request.Target)
-	default:
+	path, known := catalog.Detect(request.Target)
+	if !known {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的探测目标"})
 		return
 	}
@@ -124,7 +116,12 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var renameName string
-	err := config.UpdateFile(func(f *config.File) {
+	var validationErr error
+	err := config.UpdateFileChecked(func(f *config.File) error {
+		validationErr = body.RuntimePatch.Apply(f)
+		if validationErr != nil {
+			return validationErr
+		}
 		if body.Bind != nil {
 			f.Bind = strings.TrimSpace(*body.Bind)
 		}
@@ -146,9 +143,6 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.FEToken != nil {
 			f.FEToken = strings.TrimSpace(*body.FEToken)
-		}
-		if body.GrokBin != nil {
-			f.GrokBin = strings.TrimSpace(*body.GrokBin)
 		}
 		if body.AgentEnv != nil {
 			f.AgentEnv = *body.AgentEnv
@@ -174,7 +168,12 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		if body.KeepAwake != nil {
 			f.KeepAwake = body.KeepAwake
 		}
+		return nil
 	})
+	if validationErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": validationErr.Error()})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"ok": false, "error": "保存配置文件失败: " + err.Error(),

@@ -32,27 +32,25 @@ func (b *Bridge) residentCap() int {
 	return b.cfg.ResidentCap
 }
 
-// StartIdleUnload runs the LRU supervisor until ctx is done. A non-positive
+// RunIdleUnload runs the LRU supervisor until ctx is done. A non-positive
 // cap (ResidentCap < 0, or RESIDENT_CAP=0) is a no-op. The first sweep
 // waits one interval so boot / last-session restore can settle.
-func (b *Bridge) StartIdleUnload(ctx context.Context) {
+func (b *Bridge) RunIdleUnload(ctx context.Context) {
 	if b.residentCap() <= 0 {
 		return
 	}
-	go func() {
-		ticker := time.NewTicker(idleUnloadSweepInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if n := b.SweepIdleUnload(ctx); n > 0 {
-					log.Printf("[Capri-host] idle-unload: 卸掉 %d 个空闲会话（grok resident 上限 %d）", n, b.residentCap())
-				}
+	ticker := time.NewTicker(idleUnloadSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n := b.SweepIdleUnload(ctx); n > 0 {
+				log.Printf("[Capri-host] idle-unload: 卸掉 %d 个空闲会话（grok resident 上限 %d）", n, b.residentCap())
 			}
 		}
-	}()
+	}
 }
 
 // SweepIdleUnload closes grok-resident actors for idle sessions over the

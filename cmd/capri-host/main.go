@@ -6,16 +6,11 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
-	"github.com/AgentsHarness/capri-host/internal/adapters/grok"
-	"github.com/AgentsHarness/capri-host/internal/adapters/pi"
-	"github.com/AgentsHarness/capri-host/internal/adapters/rpc"
-	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/adapters"
 	"github.com/AgentsHarness/capri-host/internal/buildinfo"
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/eventbus"
@@ -71,19 +66,9 @@ func main() {
 	}
 
 	bus := eventbus.NewEventBus()
-	piDriver := pi.Driver{Bin: stdio.Find(cfg.PiBin), Env: cfg.AgentEnv(), SessionsDir: cfg.PiSessionsDir, ApprovalExtension: cfg.PiApprovalExtension}
-	dsh := &rpc.Driver{Kind: "dsh", Bin: stdio.Find(cfg.DSHBin), Env: cfg.AgentEnv()}
-	codex := &rpc.Driver{Kind: "codex", Bin: stdio.Find(cfg.CodexBin), Env: cfg.AgentEnv()}
-	native := &grok.Driver{}
-	if bin := stdio.Find(cfg.GrokBin); bin != "" {
-		native.Bridge = acp.NewBridgeOn(acp.GrokConfig{
-			Bin: bin, HostID: cfg.HostID, HostName: cfg.HostName,
-			LastSessionFile: filepath.Join(config.Dir(), "last-session.json"),
-			ResidentCap:     cfg.ResidentCap, UsageLedgerOn: !cfg.UsageLedgerDisabled(), SpawnEnv: cfg.AgentEnv(),
-			ScopeErrors: piDriver.Info().Available || dsh.Info().Available || codex.Info().Available,
-		}, bus)
-	}
-	host := runtime.New(runtime.Config{HostID: cfg.HostID, HostName: cfg.HostName, Dir: config.Dir(), Preferred: cfg.DefaultRuntime, Bus: bus, ProjectHistory: acp.ApplyUpdatesDetail}, native, piDriver, dsh, codex)
+	host := runtime.New(runtime.Config{
+		HostID: cfg.HostID, HostName: cfg.HostName, Dir: config.Dir(), Preferred: cfg.DefaultRuntime, Bus: bus,
+	}, adapters.Builtins(cfg, bus)...)
 	srv := server.New(cfg, host)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -105,7 +90,7 @@ func main() {
 		// 进程内直调本 host 的 API 处理链（同一条 withAuth 管线），中继
 		// 不再绕道本机 TCP 回环。LocalBase 仅作回退保留。
 		Local: srv.Handler(),
-		// Pinned for the same reason as LastSessionFile: Capri.app and the
+		// Use a common path: Capri.app and the
 		// Windows tray both read hub.json to answer "is this host paired",
 		// so all three derive it from one place.
 		StateFile: config.HubStatePath(),
@@ -142,41 +127,14 @@ func main() {
 	go srv.LogRequestCounts(ctx)
 
 	// 让监管进程（Windows 托盘、Capri.app 之类）能请求一次有序退出：
-	// Windows 不给 console 子进程送 SIGTERM，硬杀会把它名下的 grok 子进程
+	// Windows 不给 console 子进程送 SIGTERM，硬杀会把它名下的 Agent 子进程
 	// 留成孤儿，而走 HTTP 就复用 main 这一条已有的退出路径。
 	srv.SetQuitFunc(stop)
 
-	// Eager boot in background (non-fatal if grok missing until first prompt).
-	// Boot only warms the agent process — it does NOT create a session, so
-	// capri-fe opening does not auto-start a new conversation. The first
-	// prompt restores the last known session when one exists; only a machine
-	// with no last-session pointer creates a new chat on demand.
-	go func() {
-		if !native.Info().Available {
-			return
-		}
-		bootCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
-		if err := native.Boot(bootCtx); err != nil {
-			log.Printf("[Capri-host] initial boot: %v", err)
-		}
-	}()
+	host.StartDrivers(ctx)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
-
-	// grok 在 stdio 客户端不断开时不会自己 idle-unload；host 按 resident
-	// 上限把空闲会话 session/close 掉，名册仍留给 FE 列表/再 load。
-	if native.Info().Available {
-		native.StartIdleUnload(ctx)
-	}
-
-	// 用量台账：在 agent 的会话清理删掉源文件之前把回合用量抄一份到
-	// ~/.capri-host/，让 /usage 的历史回溯不再受清理期限限制。启动先跑一轮
-	// 对账（首次把现存会话全部入账），之后周期增量同步。
-	if native.Info().Available {
-		native.StartUsageLedgerSync(ctx)
-	}
 
 	select {
 	case <-ctx.Done():

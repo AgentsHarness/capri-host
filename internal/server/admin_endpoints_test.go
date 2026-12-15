@@ -365,7 +365,7 @@ func TestSetModePermissionModeNotification(t *testing.T) {
 	}{
 		{modeID: "normal", yolo: false, auto: false, permission: "ask"},
 		{modeID: "auto", yolo: false, auto: true, permission: "auto"},
-		{modeID: "yolo", yolo: true, auto: false, permission: "always-approve"},
+		{modeID: "always-approve", yolo: true, auto: false, permission: "always-approve"},
 	}
 	for _, tc := range cases {
 		rec := postJSON(t, s, capri.GrokModeSetPath,
@@ -378,6 +378,12 @@ func TestSetModePermissionModeNotification(t *testing.T) {
 		}
 	}
 
+	for _, legacy := range []string{"yolo", "always_approve"} {
+		rec := postJSON(t, s, capri.GrokModeSetPath, `{"modeId":`+strconv.Quote(legacy)+`}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("unexpected status for obsolete mode %s: %d", legacy, rec.Code)
+		}
+	}
 	notifs := readRecordedNotifs(t, notifPath, len(cases))
 	for i, tc := range cases {
 		m := notifs[i]

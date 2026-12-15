@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/AgentsHarness/capri-host/internal/timeline"
 )
 
 // lite_test.go — lite/meta 投影（契约 lite-replay [A][B][C]）验收：真实
@@ -13,6 +15,21 @@ import (
 // 合；rawOutput 兜底预算生效；detail 缺省 / full / 未知值与今天逐字节相等；
 // meta 档不回 updates 键。本地分页与 _x.ai/session/updates 透传两条出口都
 // 要裁（回退路径不得漏裁）。
+
+// Exercise the same public projection as the Host and the native bridge.
+func liteProjectPage(rows *[]any) int64 {
+	page := UpdatesPage{Updates: *rows}
+	timeline.ApplyUpdatesDetail(&page, SessionUpdatesOpts{Detail: DetailLite})
+	*rows = page.Updates
+	return page.OmittedBytes
+}
+
+func liteAsInt(v any) int {
+	n, _ := asInt(v)
+	return int(n)
+}
+
+const liteRawOutputBudget = 2048
 
 // mustJSON 序列化夹具/结果，失败即 fatal（字面量不可能失败）。
 func mustJSON(t *testing.T, v any) []byte {
@@ -352,7 +369,9 @@ func TestLiteProjectionKeepsTimelineSkeleton(t *testing.T) {
 		liteParams := liteEnv[kParams].(map[string]any)
 		meta, _ := liteParams[kMeta].(map[string]any)
 		for k := range meta {
-			if !liteParamsMetaKeep[k] {
+			switch k {
+			case "agentTimestampMs", "promptId", "turnStartMs", "streamStartMs", "totalTokens":
+			default:
 				t.Errorf("信封 %d params._meta 多了 %s", i, k)
 			}
 		}
@@ -618,7 +637,8 @@ func TestLiteRawOutputBudgetKeepsLongestFirst(t *testing.T) {
 	if n := len(mustJSON(t, rawOf())); n <= liteRawOutputBudget {
 		t.Fatalf("夹具本身只有 %d 字节，测不到兜底预算", n)
 	}
-	if got := liteProjectEnvelope(env); got == 0 {
+	rows := []any{env}
+	if got := liteProjectPage(&rows); got == 0 {
 		t.Fatal("兜底预算没裁任何东西")
 	}
 	ro := rawOf()

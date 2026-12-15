@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/gitinfo"
+	"github.com/AgentsHarness/capri-host/internal/timeline"
 	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -315,6 +316,12 @@ func (b *Bridge) applyCurrentModeUpdateLocked(sid string, update map[string]any)
 
 // ── session history (x.ai/session/updates) ───────────────────────
 
+const (
+	DetailFull = session.DetailFull
+	DetailLite = session.DetailLite
+	DetailMeta = session.DetailMeta
+)
+
 type UpdatesPage = session.UpdatesPage
 type SessionBtw = session.SessionBtw
 type SessionUpdatesOpts = session.SessionUpdatesOpts
@@ -351,7 +358,7 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 	} else {
 		page, err := b.localUpdatesPage(sessionID, cwd, o)
 		if err == nil {
-			ApplyUpdatesDetail(&page, o)
+			timeline.ApplyUpdatesDetail(&page, o)
 			log.Printf("[Capri-host] session updates served locally (msgSeq total=%d promptStarts=%d)", page.TotalCount, len(page.PromptStarts))
 			return page, nil
 		}
@@ -417,7 +424,7 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 	// 信封不走这个响应（以 session_updates_chunk 推流），没有可裁的页，
 	// 因此不回显 projected —— FE 按 host 不支持 lite 处理。
 	if !o.Stream {
-		ApplyUpdatesDetail(&page, o)
+		timeline.ApplyUpdatesDetail(&page, o)
 	}
 	return page, nil
 }

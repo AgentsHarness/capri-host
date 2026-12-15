@@ -116,7 +116,7 @@ func TestLiteCoalescesSameToolCall(t *testing.T) {
 	if liteAsInt(stamp["msgSeqEnd"]) != 2 {
 		t.Errorf("msgSeqEnd = %v, want 2", stamp["msgSeqEnd"])
 	}
-	if liteEnvSeq(lite[1].(map[string]any)) != 1 {
+	if liteAsInt(lite[1].(map[string]any)["msgSeq"]) != 1 {
 		t.Errorf("幸存者 msgSeq = %v, want 1", lite[1].(map[string]any)["msgSeq"])
 	}
 }

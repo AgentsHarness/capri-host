@@ -737,29 +737,27 @@ func (b *Bridge) ensureUsageLedger() error {
 	return b.syncUsageLedger()
 }
 
-// StartUsageLedgerSync 后台周期同步台账，首次立即跑一轮（启动对账），
+// RunUsageLedgerSync 后台周期同步台账，首次立即跑一轮（启动对账），
 // ctx 结束即停。台账关闭时是 no-op。
-func (b *Bridge) StartUsageLedgerSync(ctx context.Context) {
+func (b *Bridge) RunUsageLedgerSync(ctx context.Context) {
 	if !b.ledgerOn() {
 		return
 	}
-	go func() {
-		if err := b.syncUsageLedger(); err != nil {
-			log.Printf("[Capri-host] 用量台账首次同步失败: %v", err)
-		}
-		ticker := time.NewTicker(usageLedgerSyncInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if err := b.syncUsageLedger(); err != nil {
-					log.Printf("[Capri-host] 用量台账同步失败: %v", err)
-				}
+	if err := b.syncUsageLedger(); err != nil {
+		log.Printf("[Capri-host] 用量台账首次同步失败: %v", err)
+	}
+	ticker := time.NewTicker(usageLedgerSyncInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := b.syncUsageLedger(); err != nil {
+				log.Printf("[Capri-host] 用量台账同步失败: %v", err)
 			}
 		}
-	}()
+	}
 }
 
 // writeFileAtomic 写临时文件后 rename 替换（同目录保证 rename 原子）。

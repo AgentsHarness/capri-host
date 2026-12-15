@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/timeline"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -311,7 +312,6 @@ func (manager *Manager) SessionUpdates(ctx context.Context, id, cwd string, opti
 }
 
 func (current *session) SessionUpdates(ctx context.Context, _, _ string, options ...capri.SessionUpdatesOpts) (capri.UpdatesPage, error) {
-	manager := current.manager
 	var opts capri.SessionUpdatesOpts
 	if len(options) > 0 {
 		opts = options[0]
@@ -324,9 +324,7 @@ func (current *session) SessionUpdates(ctx context.Context, _, _ string, options
 		return capri.UpdatesPage{}, err
 	}
 	page := pageOf(rows, opts)
-	if manager.projectHistory != nil && opts.Detail == capri.DetailLite {
-		manager.projectHistory(&page, opts)
-	}
+	timeline.ApplyUpdatesDetail(&page, opts)
 	return page, nil
 }
 

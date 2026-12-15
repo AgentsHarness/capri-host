@@ -221,7 +221,7 @@ func (b *Bridge) SetPermissionMode(ctx context.Context, mode string) (map[string
 	case "auto":
 		params["auto_mode"] = true
 		params["permission_mode"] = "auto"
-	case "always-approve", "always_approve", "yolo":
+	case "always-approve":
 		params["yolo_mode"] = true
 		params["permission_mode"] = "always-approve"
 	default: // normal / ask / anything unknown → 普通（ask）模式

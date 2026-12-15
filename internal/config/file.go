@@ -168,12 +168,22 @@ func LoadFile() (File, error) {
 // The lock is cross-process: the host, the tray and Capri.app all write this
 // file, and an in-process mutex would not stop the other two.
 func UpdateFile(fn func(*File)) error {
+	return UpdateFileChecked(func(f *File) error {
+		fn(f)
+		return nil
+	})
+}
+
+// UpdateFileChecked aborts the write if the patch rejects the locked file.
+func UpdateFileChecked(apply func(*File) error) error {
 	return withFileLock(func() error {
 		f, err := LoadFile()
 		if err != nil {
 			return err
 		}
-		fn(&f)
+		if err := apply(&f); err != nil {
+			return err
+		}
 		return saveFile(f)
 	})
 }

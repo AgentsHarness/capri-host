@@ -425,3 +425,33 @@ func TestDetectRuntimeEndpoint(t *testing.T) {
 		t.Errorf("response = %+v, want ok path %s", out, grok)
 	}
 }
+
+func TestRuntimeBinariesPatchIsAtomic(t *testing.T) {
+	t.Setenv(config.HomeEnv, t.TempDir())
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newControlServer(t)
+	const path = "/api/host/config"
+	patch := map[string]string{"default_runtime": "pi", "pi_bin": bin, "dsh_bin": bin, "codex_bin": bin, "grok_bin": bin}
+	body, err := json.Marshal(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := postControlJSON(t, s, path, string(body)); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body.String())
+	}
+	for _, bad := range []string{`{"default_runtime":"unknown","pi_bin":""}`, `{"default_runtime":"codex","pi_bin":"./missing"}`} {
+		if rec := postControlJSON(t, s, path, bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid patch accepted: %s", bad)
+		}
+	}
+	if rec := postControlJSON(t, s, path, `{"dsh_bin":""}`); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body.String())
+	}
+	cfg, err := config.LoadFile()
+	if err != nil || cfg.DefaultRuntime != "pi" || cfg.PiBin != bin || cfg.CodexBin != bin || cfg.GrokBin != bin || cfg.DSHBin != "" {
+		t.Fatalf("runtime patch changed unrelated fields: %+v, %v", cfg, err)
+	}
+}

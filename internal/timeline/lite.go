@@ -1,4 +1,4 @@
-package acp
+package timeline
 
 import (
 	"fmt"
@@ -28,9 +28,12 @@ import (
 // ─────────────────────────────────────────────────────────────────────
 
 const (
-	DetailFull = session.DetailFull
-	DetailLite = session.DetailLite
-	DetailMeta = session.DetailMeta
+	kType          = "type"
+	kParams        = "params"
+	kContent       = "content"
+	kMeta          = "_meta"
+	kUpdate        = "update"
+	kSessionUpdate = "sessionUpdate"
 )
 
 const (
@@ -181,13 +184,13 @@ func (a *liteAcc) note(_ string, removed int) {
 }
 
 // ApplyUpdatesDetail projects normalized, request-local timeline envelopes in place.
-func ApplyUpdatesDetail(page *UpdatesPage, o SessionUpdatesOpts) {
+func ApplyUpdatesDetail(page *session.UpdatesPage, o session.SessionUpdatesOpts) {
 	switch o.Detail {
-	case DetailLite:
-		page.Projected = DetailLite
+	case session.DetailLite:
+		page.Projected = session.DetailLite
 		page.OmittedBytes = liteProjectPage(&page.Updates)
-	case DetailMeta:
-		page.Projected = DetailMeta
+	case session.DetailMeta:
+		page.Projected = session.DetailMeta
 		page.Updates = nil
 	}
 }

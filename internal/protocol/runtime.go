@@ -50,6 +50,12 @@ type Driver interface {
 	Open(context.Context, OpenOptions, Sink) (Peer, OpenResult, error)
 }
 
+// BackgroundDriver is optional. The manager calls RunBackground at most once
+// per available driver, off the serving path. Stop all work on cancellation.
+type BackgroundDriver interface {
+	RunBackground(context.Context)
+}
+
 // IdlePolicy lets a driver with one process per session limit its warm peers.
 type IdlePolicy interface {
 	IdleLimits() (maxIdle int, timeout time.Duration)

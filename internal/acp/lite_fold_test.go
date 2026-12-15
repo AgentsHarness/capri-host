@@ -222,7 +222,7 @@ func TestLiteFoldMarkerBytesNotCountedInOmitted(t *testing.T) {
 	page := litePageOf(t, lines)
 	liteProjectPage(&page)
 	stamp, _ := liteStampOf(t, page, 0)
-	if got, want := liteAsInt(stamp["omitted"]), liteJSONLen(block); got != want {
+	if got, want := liteAsInt(stamp["omitted"]), len(mustJSON(t, block)); got != want {
 		t.Errorf("omitted = %d, want %d（标记自身的字节不该算进被裁正文）", got, want)
 	}
 }

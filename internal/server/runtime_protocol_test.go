@@ -133,7 +133,7 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	dir := t.TempDir()
 	bus := eventbus.NewEventBus()
 	native := &grok.Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{Bin: os.Args[0], HostID: "h", GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json")}, bus)}
-	host := runtime.New(runtime.Config{HostID: "h", Dir: dir, Bus: bus}, native, minimalDriver{})
+	host := runtime.New(runtime.Config{HostID: "h", Dir: dir, Bus: bus, Preferred: "grok"}, native, minimalDriver{})
 	defer host.Shutdown()
 	s := New(config.Config{}, host)
 	id := createActiveSessionIn(t, s, dir, "grok")

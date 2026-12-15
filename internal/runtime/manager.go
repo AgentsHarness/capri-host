@@ -24,35 +24,35 @@ type Config struct {
 	HostID, HostName string
 	Dir, Preferred   string
 	Bus              *eventbus.EventBus
-	ProjectHistory   func(*capri.UpdatesPage, capri.SessionUpdatesOpts)
 }
 
 type Manager struct {
-	bus            *eventbus.EventBus
-	projectHistory func(*capri.UpdatesPage, capri.SessionUpdatesOpts)
-	dir            string
-	defaultID      string
-	drivers        map[string]protocol.Driver
-	stores         []protocol.SessionStore
-	opaque         protocol.OpaqueSessionStore
-	extensions     map[string]extensionSet
-	mu             sync.RWMutex
-	identity       capri.Status
-	closed         bool
-	sessions       map[string]*session
-	activityReads  sync.Map // activityKey -> *activityRead
-	residents      sync.Map // *session -> struct{}, only while a peer is attached
-	idleChanged    chan struct{}
+	bus           *eventbus.EventBus
+	dir           string
+	defaultID     string
+	drivers       map[string]protocol.Driver
+	stores        []protocol.SessionStore
+	opaque        protocol.OpaqueSessionStore
+	extensions    map[string]extensionSet
+	mu            sync.RWMutex
+	identity      capri.Status
+	closed        bool
+	stopDrivers   context.CancelFunc
+	driverTasks   sync.WaitGroup
+	sessions      map[string]*session
+	activityReads sync.Map // activityKey -> *activityRead
+	residents     sync.Map // *session -> struct{}, only while a peer is attached
+	idleChanged   chan struct{}
 }
 
-// Registration order breaks ties when selecting a default for new sessions.
+// The preferred runtime wins. Otherwise use the first available catalog ID.
 // Existing sessions always resolve against their own roster or history index.
 func New(cfg Config, drivers ...protocol.Driver) *Manager {
 	if cfg.Bus == nil {
 		cfg.Bus = eventbus.NewEventBus()
 	}
 	home, _ := os.UserHomeDir()
-	manager := &Manager{bus: cfg.Bus, projectHistory: cfg.ProjectHistory, dir: filepath.Join(cfg.Dir, "sessions"),
+	manager := &Manager{bus: cfg.Bus, dir: filepath.Join(cfg.Dir, "sessions"),
 		identity: capri.Status{HostID: cfg.HostID, HostName: cfg.HostName, HomeDir: home, PermissionMode: "ask"},
 		drivers:  make(map[string]protocol.Driver), sessions: make(map[string]*session),
 		idleChanged: make(chan struct{}, 1), extensions: make(map[string]extensionSet)}
@@ -75,9 +75,12 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 				manager.opaque = opaque
 			}
 		}
-		if info.ID == cfg.Preferred || manager.defaultID == "" {
+		if manager.defaultID == "" || info.ID < manager.defaultID {
 			manager.defaultID = info.ID
 		}
+	}
+	if preferred := manager.drivers[cfg.Preferred]; preferred != nil && preferred.Info().Available {
+		manager.defaultID = cfg.Preferred
 	}
 	for _, driver := range drivers {
 		native, ok := driver.(protocol.NativeHistory)
@@ -474,6 +477,22 @@ func (current *session) CloseSession(_ context.Context, _ string) (map[string]an
 	return map[string]any{}, nil
 }
 
+// StartDrivers is separate from registration: inspecting a catalog or
+// mounting HTTP routes must never launch agent processes.
+func (manager *Manager) StartDrivers(ctx context.Context) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if manager.closed || manager.stopDrivers != nil || ctx.Err() != nil {
+		return
+	}
+	ctx, manager.stopDrivers = context.WithCancel(ctx)
+	for _, driver := range manager.drivers {
+		if worker, ok := driver.(protocol.BackgroundDriver); ok && driver.Info().Available {
+			manager.driverTasks.Go(func() { worker.RunBackground(ctx) })
+		}
+	}
+}
+
 func (manager *Manager) Shutdown() {
 	manager.mu.Lock()
 	if manager.closed {
@@ -481,7 +500,12 @@ func (manager *Manager) Shutdown() {
 		return
 	}
 	manager.closed = true
+	stop := manager.stopDrivers
 	manager.mu.Unlock()
+	if stop != nil {
+		stop()
+		manager.driverTasks.Wait()
+	}
 	var group sync.WaitGroup
 	for _, current := range manager.all() {
 		group.Go(func() {
