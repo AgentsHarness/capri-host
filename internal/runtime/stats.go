@@ -22,7 +22,7 @@ type metricsCache struct {
 }
 
 func (current *session) storedMetrics(ctx context.Context, record Record, from, to int64) (protocol.Metrics, error) {
-	driver, native := current.manager.drivers[record.Runtime].(protocol.NativeStats)
+	driver, native := current.driver.(protocol.NativeStats)
 	path := record.File
 	if current.nativeHistory != nil && path == "" {
 		return protocol.NewMetrics(from, to), nil
@@ -177,7 +177,7 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	// Native append and live delivery are independent during a turn. Only
 	// publish a delta boundary when no call crossed the read and the source
 	// is synchronized. A terminal refresh establishes the next baseline.
-	_, nativeStats := current.manager.drivers[record.Runtime].(protocol.NativeStats)
+	_, nativeStats := current.driver.(protocol.NativeStats)
 	if err == nil && usageSeq == current.usageSeq && (!nativeStats && reader == nil || !busy && current.active == nil && current.compactAt.IsZero()) {
 		m.Stats.UsageSeq = &usageSeq
 	}
@@ -197,41 +197,56 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	return m, record, nil
 }
 
+type sessionStats interface {
+	SessionStats(context.Context, string, string) (*capri.Stats, error)
+}
+
+type sessionDetails interface {
+	SessionDetails(context.Context, string) (any, error)
+}
+
+type sessionUsage interface {
+	SessionUsage(context.Context, string) (any, error)
+}
+
+type usageReporter interface {
+	UsageReport(context.Context, string, string, int64, int64) (*capri.UsageReport, error)
+}
+
 func (manager *Manager) SessionStats(ctx context.Context, cwd, id string) (*capri.Stats, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		if enabled, declared := manager.native.Info().Capabilities[capri.SessionStats]; declared && !enabled {
-			return nil, unsupported
-		}
-		if state := manager.native.SessionStateOf(id); state != nil && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
-			return nil, missing
-		}
-		return manager.native.SessionStats(ctx, cwd, id)
+	owner, err := manager.owner(id, true)
+	if err != nil {
+		return nil, err
 	}
-	if current == nil {
-		return nil, missing
-	}
-	state, _, _ := current.snapshot()
-	if enabled, declared := manager.drivers[state.RuntimeID].Info().Capabilities[capri.SessionStats]; declared && !enabled {
+	reader, ok := owner.records.(sessionStats)
+	if enabled, declared := owner.driver.Info().Capabilities[capri.SessionStats]; !ok || declared && !enabled {
 		return nil, unsupported
 	}
+	if state := owner.state(); state != nil && cwd != "" && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
+		return nil, missing
+	}
+	return reader.SessionStats(ctx, cwd, id)
+}
+
+func (current *session) SessionStats(ctx context.Context, cwd, _ string) (*capri.Stats, error) {
 	m, _, err := current.metrics(ctx, cwd, 0, 0, true)
 	return &m.Stats, err
 }
 
 func (manager *Manager) SessionDetails(ctx context.Context, id string) (any, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		return manager.native.SessionDetails(ctx, id)
+	owner, err := manager.owner(id, true)
+	if err != nil {
+		return nil, err
 	}
-	if current == nil {
-		return nil, missing
-	}
-	state, _, _ := current.snapshot()
-	caps := manager.drivers[state.RuntimeID].Info().Capabilities
-	if enabled, declared := caps[capri.SessionInfo]; declared && !enabled && !caps[capri.ContextUsageCap] {
+	reader, ok := owner.records.(sessionDetails)
+	caps := owner.driver.Info().Capabilities
+	if enabled, declared := caps[capri.SessionInfo]; !ok || declared && !enabled && !caps[capri.ContextUsageCap] {
 		return nil, unsupported
 	}
+	return reader.SessionDetails(ctx, id)
+}
+
+func (current *session) SessionDetails(ctx context.Context, id string) (any, error) {
 	m, record, err := current.metrics(ctx, "", 0, 0, true)
 	if err != nil {
 		return nil, err
@@ -252,20 +267,18 @@ func (manager *Manager) SessionDetails(ctx context.Context, id string) (any, err
 }
 
 func (manager *Manager) SessionUsage(ctx context.Context, id string) (any, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		if !manager.native.Info().Capabilities[capri.SessionUsage] {
-			return nil, unsupported
-		}
-		return manager.native.SessionUsage(ctx, id)
+	owner, err := manager.owner(id, true)
+	if err != nil {
+		return nil, err
 	}
-	if current == nil {
-		return nil, missing
-	}
-	state, _, _ := current.snapshot()
-	if !manager.drivers[state.RuntimeID].Info().Capabilities[capri.SessionUsage] {
+	reader, ok := owner.records.(sessionUsage)
+	if !ok || !owner.driver.Info().Capabilities[capri.SessionUsage] {
 		return nil, unsupported
 	}
+	return reader.SessionUsage(ctx, id)
+}
+
+func (current *session) SessionUsage(ctx context.Context, _ string) (any, error) {
 	m, _, err := current.metrics(ctx, "", 0, 0, true)
 	if err != nil {
 		return nil, err
@@ -274,66 +287,65 @@ func (manager *Manager) SessionUsage(ctx context.Context, id string) (any, error
 }
 
 func (manager *Manager) UsageReport(ctx context.Context, cwd, id string, from, to int64) (*capri.UsageReport, error) {
-	selected, managed := manager.lookup(id)
-	if id != "" && cwd == "" {
-		return nil, protocol.ErrInvalid
-	}
-	if id != "" && managed && selected == nil {
-		return nil, missing
-	}
 	report := capri.NewUsageReport(from, to)
-	if manager.native != nil && (!managed || id == "") {
-		if id != "" {
-			if state := manager.native.SessionStateOf(id); state != nil && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
-				return nil, missing
-			}
+	if id != "" {
+		if cwd == "" {
+			return nil, protocol.ErrInvalid
 		}
-		native, err := manager.native.UsageReport(ctx, cwd, id, report.From, report.To)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if id != "" {
-			return native, err
-		}
+		owner, err := manager.owner(id, true)
 		if err != nil {
+			return nil, err
+		}
+		if state := owner.state(); state != nil && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
+			return nil, missing
+		}
+		reader, ok := owner.records.(usageReporter)
+		if !ok || !owner.driver.Info().Capabilities[capri.SessionUsage] {
+			return nil, unsupported
+		}
+		return reader.UsageReport(ctx, cwd, id, report.From, report.To)
+	}
+	merge := func(reader usageReporter, sid string) {
+		data, err := reader.UsageReport(ctx, cwd, sid, report.From, report.To)
+		if err != nil || data == nil {
 			report.UsageIsIncomplete = true
 		} else {
-			report.Merge(native)
+			report.Merge(data)
+		}
+	}
+	for _, store := range manager.stores {
+		if reader, ok := store.(usageReporter); ok && store.Info().Capabilities[capri.SessionUsage] {
+			merge(reader, "")
+		} else {
+			report.UsageIsIncomplete = true
 		}
 	}
 	for _, current := range manager.all() {
-		if selected != nil && selected != current {
-			continue
-		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		state, _, _ := current.snapshot()
 		if cwd != "" && filepath.Clean(cwd) != state.Cwd {
-			if selected != nil {
-				return nil, missing
-			}
 			continue
 		}
-		if !manager.drivers[state.RuntimeID].Info().Capabilities[capri.SessionUsage] {
-			if selected != nil {
-				return nil, unsupported
-			}
+		if !current.driver.Info().Capabilities[capri.SessionUsage] {
 			report.UsageIsIncomplete = true
 			continue
 		}
-		m, _, err := current.metrics(ctx, cwd, report.From, report.To, false)
-		if err != nil {
-			if selected != nil {
-				return nil, err
-			}
-			report.UsageIsIncomplete = true
-			continue
-		}
-		report.UsageIsIncomplete = report.UsageIsIncomplete || m.Incomplete
-		if m.Report != nil {
-			report.Merge(m.Report)
-		}
+		merge(current, state.SessionID)
+	}
+	return report, ctx.Err()
+}
+
+func (current *session) UsageReport(ctx context.Context, cwd, _ string, from, to int64) (*capri.UsageReport, error) {
+	metrics, _, err := current.metrics(ctx, cwd, from, to, false)
+	if err != nil {
+		return nil, err
+	}
+	report := capri.NewUsageReport(from, to)
+	report.UsageIsIncomplete = metrics.Incomplete
+	if metrics.Report != nil {
+		report.Merge(metrics.Report)
 	}
 	return report, ctx.Err()
 }

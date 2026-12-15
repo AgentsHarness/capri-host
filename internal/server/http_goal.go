@@ -3,111 +3,80 @@ package server
 import (
 	"net/http"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// ── /api/goal/* — host-side goal engine control (TUI /goal parity) ──
-// The ACP wire has no goal control methods; these endpoints drive the
-// host's GoalEngine directly (see internal/acp/goal.go). Each returns
-// {ok:true, goal:<state|null>} where state mirrors the TUI's
-// goal_updated payload so the frontend renders it unchanged.
+// Goal engines belong to the session owner. Only the pre-v10 aliases may
+// default to the active session of a legacy single-provider client.
+func (s *Server) goals(target capri.Target, runtimeID string, manage, idle bool) (protocol.Goals, error) {
+	if catalog, ok := s.bridge.(interface {
+		GoalController(capri.Target, string, bool, bool) (protocol.Goals, error)
+	}); ok {
+		return catalog.GoalController(target, runtimeID, manage, idle)
+	}
+	if engine, ok := s.bridge.(protocol.Goals); ok {
+		return engine, nil
+	}
+	return nil, protocol.ErrUnsupported
+}
 
-// handleGoalSet — POST /api/goal/set {objective, tokenBudget?, sessionId?}
-// → start (or restart) an autonomous goal bound to the given session
-// (empty sessionId resolves to the active one). The first turn is fired
-// automatically by the host with the goal instruction injected.
-func (s *Server) handleGoalSet(w http.ResponseWriter, r *http.Request) {
+func (s *Server) registerGoalRoutes(mux *http.ServeMux) {
+	for _, action := range []string{"set", "status", "pause", "resume", "clear"} {
+		legacy := "/api/goal/" + action
+		mux.HandleFunc("POST "+legacy, func(w http.ResponseWriter, r *http.Request) {
+			s.handleGoal(w, r, action, true)
+		})
+		mux.HandleFunc("POST "+extensionPaths[legacy], func(w http.ResponseWriter, r *http.Request) {
+			s.handleGoal(w, r, action, false)
+		})
+	}
+}
+
+func (s *Server) handleGoal(w http.ResponseWriter, r *http.Request, action string, legacy bool) {
 	var body struct {
+		extensionTarget
 		Objective   string `json:"objective"`
 		TokenBudget int64  `json:"tokenBudget"`
-		SessionID   string `json:"sessionId,omitempty"`
 	}
 	if !readBody(w, r, &body) {
 		return
 	}
-	state, err := s.grok.GoalSet(r.Context(), body.SessionID, body.Objective, body.TokenBudget)
+	if err := body.normalize(); err != nil {
+		writeProtocolError(w, err)
+		return
+	}
+	if body.ID == "" {
+		if !legacy {
+			writeProtocolError(w, protocol.ErrInvalid)
+			return
+		}
+		if s.grok != nil {
+			body.ID = s.grok.ActiveSessionID()
+		}
+	}
+	target := capri.Target{SessionID: body.ID, Cwd: body.Cwd}
+	engine, err := s.goals(target, body.Runtime, action != "status", action == "set" || action == "resume")
 	if err != nil {
-		writeAgentError(w, "goal/set", err)
+		writeAgentError(w, "goal/"+action, err)
+		return
+	}
+	var state map[string]any
+	switch action {
+	case "set":
+		state, err = engine.GoalSet(r.Context(), body.ID, body.Objective, body.TokenBudget)
+	case "status":
+		state, err = engine.GoalStatus(body.ID)
+	case "pause":
+		state, err = engine.GoalPause(body.ID)
+	case "resume":
+		state, err = engine.GoalResume(body.ID)
+	case "clear":
+		state, err = engine.GoalClear(body.ID)
+	}
+	if err != nil {
+		writeAgentError(w, "goal/"+action, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "goal": state})
-}
-
-// handleGoalStatus — POST /api/goal/status {sessionId?} → current goal
-// state of the given session (no agent round-trip; instant). goal is null
-// when that session has no goal; goals on other sessions are independent.
-func (s *Server) handleGoalStatus(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId,omitempty"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	state, err := s.grok.GoalStatus(body.SessionID)
-	if err != nil {
-		writeAgentError(w, "goal/status", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "goal": state})
-}
-
-// handleGoalPause — POST /api/goal/pause {sessionId?} → pause an active
-// goal on the given session.
-func (s *Server) handleGoalPause(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId,omitempty"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	state, err := s.grok.GoalPause(body.SessionID)
-	if err != nil {
-		writeAgentError(w, "goal/pause", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "goal": state})
-}
-
-// handleGoalResume — POST /api/goal/resume {sessionId?} → resume a paused
-// goal on the given session.
-func (s *Server) handleGoalResume(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId,omitempty"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	state, err := s.grok.GoalResume(body.SessionID)
-	if err != nil {
-		writeAgentError(w, "goal/resume", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "goal": state})
-}
-
-// handleGoalClear — POST /api/goal/clear {sessionId?} → clear the goal on
-// the given session.
-func (s *Server) handleGoalClear(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId,omitempty"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	state, err := s.grok.GoalClear(body.SessionID)
-	if err != nil {
-		writeAgentError(w, "goal/clear", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "goal": state})
-}
-
-// registerGoalRoutes 注册本域路由（路由与实现同址）。
-func (s *Server) registerGoalRoutes(mux extensionRoutes) {
-	// ── goal engine (TUI /goal parity; host-side, see http_goal.go) ──
-	mux.HandleFunc("POST /api/goal/set", capri.HostGoalManage, s.handleGoalSet)
-	mux.HandleFunc("POST /api/goal/status", capri.HostGoal, s.handleGoalStatus)
-	mux.HandleFunc("POST /api/goal/pause", capri.HostGoalManage, s.handleGoalPause)
-	mux.HandleFunc("POST /api/goal/resume", capri.HostGoalManage, s.handleGoalResume)
-	mux.HandleFunc("POST /api/goal/clear", capri.HostGoalManage, s.handleGoalClear)
 }

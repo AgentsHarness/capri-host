@@ -11,7 +11,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
-`wire/session` 中的 `requests.go`、`host.go`、`runtime.go`、`queue.go`、`activity.go`、`history.go`、`session.go` 和 `usage.go` 定义路径、JSON 字段、可选性和单位。新增字段保持向后兼容。客户端应容忍未知字段、事件和能力键。驱动 SPI 当前位于 Go 的 `internal` 目录中，接入方式是随 Host 编译。
+`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前运行时的 `capabilityVersion` 为 10，设备工作区和中继帧各自独立版本化。在该目录执行 `go run ./gen` 可更新相邻前端仓库的 `src/api/types/session.generated.ts`，执行 `go run ./gen -check` 核对标准路径、私有路径映射、能力版本、依赖和工作区字段。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
 
 ## 从一个最小会话开始
 
@@ -20,7 +20,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 3. 发送 `POST /api/prompt`，正文 `{"sessionId":"S","blocks":[{"type":"text","text":"你好"}],"meta":{"promptId":"p1"}}`。HTTP 200 和 `ok:true` 表示 Host 已受理。通过事件流接收输出、审批和最终结果。浏览器断开后回合继续运行。
 4. 重连时读取 `status`，用 `roster` 和 `pendingRequests` 恢复当前会话的状态。调用 `session-resume` 或 `session-load`，再用 `session-updates` 获取历史。历史读取可与恢复并行。
 
-会话 ID 对客户端和 Hub 都是不透明字符串。选中的新会话默认运行时只影响创建。已有会话始终使用原驱动，原生 ID 可以在不同驱动中重复。遇到旧响应缺少 `runtimeId` 时，现有客户端仍兼容历史 ID 格式。
+会话 ID 对客户端和 Hub 都是不透明字符串。选中的默认运行时只影响创建。已有会话始终使用原驱动，Host 在名册、列表、工作区摘要和恢复结果中标明 `runtimeId`。同一设备的公开 `sessionId` 必须唯一，多个驱动同时认领时 Host 拒绝分派。旧响应缺少 `runtimeId` 时，客户端兼容历史 ID 格式。版本 10 的多运行时设备遇到未知归属时，客户端等恢复结果确认后再开启相应能力。
 
 ## HTTP 契约
 
@@ -48,8 +48,8 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `workspace/search` | `cwd`、可选 `sessionId`、`query`、可选 `limit` | `result.matches` 为工作区相对路径及匹配位置 |
 | `workspace/git/status`、`workspace/git/diff` | `cwd`、可选 `sessionId`，diff 带 `path` 和 `staged` | 当前目录只读 Git 状态和单文件补丁 |
 | `queue/status` | `sessionId` | `queue`，没有队列快照时为 `null` |
-| `client-response` | `sessionId`、`requestId`、`receivedAt`、`result` 或 `error` | `ok:true` 表示原连接写入成功 |
-| `permission-response` | `permissionMeta:true` 的权限专用。相同身份字段及 `optionId`、`cancelled`、可选 `scope`、`followupMessage` | `ok:true` 表示原连接写入成功 |
+| `client-response` | 版本 10 的所有交互回传 `sessionId`、`requestId`、`receivedAt`、`interactionKind`，另带 `result` 或 `error` 之一 | `ok:true` 表示原连接写入成功 |
+| `permission-response` | 兼容旧客户端的 `permissionMeta:true` 权限卡。相同身份字段及 `optionId`、`cancelled`、可选 `scope`、`followupMessage` | Host 转成标准应答，`ok:true` 表示原连接写入成功 |
 | `runtime-models` | `runtimeId`、可选 `sessionId` | `models`，包含 `currentModelId`、`reasoningEffort`、`availableModels` |
 | `set-model` | `sessionId`、`modelId`、可选 `runtimeId`、`reasoningEffort`、`contextWindow` | `models` 为生效目录，可选 `warning` 表示部分设置未生效 |
 | `session-updates` | `sessionId`、`cwd`、分页参数 | `totalCount`、`hasMore`、`updates`、可选轮次目录和投影信息 |
@@ -91,7 +91,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 ### Slash 命令目录
 
-直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作，从 7 起约定 `clientResponse`，从 8 起约定[后台活动读写能力](activity.md)，从 9 起约定[具名私有扩展、目标和输入能力](private-extensions.md)。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
+直连 `hello`、`status`、`runtimes` 和 Hub 转发使用相同的运行时能力表。`capabilityVersion` 从 1 起约定 Compact，从 2 起约定模型，从 3 起独立约定 `commands` 和 `grokExtensions`，从 4 起约定统计与提供者额度，从 5 起约定复制、分叉边界、树、各回退模式及带历史的工作树，从 6 起约定队列所有权与各项队列操作，从 7 起约定 `clientResponse`，从 8 起约定[后台活动读写能力](activity.md)，从 9 起约定[具名私有扩展、目标和输入能力](private-extensions.md)，从 10 起使用统一交互应答和按提供者划分的扩展路径。达到各自版本时缺键关闭，所有版本都优先采用显式布尔值。握手未完成、名册与设备不匹配、运行时不可用或访客身份下禁止发现。旧 Host 已声明 `commands:true` 时仍走会话接口。版本低于 3 的 Grok 缺键时沿用原生扩展、`commands_update` 和具名列表接口。旧 FE 可继续只传 `sessionId`，并读取原有命令数组和通知的 `input.hint`。
 
 历史定位取自 `list`、`tree` 或历史信封可选的 `branchEntryId`。`forkIncludesTurn` 控制选中回合的归属，`forkCommandClones` 保留已有 `/fork` 命令语义。`rewindConversation`、`rewindFiles`、`rewindAll` 独立协商。详见[分支与回退的语义矩阵、请求示例及兼容规则](branches.md)。
 
@@ -101,7 +101,8 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 已注册的标准动作 | 对应模型、压缩、工作区、会话或分支能力可用 | `/model [模型]`、`/effort 档位`、`/compact [说明]`、`/search [文本]` 等复用相应动作和 API |
 | 运行时命令、提示模板、具名工作流 | 当前会话声明 `commands` | 按 `invocation` 加用户参数走 `prompt`，忙时走已有队列 |
 | 技能 | 运行时公开且允许用户调用，停用项只提示 | Pi 使用 `/skill:名称`，Grok 使用公告拼写，冲突时使用提供者的限定名 |
-| Grok 特有操作及管理面板 | 版本 9 起逐项检查 `grok.*`、`host.goal` 及管理权限，旧版按 `grokExtensions` 协商，涉及会话时需有目标 | `/workflow` 启动走原生文本，`runs` 和运行控制走现有面板及操作，`/loop` 保留原生间隔和提示。`/workflows`、`/skills`、`/hooks`、`/plugins` 按标签读取管理接口 |
+| 会话目标 | `host.goal` 允许查询，`host.goal.manage` 另允许修改 | 版本 10 起按会话所属驱动调用 `/api/host/goal/{status,set,pause,resume,clear}` |
+| Grok 特有操作及管理面板 | 版本 9 起逐项检查 `grok.*` 及管理权限，旧版按 `grokExtensions` 协商，涉及会话时需有目标 | `/workflow` 启动走原生文本，`runs` 和运行控制走现有面板及操作，`/loop` 保留原生间隔和提示。`/workflows`、`/skills`、`/hooks`、`/plugins` 按标签读取管理接口 |
 
 `POST /api/session/commands` 缺少 `sessionId` 返回 400，未知会话或 `runtimeId`、`cwd` 不匹配返回 404，读期间目标改变返回 409，缺能力返回 422。Host 使用名册中的实际归属和工作目录。`result` 每项包含 `name`，可带 `description`、`source`、稳定 `id`、`aliases`、`argHint`、`invocation`、`qualifiedName`、`scope` 和 `enabled`。名称和别名是单个词，`invocation` 是含 `/` 的单个调用词，缺省为 `/` 加 `name`。脚本、文件路径、内部配置及自定义执行目标留在提供者侧。
 
@@ -200,13 +201,14 @@ Host 按会话归属执行。受理后发布 `auto_compact_started`，名册和�
 
 HTTP 同步等待执行结果，成功返回 `{"ok":true,"result":{…}}`。HTTP 和事件流的到达顺序可变。缺少会话 ID 或请求体无效返回 400，未知会话返回 404，忙碌、并发压缩或已取消返回 409，缺少能力返回 422。沿用 Capri 的上游错误约定，原生 JSON-RPC 拒绝可返回 200 和 `ok:false`，上游传输失败返回 502。访客无写权限。客户端断开后 Host 继续处理已提交的操作。重试沿用相同 URI、请求体和幂等键，所有者在直连和 Hub 中继间切换时共享幂等结果。
 
-### Grok 扩展接口迁移
+### 运行时扩展接口与兼容
 
-- 版本 9 起 `wire/session/extensions.go` 定义各项能力与依赖。`grokExtensions:false` 关闭整组，`true` 仅供旧客户端识别。Host 按实际后端和目标二次校验，`GET /api/extensions` 仅返回获准的分类。见[能力归属、兼容与调用清单](private-extensions.md)。
-- `POST /api/xai-call` 仅兼容 `x.ai/session/state` 及其单下划线前缀形式。请提供 `params.sessionId` 和 `params.cwd`。原生状态也可走 `POST /api/session/state`。跨运行时的 Host 状态使用 `POST /api/session-state`。
+- 版本 10 起私有操作使用 `/api/extensions/{runtimeId}/{action}`，如 `POST /api/extensions/grok/memory/list` 和 `POST /api/extensions/grok/recap`。Host 只接受已注册的操作，按会话的实际归属校验授权。`wire/session/provider.go` 列出旧路径和新路径的映射，同一写操作沿用同一个幂等键。
+- 版本 9 起 `wire/session/extensions.go` 定义各项能力与依赖。`grokExtensions:false` 关闭 Grok 扩展组。版本 10 的 `host.goal` 由各驱动独立声明，读写都传 `sessionId`。旧客户端可继续使用 `/api/goal/*`。见[能力归属、兼容与调用清单](private-extensions.md)。
+- 跨运行时的 Host 状态使用 `POST /api/session-state`，Grok 原生状态使用 `POST /api/extensions/grok/session/state`。`POST /api/xai-call` 仅兼容 `x.ai/session/state` 及其单下划线前缀形式。请提供 `params.sessionId` 和 `params.cwd`。
 - FE v0.4.0 及更早版本的 `!` 命令依赖已退役的独立终端接口。使用此功能时请升级到 v0.4.1 或更高版本。自建客户端通过 `POST /api/prompt` 发送带 `_meta.bash_command` 的文本块，运行中的命令仍可调用 `POST /api/terminal/background` 转入后台。
-- Grok 模型列表和会话配置分别使用 `POST /api/models/list`、`POST /api/session/config-option`。`POST /api/subagent/message` 保留路径，当前驱动缺少投递能力，返回 422。旧版路径别名已移除。
-- 历史回放使用 `POST /api/session-updates`。已安装插件从 `GET /api/extensions` 的 `plugins` 读取。插件安装、Grok 登录、密钥与订阅管理交给运行时原生工具。
+- 模型目录和选择分别使用 `POST /api/runtime-models`、`POST /api/set-model`。`POST /api/subagent/message` 保留路径，当前驱动缺少投递能力，返回 422。
+- 历史回放使用 `POST /api/session-updates`。已安装插件从 `GET /api/extensions/grok/plugins` 的 `plugins` 读取。插件安装、Grok 登录、密钥与订阅管理交给运行时原生工具。
 
 ### 错误和重试
 
@@ -242,10 +244,10 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 #### 载荷与兼容
 
-- 普通驱动的 `permission`、`question`、`input`、`editor` 走 `POST /api/client-response`。例如 `{"sessionId":"S","requestId":"R","receivedAt":1700000000000,"result":{"outcome":"accepted","optionId":"once"}}`。输入可用 `value` 传空串、缩进和尾换行。取消使用 `result.outcome="cancelled"`，协议错误使用独立的 `error`。原生回调收到 `Answer{OptionID, Value, Cancelled}`。
+- 版本 10 的所有卡片走 `POST /api/client-response`，按原请求回传四个身份字段。例如 `{"sessionId":"S","requestId":"R","receivedAt":1700000000000,"interactionKind":"permission","result":{"outcome":"accepted","optionId":"once"}}`。权限卡可在 `result` 中附带 `scope` 和 `followupMessage`。输入可用 `value` 传空串、缩进和尾换行。取消使用 `result.outcome="cancelled"`，协议错误使用独立的 `error`。
 - 旧 FE 可省略新增身份字段。只有唯一待答项能按 ID 兼容匹配，`dialog_` 前缀不参与路由。普通卡片保留 `x.ai/ask_user_question` 和原有 `params.questions`、`allowInput`、`prefill`、`multiline`、`interactionKind`、`deadlineAt`。旧 `answers[题干]` 可按唯一文案匹配，重名选项必须使用 ID。`Other` 配合 `annotations[题干].notes` 表示自由输入。
 - 原生 `question` 和 `questions` 按每题的 `multiSelect` 校验 `answers` 数组及 `annotations`，计划访谈保留 `skip_interview`、`chat_about_this` 和 `partial_answers`。`plan`、`diff_review`、`folder_trust` 和 `mcp_elicit` 保留专用卡片、原生结果和反馈字段。
-- 仅 `permissionMeta:true` 的权限使用 `POST /api/permission-response`。旧协议按 `session/request_permission` 识别。Host 按原始 `optionId` 精确匹配，`allow-once` 与 `enable-always-approve` 即使同为 `allow_once` 也各自独立。选择全局模式时，其他待答卡仍需用户决定。`allow-always-command` 接收非空 `commandParts` 及 `isGlob`，通配模式只接受一个模式。`allow-always-mcp` 校验 `scope.kind` 以及选项元数据中匹配的 `tool_name` 或 `server_prefix`。拒绝并跟进时使用 `reject_once` 和 `_meta.followup_message`，缺少唯一拒绝目标则取消。
+- 对接旧 Host 时，`permissionMeta:true` 的权限仍使用 `POST /api/permission-response`。旧协议按 `session/request_permission` 识别。Host 按原始 `optionId` 精确匹配，`allow-once` 与 `enable-always-approve` 即使同为 `allow_once` 也各自独立。选择全局模式时，其他待答卡仍需用户决定。`allow-always-command` 接收非空 `commandParts` 及 `isGlob`，通配模式只接受一个模式。`allow-always-mcp` 校验 `scope.kind` 以及选项元数据中匹配的 `tool_name` 或 `server_prefix`。拒绝并跟进时使用 `reject_once` 和 `_meta.followup_message`，缺少唯一拒绝目标则取消。
 - Hub 对访客只发布授权会话的状态刷新信号，`pendingInput` 仅含最早待答类型、数量和收到时间。未知类型记为 `other`。完整历史、轻量历史和单行详情去除私有交互及工具问答载荷，保留分页与序号。Host 仅在轻量投影副本上标记 `privateInteraction`，旧数据通过工具元数据及输入输出标签识别。访客调用应答、队列和原始补拉接口返回 403。
 
 #### 阶段 08B 验证范围
@@ -292,8 +294,14 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 | `NativeMetadata` | Driver | 从已知原生文件恢复会话标题和更新时间 |
 | `NativeStats` | Driver | 按原生来源与时间窗聚合 |
 | `LiveStats` | Peer | 用在线累计快照刷新统计 |
+| `SessionStore` | Driver | 自管会话目录、历史、连接和事件，供 Host 借用已连接的 Peer |
+| `SessionIDMatcher` | 自管目录的 Driver | 识别尚未加载的原生历史 ID |
+| `SessionExtensions` | Driver | 注册会话私有操作的相对路径 `Name`、能力键 `Capability`、空闲要求 `Idle` 和执行函数 `Run` |
+| `Goals` | Driver | 为会话提供 `host.goal` 和 `host.goal.manage`，使用公开会话 ID |
 
-Grok 由 `internal/adapters/grok` 注册，同时实现 `runtime.NativeBackend`。它保留原生旧 ID、进程生命周期、队列、审批、账本和终态发布权，并直接写入同一事件总线。Host 仅合并目录与统计。`server.GrokAPI` 单独接收私有扩展。未加载扩展或目标属于其他驱动时，对应写操作返回 422。
+一个 Host 可同时注册多个 `protocol.SessionStore`。单个自管目录的分页游标原样透传，多个目录用组合游标分别续读。至多一个 `protocol.LegacySessions` 负责旧版未标明来源的历史 ID。Grok 由 `internal/adapters/grok` 注册，自主管理原生会话、队列、审批和历史，直接向同一事件总线发布终态。
+
+`protocol.SessionExtensions` 的能力键以驱动 ID 开头，例如 `example.notes.manage`。Host 核对会话、运行时、工作目录、授权和空闲要求，将解析出的 `HistorySource` 与操作参数分别交给 `Run`。Grok 的记忆操作和回顾已使用这个接口，其他 Grok 管理操作由 `server.GrokAPI` 适配。可参考[独立驱动的扩展和目标测试](../internal/server/session_extensions_test.go)。
 
 ## 验证入口
 

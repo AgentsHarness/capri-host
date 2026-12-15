@@ -2,18 +2,157 @@ package runtime
 
 import (
 	"context"
+	"encoding/hex"
+	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// NativeBackend owns its own session IDs, roster, queue, history and terminal
-// events. It is the optional provider for opaque pre-Capri IDs. Ordinary
-// drivers use the Host's session implementation and need only Driver + Peer.
-type NativeBackend interface {
-	protocol.Driver
-	protocol.Sessions
-	AgentProcesses() map[int]string
-	SetHostName(string)
-	Shutdown()
-	WorkspaceSummaries(context.Context, *int) (any, error)
+// A resolved ID binds both the driver and its record implementation for the
+// entire operation. A failed lookup or operation never retries another driver.
+type sessionOwner struct {
+	id      string
+	driver  protocol.Driver
+	records protocol.SessionRecords
+	current *session
+	store   protocol.SessionStore
+}
+
+func (manager *Manager) lookup(id string) (*session, bool) {
+	manager.mu.RLock()
+	defer manager.mu.RUnlock()
+	current, found := manager.sessions[id]
+	return current, found
+}
+
+// Keep deleted Host IDs reserved. An old browser may still send a cancel or
+// load after deletion, even if a different runtime is now the default.
+func (manager *Manager) reserved(id string) bool {
+	i := strings.LastIndexByte(id, '_')
+	if i <= 0 || len(id)-i != 33 {
+		return false
+	}
+	prefix, suffix := id[:i], id[i+1:]
+	if manager.drivers[prefix] == nil {
+		return false
+	}
+	_, store := manager.drivers[prefix].(protocol.SessionStore)
+	_, err := hex.DecodeString(suffix)
+	return !store && err == nil
+}
+
+func (manager *Manager) resolve(id string) (sessionOwner, error) {
+	return manager.owner(id, false)
+}
+
+// Offline operations can address an unloaded record. Only the legacy store
+// accepts opaque IDs without an explicit matcher. Never use defaultID here.
+func (manager *Manager) owner(id string, offline bool) (sessionOwner, error) {
+	var owner sessionOwner
+	if id == "" {
+		if manager.RequireSession() {
+			return owner, missing
+		}
+		store := manager.legacy
+		return sessionOwner{driver: store, records: store, store: store}, nil
+	}
+	current, found := manager.lookup(id)
+	if found {
+		owner = sessionOwner{id: id, driver: current.driver, records: current, current: current}
+	} else if manager.reserved(id) {
+		return owner, missing
+	}
+	var unloaded bool
+	for _, store := range manager.stores {
+		live := store.HasSession(id)
+		if !live && !ownsHistory(store, id) {
+			continue
+		}
+		if owner.driver != nil {
+			return sessionOwner{}, protocol.ErrConflict
+		}
+		owner = sessionOwner{id: id, driver: store, records: store, store: store}
+		unloaded = !live
+	}
+	if owner.driver == nil && offline && manager.legacy != nil {
+		store := manager.legacy
+		owner = sessionOwner{id: id, driver: store, records: store, store: store}
+	}
+	if owner.driver == nil || !offline && unloaded {
+		return sessionOwner{}, missing
+	}
+	return owner, nil
+}
+
+func (owner sessionOwner) state() *capri.SessionState {
+	state := owner.records.SessionStateOf(owner.id)
+	if state == nil || owner.id != "" && state.SessionID != owner.id {
+		return nil
+	}
+	row := *state
+	row.RuntimeID = owner.driver.Info().ID
+	return &row
+}
+
+// A store lends its already-attached peer. The Host only locks and releases
+// connections whose attachment lifetime it manages itself.
+func (owner sessionOwner) acquire(ctx context.Context) (protocol.Peer, func(), error) {
+	if current := owner.current; current != nil {
+		current.op.Lock()
+		if err := current.open(ctx); err != nil {
+			current.endOp()
+			return nil, nil, err
+		}
+		current.mu.Lock()
+		peer := current.peer
+		current.mu.Unlock()
+		if peer == nil {
+			current.endOp()
+			return nil, nil, protocol.ErrConflict
+		}
+		return peer, current.endOp, nil
+	}
+	peer, err := owner.borrow(ctx)
+	return peer, func() {}, err
+}
+
+func (owner sessionOwner) borrow(ctx context.Context) (protocol.Peer, error) {
+	if owner.id == "" {
+		return nil, missing
+	}
+	peer, result, err := owner.driver.Open(ctx, protocol.OpenOptions{ID: owner.id, NativeID: owner.id}, protocol.Sink{})
+	if err != nil {
+		return nil, err
+	}
+	if peer == nil || result.NativeID != "" && result.NativeID != owner.id {
+		return nil, protocol.ErrConflict
+	}
+	select {
+	case <-peer.Done():
+		return nil, protocol.ErrConflict
+	default:
+		return peer, nil
+	}
+}
+
+func ownsHistory(store protocol.SessionStore, id string) bool {
+	matcher, ok := store.(protocol.SessionIDMatcher)
+	return ok && matcher.OwnsSessionID(id)
+}
+
+func (manager *Manager) storeClaims(id string) bool {
+	for _, store := range manager.stores {
+		if store.HasSession(id) || ownsHistory(store, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkSeeds(driver protocol.Driver, servers []map[string]any, meta ...map[string]any) error {
+	if policy, ok := driver.(protocol.SessionSeedPolicy); ok {
+		return policy.CheckSessionSeeds(driver.Info(), servers, meta...)
+	}
+	return nil
 }

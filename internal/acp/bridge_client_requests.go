@@ -7,6 +7,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/response"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -242,11 +243,15 @@ func (b *Bridge) RespondPermission(body grokapi.PermissionResponse) error {
 }
 
 func (b *Bridge) respondPermission(body grokapi.PermissionResponse, async bool) error {
+	outcome := "accepted"
+	if body.Cancelled {
+		outcome = "cancelled"
+	}
 	return b.claim(body.RequestID, body.SessionID, body.ReceivedAt, async, func(cr *clientRequest) error {
 		if !cr.isPermission {
 			return protocol.ErrInvalid
 		}
-		return cr.applyPermission(body)
+		return cr.applyPermission(capri.PermissionResult{Outcome: outcome, OptionID: body.OptionID, Scope: body.Scope, FollowupMessage: body.FollowupMessage})
 	})
 }
 
@@ -255,9 +260,22 @@ func (b *Bridge) RespondClientRequest(requestID string, result map[string]any, e
 }
 
 func (b *Bridge) RespondInteraction(body capri.ClientResponse) error {
+	if !body.ValidEnvelope() {
+		return protocol.ErrInvalid
+	}
 	return b.claim(body.RequestID, body.SessionID, body.ReceivedAt, false, func(cr *clientRequest) error {
-		if cr.isPermission || (body.Result != nil) == (body.Error != "") {
+		if body.InteractionKind != "" && body.InteractionKind != cr.kind {
 			return protocol.ErrInvalid
+		}
+		if cr.isPermission && body.InteractionKind != "permission" {
+			return protocol.ErrInvalid
+		}
+		if cr.isPermission && body.Error == "" {
+			answer, err := response.Permission(body.Result)
+			if err != nil {
+				return err
+			}
+			return cr.applyPermission(answer)
 		}
 		if body.Error == "" && !cr.validResult(body.Result) {
 			return protocol.ErrInvalid
@@ -292,7 +310,7 @@ func (b *Bridge) claim(id, sid string, receivedAt int64, async bool, validate fu
 	return writeAgentMessage(cr.stdin, msg)
 }
 
-func (cr *clientRequest) applyPermission(body grokapi.PermissionResponse) error {
+func (cr *clientRequest) applyPermission(body capri.PermissionResult) error {
 	var selected, reject string
 	var optionMeta map[string]any
 	matches, rejects := 0, 0
@@ -315,7 +333,7 @@ func (cr *clientRequest) applyPermission(body grokapi.PermissionResponse) error 
 		return protocol.ErrInvalid
 	}
 	followup := strings.TrimSpace(body.FollowupMessage)
-	if body.Cancelled {
+	if body.Outcome == "cancelled" {
 		if body.Scope != nil || body.OptionID != "" && !strings.HasPrefix(selected, "reject") {
 			return protocol.ErrInvalid
 		}

@@ -18,7 +18,7 @@ type readOnlyNative struct{ *grok.Driver }
 func (d readOnlyNative) Info() capri.RuntimeInfo {
 	info := d.Driver.Info()
 	info.Capabilities = map[string]bool{
-		capri.GrokExtensions: true, capri.GrokPersonas: true, capri.HostGoal: true,
+		capri.GrokExtensions: true, capri.GrokPersonas: true, capri.HostGoal: true, capri.GrokMemory: true,
 		capri.ModelSwitch: true, capri.GrokSettings: false, capri.GrokSettingsManage: true,
 	}
 	return info
@@ -46,7 +46,7 @@ func TestExtensionTargetAndPrivateBypasses(t *testing.T) {
 	id := createActiveSessionIn(t, s, dir, "grok")
 	other := createActiveSessionIn(t, s, dir, "example")
 	for _, info := range host.Snapshot().Runtimes {
-		if info.CapabilityVersion != 9 || info.Capabilities[capri.GrokSettingsManage] || info.Capabilities[capri.GrokSettings] || info.Capabilities[capri.HostGoal] != (info.ID == "grok") {
+		if info.CapabilityVersion != capri.CapabilityVersion || info.Capabilities[capri.GrokSettingsManage] || info.Capabilities[capri.GrokSettings] || info.Capabilities[capri.HostGoal] != (info.ID == "grok") {
 			t.Fatal(info)
 		}
 	}
@@ -60,6 +60,12 @@ func TestExtensionTargetAndPrivateBypasses(t *testing.T) {
 		{"/api/goal/status", `{"sessionId":"` + other + `"}`, 422},
 		{"/api/goal/status", `{"cwd":"/wrong"}`, 404},
 		{"/api/goal/set", `{"objective":"no"}`, 422},
+		{"/api/extensions/grok/memory/list", `{"sessionId":"` + id + `"}`, 200},
+		{"/api/extensions/grok/memory/toggle", `{"sessionId":"` + id + `","enabled":false}`, 422},
+		{"/api/memory-toggle", `{"sessionId":"` + id + `","enabled":false}`, 422},
+		{"/api/extensions/grok/memory/list", `{"sessionId":"` + other + `"}`, 422},
+		{"/api/extensions/grok/memory/list", `{}`, 400},
+		{"/api/extensions/grok/settings", `{"permission_mode":"auto"}`, 422},
 		{"/api/settings", `{"permission_mode":"auto"}`, 422},
 		{"/api/session/config-option", `{"configId":"yoloMode","value":"true"}`, 422},
 		{"/api/session/config-option", `{"configId":"reasoning_effort","value":"high"}`, 422},

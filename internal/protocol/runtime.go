@@ -58,10 +58,24 @@ type IdlePolicy interface {
 // Start's context bounds acceptance. The turn continues until a terminal event,
 // cancellation or disconnect. Close detaches this session from a shared process.
 type Peer interface {
-	Start(context.Context, Prompt) error
-	Cancel(context.Context) error
+	Turns
 	Close()
 	Done() <-chan struct{}
+}
+
+// Turns is shared by a borrowed peer and the Host's managed turn controller.
+type Turns interface {
+	Start(context.Context, Prompt) error
+	Cancel(context.Context) error
+}
+
+type CancelOptions interface {
+	CancelWithMeta(context.Context, map[string]any) error
+}
+
+// ModelOptions preserves provider warnings and supports a selectable window.
+type ModelOptions interface {
+	SetModelOptions(context.Context, capri.SetModelRequest) (string, error)
 }
 
 // ModelPreviewer belongs to the driver. Models belongs to a live peer.

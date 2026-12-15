@@ -16,6 +16,31 @@ type Driver struct {
 	*acp.Bridge
 }
 
+// LegacySessionIDs identifies the adapter for pre-Capri unqualified IDs.
+func (*Driver) LegacySessionIDs() {}
+
+func (*Driver) CheckSessionSeeds(info capri.RuntimeInfo, servers []map[string]any, seeds ...map[string]any) error {
+	caps := info.Capabilities
+	if len(servers) > 0 && !capri.NativeExtensionAllowed(caps, capri.GrokMcpManage) {
+		return protocol.ErrUnsupported
+	}
+	for _, seed := range seeds {
+		for key := range seed {
+			switch key {
+			case "autoMode", "auto_mode", "yoloMode", "yolo_mode", "permissionMode", "permission_mode", "planMode", "plan_mode":
+				if !capri.NativeExtensionAllowed(caps, capri.GrokMode) {
+					return protocol.ErrUnsupported
+				}
+			case "mcpServers", "mcp_servers":
+				if !capri.NativeExtensionAllowed(caps, capri.GrokMcpManage) {
+					return protocol.ErrUnsupported
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (d *Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
 		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true, capri.Shell: true,
@@ -67,13 +92,6 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, _ protocol
 	return &peer{driver: d, id: id, done: done}, protocol.OpenResult{NativeID: id}, nil
 }
 
-func (d *Driver) WorkspaceSummaries(ctx context.Context, limit *int) (any, error) {
-	if limit != nil {
-		return d.XaiCall(ctx, "x.ai/session_summaries/workspace_list_recent", map[string]any{"limit": *limit})
-	}
-	return d.XaiCall(ctx, "x.ai/session_summaries/workspace_list", map[string]any{})
-}
-
 type peer struct {
 	driver *Driver
 	id     string
@@ -102,6 +120,10 @@ func (p *peer) Models(ctx context.Context) (capri.ModelCatalog, error) {
 	return catalog, nil
 }
 
+func (p *peer) SetModelOptions(ctx context.Context, choice capri.SetModelRequest) (string, error) {
+	return p.driver.SetModel(ctx, p.id, choice.ModelID, choice.ReasoningEffort, choice.ContextWindow)
+}
+
 func (p *peer) SetModel(ctx context.Context, model, effort string) error {
 	_, err := p.driver.SetModel(ctx, p.id, model, effort, 0)
 	return err
@@ -124,10 +146,14 @@ func (p *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
 }
 
 func (p *peer) Cancel(ctx context.Context) error {
+	return p.CancelWithMeta(ctx, nil)
+}
+
+func (p *peer) CancelWithMeta(ctx context.Context, meta map[string]any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	p.driver.Cancel(p.id)
+	p.driver.CancelWithMeta(p.id, meta)
 	return nil
 }
 

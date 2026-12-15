@@ -300,16 +300,18 @@ func pageOf(rows []map[string]any, opts capri.SessionUpdatesOpts) capri.UpdatesP
 }
 
 func (manager *Manager) SessionUpdates(ctx context.Context, id, cwd string, options ...capri.SessionUpdatesOpts) (capri.UpdatesPage, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		return manager.native.SessionUpdates(ctx, id, cwd, options...)
+	owner, err := manager.owner(id, true)
+	if err != nil {
+		return capri.UpdatesPage{}, err
 	}
-	if current == nil {
+	if state := owner.state(); state != nil && cwd != "" && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
 		return capri.UpdatesPage{}, missing
 	}
-	if state, _, _ := current.snapshot(); cwd != "" && filepath.Clean(cwd) != state.Cwd {
-		return capri.UpdatesPage{}, missing
-	}
+	return owner.records.SessionUpdates(ctx, id, cwd, options...)
+}
+
+func (current *session) SessionUpdates(ctx context.Context, _, _ string, options ...capri.SessionUpdatesOpts) (capri.UpdatesPage, error) {
+	manager := current.manager
 	var opts capri.SessionUpdatesOpts
 	if len(options) > 0 {
 		opts = options[0]
@@ -329,18 +331,17 @@ func (manager *Manager) SessionUpdates(ctx context.Context, id, cwd string, opti
 }
 
 func (manager *Manager) RenameSession(ctx context.Context, id, title string) (map[string]any, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		return manager.native.RenameSession(ctx, id, title)
+	owner, err := manager.owner(id, true)
+	if err != nil {
+		return nil, err
 	}
-	if current == nil {
-		return nil, missing
-	}
+	return owner.records.RenameSession(ctx, id, title)
+}
+
+func (current *session) RenameSession(ctx context.Context, _, title string) (map[string]any, error) {
 	current.op.Lock()
 	defer current.endOp()
-	current.mu.Lock()
-	renamer, native := manager.drivers[current.record.Runtime].(protocol.NativeRenamer)
-	current.mu.Unlock()
+	renamer, native := current.driver.(protocol.NativeRenamer)
 	if native {
 		deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -376,13 +377,15 @@ func (manager *Manager) RenameSession(ctx context.Context, id, title string) (ma
 }
 
 func (manager *Manager) SessionDelete(ctx context.Context, id string) (map[string]any, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		return manager.native.SessionDelete(ctx, id)
+	owner, err := manager.owner(id, true)
+	if err != nil {
+		return nil, err
 	}
-	if current == nil {
-		return nil, missing
-	}
+	return owner.records.SessionDelete(ctx, id)
+}
+
+func (current *session) SessionDelete(_ context.Context, id string) (map[string]any, error) {
+	manager := current.manager
 	if state, _, _ := current.snapshot(); state.Compacting {
 		return nil, protocol.ErrBusy
 	}

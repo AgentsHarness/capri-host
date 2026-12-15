@@ -125,26 +125,6 @@ func (s *Server) handleBtw(w http.ResponseWriter, r *http.Request) {
 	s.xaiCall(w, r, "x.ai/btw", params)
 }
 
-func (s *Server) handleInterject(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId"`
-		Text      string `json:"text"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	if body.Text == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 text"})
-		return
-	}
-	if !s.allowQueue(w, capri.QueueRequest{Target: capri.Target{SessionID: body.SessionID}}, capri.Interject) {
-		return
-	}
-	params := sessionKey(grokapi.WireSessionID, body.SessionID)
-	params["text"] = body.Text
-	s.xaiCall(w, r, "x.ai/interject", params)
-}
-
 func (s *Server) handleWorkspacesList(w http.ResponseWriter, r *http.Request) {
 	// Optional x.ai/workspaces/list fields (camelCase, workspaces.rs):
 	// pageSize/pageToken/query/kind — forwarded only when present (absent
@@ -380,31 +360,6 @@ func (s *Server) handleSessionSummariesSessionList(w http.ResponseWriter, r *htt
 	})
 }
 
-// handleSessionSummariesWorkspaceList — POST
-// /api/session-summaries/workspace-list → x.ai/session_summaries/workspace_list（无参）。
-func (s *Server) handleSessionSummariesWorkspaceList(w http.ResponseWriter, r *http.Request) {
-	s.xaiCall(w, r, "x.ai/session_summaries/workspace_list", map[string]any{})
-}
-
-// handleSessionSummariesWorkspaceListRecent — POST
-// /api/session-summaries/workspace-list-recent {limit} →
-// x.ai/session_summaries/workspace_list_recent {limit}（必填）。
-func (s *Server) handleSessionSummariesWorkspaceListRecent(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Limit *int `json:"limit"`
-	}
-	if !readBody(w, r, &body) {
-		return
-	}
-	if body.Limit == nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 limit"})
-		return
-	}
-	s.xaiCall(w, r, "x.ai/session_summaries/workspace_list_recent", map[string]any{
-		"limit": *body.Limit,
-	})
-}
-
 // ── 子代理（x.ai/subagent/get）───────────────────────────────────────
 
 // handleSubagentGet — POST /api/subagent/get {subagentId, block?,
@@ -439,9 +394,7 @@ func (s *Server) registerExtSessionRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/sessions/list", capri.GrokSessions, s.handleSessionsList)
 	mux.HandleFunc("POST /api/prompt-history", capri.GrokSessions, s.handlePromptHistory)
 	mux.HandleFunc("POST /api/btw", capri.GrokBtw, s.handleBtw)
-	mux.HandleFunc("POST /api/interject", capri.Interject, s.handleInterject)
 	mux.HandleFunc("POST /api/workspaces/list", capri.GrokSessions, s.handleWorkspacesList)
-	mux.HandleFunc("POST /api/subagent/list-running", capri.SubagentList, s.handleSubagentListRunning)
 	mux.HandleFunc("POST /api/session/share", capri.GrokSessionsManage, s.handleSessionShare)
 	mux.HandleFunc("POST /api/feedback", capri.GrokFeedback, s.handleFeedback)
 	// ── x.ai 扩展直通（会话域，原第二批端点）──
@@ -453,5 +406,4 @@ func (s *Server) registerExtSessionRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/session-resolve-worktree-resume", capri.GrokSessions, s.handleSessionResolveWorktreeResume)
 	mux.HandleFunc("POST /api/session-rehydrate", capri.GrokSessionsManage, s.handleSessionRehydrate)
 	mux.HandleFunc("POST /api/session-summaries/session-list", capri.GrokSessions, s.handleSessionSummariesSessionList)
-	mux.HandleFunc("POST /api/subagent/get", capri.SubagentList, s.handleSubagentGet)
 }

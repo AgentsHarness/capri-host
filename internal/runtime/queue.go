@@ -231,10 +231,21 @@ func (current *session) sendSteer(ctx context.Context, peer protocol.HostQueue, 
 }
 
 func (manager *Manager) ControlQueue(ctx context.Context, id string, command protocol.QueueCommand) error {
-	current, err := manager.controlSession(id)
+	owner, err := manager.resolve(id)
 	if err != nil {
 		return err
 	}
+	queue, ok := owner.records.(protocol.QueueController)
+	if !ok {
+		return unsupported
+	}
+	if err := owner.queueAccess(command.Capability()); err != nil {
+		return err
+	}
+	return queue.ControlQueue(ctx, id, command)
+}
+
+func (current *session) ControlQueue(ctx context.Context, _ string, command protocol.QueueCommand) error {
 	current.op.Lock()
 	defer current.endOp()
 	if err := ctx.Err(); err != nil {

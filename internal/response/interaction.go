@@ -2,6 +2,8 @@
 package response
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -63,8 +65,73 @@ func Pending(sessionID, id string, req protocol.Interaction, now time.Time) capr
 		InteractionKind: kind, ReceivedAt: now.UnixMilli(), DeadlineAt: deadline}
 }
 
-func Decode(req protocol.Interaction, result map[string]any, cancelled bool) (protocol.Answer, error) {
+// LegacyCard fills missing identity fields from one unambiguous live card.
+// The owner still compares the pinned identity under its claim lock.
+func LegacyCard(rows []capri.PendingReq, id, sessionID string, receivedAt int64) (capri.PendingReq, error) {
+	var match *capri.PendingReq
+	for i := range rows {
+		row := &rows[i]
+		if row.RequestID != id || sessionID != "" && row.SessionID != sessionID {
+			continue
+		}
+		if match != nil {
+			return capri.PendingReq{}, protocol.ErrNotFound
+		}
+		match = row
+	}
+	if match == nil || match.SessionID == "" || receivedAt != 0 && receivedAt != match.ReceivedAt {
+		return capri.PendingReq{}, protocol.ErrNotFound
+	}
+	return *match, nil
+}
+
+// Permission validates the common permission payload before either adapter
+// checks the offered IDs and provider-specific scope against the live card.
+func Permission(result map[string]any) (capri.PermissionResult, error) {
+	var answer capri.PermissionResult
+	for key, value := range result {
+		if value == nil {
+			return answer, protocol.ErrInvalid
+		}
+		switch key {
+		case "outcome", "optionId", "scope", "followupMessage":
+		default:
+			return answer, protocol.ErrInvalid
+		}
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return answer, protocol.ErrInvalid
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&answer) != nil {
+		return answer, protocol.ErrInvalid
+	}
+	switch answer.Outcome {
+	case "accepted":
+		if answer.OptionID == "" || answer.FollowupMessage != "" {
+			return answer, protocol.ErrInvalid
+		}
+	case "cancelled":
+		if answer.Scope != nil {
+			return answer, protocol.ErrInvalid
+		}
+	default:
+		return answer, protocol.ErrInvalid
+	}
+	return answer, nil
+}
+
+func Decode(req protocol.Interaction, body capri.ClientResponse) (protocol.Answer, error) {
 	invalid := fmt.Errorf("%w，请按请求选择选项或提供文本", protocol.ErrInvalid)
+	result, cancelled := body.Result, body.Error != ""
+	if req.Kind == protocol.Permission && body.InteractionKind != "" && !cancelled {
+		permission, err := Permission(result)
+		if err != nil || permission.Scope != nil || permission.FollowupMessage != "" {
+			return protocol.Answer{}, invalid
+		}
+	}
 	if cancelled || result["outcome"] == "cancelled" {
 		if cancelled && result != nil || !cancelled && len(result) != 1 {
 			return protocol.Answer{}, invalid

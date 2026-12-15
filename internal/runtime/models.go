@@ -73,71 +73,44 @@ func (manager *Manager) SelectModel(ctx context.Context, choice capri.SetModelRe
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	current, managed := manager.lookup(id)
-	if !managed {
-		data, err := manager.RuntimeModels(ctx, choice.RuntimeID, id)
-		if err != nil {
-			return result, err
-		}
-		if err = validateChoice(manager.native.Info(), data, choice); err != nil {
-			return result, err
-		}
-		result.Warning, err = manager.native.SetModel(ctx, id, choice.ModelID, choice.ReasoningEffort, choice.ContextWindow)
-		if err != nil {
-			return result, err
-		}
-		data, err = manager.RuntimeModels(ctx, choice.RuntimeID, id)
-		if err != nil {
-			return result, err
-		}
-		result.Models = &data
-		return result, nil
-	}
-	if current == nil {
-		return result, missing
-	}
-	current.mu.Lock()
-	kind := current.record.Runtime
-	busy := current.manual != nil || current.compactBusyLocked()
-	current.mu.Unlock()
-	if choice.RuntimeID != "" && choice.RuntimeID != kind {
-		return result, missing
-	}
-	if busy {
-		return result, protocol.ErrBusy
-	}
-	info := manager.drivers[kind].Info()
-	if !modelAccess(info) || !info.Capabilities[capri.ModelSwitch] || choice.ContextWindow != 0 {
-		return result, unsupported
-	}
-	current.op.Lock()
-	defer current.endOp()
-	if err := current.open(ctx); err != nil {
+	owner, err := manager.resolve(id)
+	if err != nil {
 		return result, err
 	}
-	return current.selectModel(ctx, info, choice, true)
+	info := owner.driver.Info()
+	if choice.RuntimeID != "" && choice.RuntimeID != info.ID {
+		return result, missing
+	}
+	if !modelAccess(info) || !info.Capabilities[capri.ModelSwitch] {
+		return result, unsupported
+	}
+	if current := owner.current; current != nil {
+		current.mu.Lock()
+		busy := current.manual != nil || current.compactBusyLocked()
+		current.mu.Unlock()
+		if busy {
+			return result, protocol.ErrBusy
+		}
+	}
+	peer, release, err := owner.acquire(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer release()
+	return selectModel(ctx, peer, owner.current, info, choice, true)
 }
 
-// Called with op held. During creation the index is published only after
-// the peer has confirmed the selection, so a failed choice leaves no draft.
-func (current *session) selectModel(ctx context.Context, info capri.RuntimeInfo, choice capri.SetModelRequest, persist bool) (capri.ModelResult, error) {
+// During creation the index is published only after the peer confirms the
+// selection. A store keeps its own state, including any partial writes.
+func selectModel(ctx context.Context, peer protocol.Peer, current *session, info capri.RuntimeInfo, choice capri.SetModelRequest, persist bool) (capri.ModelResult, error) {
 	var result capri.ModelResult
-	if choice.ContextWindow != 0 {
+	controller, ok := peer.(protocol.Models)
+	options, withOptions := peer.(protocol.ModelOptions)
+	if !ok || choice.ContextWindow != 0 && !withOptions {
 		return result, unsupported
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	current.mu.Lock()
-	controller, ok := current.peer.(protocol.Models)
-	generation := current.generation
-	busy := current.manual != nil || current.compactBusyLocked()
-	current.mu.Unlock()
-	if busy {
-		return result, protocol.ErrBusy
-	}
-	if !ok {
-		return result, unsupported
-	}
 	before, err := controller.Models(ctx)
 	if err != nil {
 		return result, err
@@ -145,31 +118,46 @@ func (current *session) selectModel(ctx context.Context, info capri.RuntimeInfo,
 	if err := validateChoice(info, normalizeCatalog(before), choice); err != nil {
 		return result, err
 	}
-	current.mu.Lock()
-	if current.generation != generation || current.manual != nil || current.compactBusyLocked() {
+	if current != nil {
+		current.mu.Lock()
+		if current.peer == nil || current.closed || current.manual != nil || current.compactBusyLocked() {
+			current.mu.Unlock()
+			return result, protocol.ErrBusy
+		}
+		current.switching = true
 		current.mu.Unlock()
-		return result, protocol.ErrBusy
 	}
-	current.switching = true
-	current.mu.Unlock()
 	// Some peers implement the two settings with separate RPCs. Even a failed
 	// write may have committed the first one. Never replay it to find out.
-	writeErr := controller.SetModel(ctx, choice.ModelID, choice.ReasoningEffort)
+	var writeErr error
+	if withOptions {
+		result.Warning, writeErr = options.SetModelOptions(ctx, choice)
+	} else {
+		writeErr = controller.SetModel(ctx, choice.ModelID, choice.ReasoningEffort)
+	}
 	readCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer stop()
 	after, err := controller.Models(readCtx)
-	current.mu.Lock()
-	defer current.mu.Unlock()
-	current.switching = false
-	if current.generation != generation {
+	if current != nil {
+		current.mu.Lock()
+		defer current.mu.Unlock()
+		current.switching = false
+		// op prevents another attachment until this operation releases it.
+		if current.peer == nil || current.closed {
+			return result, protocol.ErrConflict
+		}
+	}
+	select {
+	case <-peer.Done():
 		return result, protocol.ErrConflict
+	default:
 	}
 	if err != nil {
 		return result, fmt.Errorf("模型状态待确认: %w", err)
 	}
 	after = normalizeCatalog(after)
 	result.Models = &after
-	if after.CurrentModelID != "" {
+	if current != nil && after.CurrentModelID != "" {
 		current.applyModelLocked(after)
 		current.refreshNativeSize()
 		if persist && (before.CurrentModelID != after.CurrentModelID || before.ReasoningEffort != after.ReasoningEffort) {
@@ -180,6 +168,10 @@ func (current *session) selectModel(ctx context.Context, info capri.RuntimeInfo,
 				return result, err
 			}
 		}
+	}
+	if result.Warning != "" && writeErr == nil {
+		// A provider may explicitly confirm a fallback in its own catalog.
+		return result, nil
 	}
 	if writeErr != nil {
 		unchanged := before.CurrentModelID == after.CurrentModelID && before.ReasoningEffort == after.ReasoningEffort

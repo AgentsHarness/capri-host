@@ -58,21 +58,18 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if behavior != "" || state != nil && state.Busy {
-			if behavior == "" {
-				behavior = capri.FollowUp
-			}
-			if !s.allowQueue(w, capri.QueueRequest{Target: capri.Target{SessionID: body.SessionID}}, behavior) {
-				return
-			}
-			if s.managed(body.SessionID) && s.promptFn == nil {
-				// This is admission to a queue, not a wait for turn completion.
-				// Serialize against settlement and expose a definite rejection.
-				_, _, err := s.bridge.PromptWithOpts(context.WithoutCancel(r.Context()), body.SessionID, body.Blocks, body.PromptOpts)
-				if err != nil {
+			if queue, ok := s.bridge.(protocol.QueueAdmission); ok && s.promptFn == nil {
+				if err := queue.AdmitQueuedPrompt(context.WithoutCancel(r.Context()), body); err != nil {
 					writeAgentError(w, "prompt", err)
 					return
 				}
 				writeJSON(w, 200, map[string]any{"ok": true})
+				return
+			}
+			if behavior == "" {
+				behavior = capri.FollowUp
+			}
+			if !s.allowQueue(w, capri.QueueRequest{Target: capri.Target{SessionID: body.SessionID}}, behavior) {
 				return
 			}
 		}

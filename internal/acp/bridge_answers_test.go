@@ -47,7 +47,12 @@ func TestNativePermissionExactOptionAndScope(t *testing.T) {
 				valid.Scope = &PermissionScope{Kind: id, Server: "srv"}
 				meta = map[string]any{"kind": id, "server": "srv"}
 			}
-			if err := b.RespondPermission(valid); err != nil {
+			result := map[string]any{"outcome": "accepted", "optionId": valid.OptionID}
+			if valid.Scope != nil {
+				result["scope"] = valid.Scope
+			}
+			if err := b.RespondInteraction(capri.ClientResponse{SessionID: row.SessionID, ReceivedAt: row.ReceivedAt,
+				RequestID: rid, InteractionKind: row.InteractionKind, Result: result}); err != nil {
 				t.Fatal(err)
 			}
 			res := waitForWireResponse(t, b, w, 7)
@@ -96,6 +101,22 @@ func TestNativeInterviewAndTerminal(t *testing.T) {
 	b.noteTurnEnd("s1")
 	if len(b.Snapshot().PendingRequests) != 0 || b.SessionStateOf("s1").AwaitingInput {
 		t.Fatal("pending survived terminal")
+	}
+}
+
+func TestTypedPermissionProtocolError(t *testing.T) {
+	b, w := metaReadyBridge(t)
+	id := pushPermission(t, b, w, permissionParams(allowAlwaysOption()), 7)
+	row := b.Snapshot().PendingRequests[0]
+	body := capri.ClientResponse{RequestID: id, SessionID: row.SessionID, ReceivedAt: row.ReceivedAt,
+		InteractionKind: row.InteractionKind, Error: "unsupported card"}
+	if err := b.RespondInteraction(body); err != nil {
+		t.Fatal(err)
+	}
+	message := w.last()
+	problem, _ := message["error"].(map[string]any)
+	if problem["message"] != body.Error || message["result"] != nil || len(b.Snapshot().PendingRequests) != 0 {
+		t.Fatal(message)
 	}
 }
 

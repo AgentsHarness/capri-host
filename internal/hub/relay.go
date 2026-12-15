@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,7 +59,8 @@ func (c *Client) serveRelay(s *session, f wire.Frame) {
 	}
 	start := time.Now()
 	c.relayStats.begin()
-	log.Printf("[relay] req=%s boot=%d host=%s begin method=%s path=%s body=%dB", f.ReqID, s.hubBoot, c.cfg.HostID, f.Method, f.Path, len(f.Body))
+	logPath, _, _ := strings.Cut(f.Path, "?")
+	log.Printf("[relay] req=%s boot=%d host=%s begin method=%s path=%s body=%dB", f.ReqID, s.hubBoot, c.cfg.HostID, f.Method, logPath, len(f.Body))
 	go func() {
 		// An abort can race begin: the hub discarded the request between the
 		// frame arriving and the execution starting.
@@ -336,7 +338,7 @@ func (c *Client) relayInProcess(ctx context.Context, reqID, method, path string,
 	func() {
 		defer func() {
 			if p := recover(); p != nil {
-				log.Printf("[hub-client] 中继处理 panic（%s %s）: %v", method, path, p)
+				log.Printf("[hub-client] 中继处理 panic（%s %s）: %v", method, req.URL.Path, p)
 				rec.code = http.StatusInternalServerError
 				rec.truncated = false
 				rec.buf.Reset()

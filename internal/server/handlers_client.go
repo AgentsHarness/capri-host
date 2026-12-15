@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/response"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -37,21 +40,48 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 requestId"})
 		return
 	}
-	if err := s.grok.RespondPermission(body); err != nil {
-		writeAgentError(w, "permission-response", err)
+	// Old browsers only knew the ID. Pin the original card before translating
+	// the rich permission payload, then claim it through the standard owner.
+	card, err := response.LegacyCard(s.bridge.Snapshot().PendingRequests, body.RequestID, body.SessionID, body.ReceivedAt)
+	if err != nil {
+		writeProtocolError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	if !card.PermissionMeta || card.InteractionKind != "permission" {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
+	}
+	result := map[string]any{"outcome": "accepted", "optionId": body.OptionID}
+	if body.Cancelled {
+		result["outcome"] = "cancelled"
+	}
+	if body.Scope != nil {
+		result["scope"] = body.Scope
+	}
+	if body.FollowupMessage != "" {
+		result["followupMessage"] = body.FollowupMessage
+	}
+	s.respondInteraction(w, capri.ClientResponse{SessionID: card.SessionID, ReceivedAt: card.ReceivedAt,
+		RequestID: card.RequestID, InteractionKind: card.InteractionKind, Result: result})
 }
 
 func (s *Server) handleClientResponse(w http.ResponseWriter, r *http.Request) {
 	var body capri.ClientResponse
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+	// Reject a misplaced legacy scope or cancellation rather than silently
+	// approving a different payload after the JSON decoder drops the field.
+	defer r.Body.Close()
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 5<<20))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF {
+		writeProtocolError(w, protocol.ErrInvalid)
 		return
 	}
-	if body.RequestID == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 requestId"})
+	s.respondInteraction(w, body)
+}
+
+func (s *Server) respondInteraction(w http.ResponseWriter, body capri.ClientResponse) {
+	if !body.ValidEnvelope() {
+		writeProtocolError(w, protocol.ErrInvalid)
 		return
 	}
 	var err error

@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -35,4 +36,20 @@ func (cmd QueueCommand) Capability() string {
 		return capri.QueueEditLock
 	}
 	return ""
+}
+
+// QueueAdmission returns once input is accepted or refused. A transport that
+// waits for turn completion must keep using asynchronous prompt dispatch.
+type QueueAdmission interface {
+	AdmitQueuedPrompt(context.Context, capri.PromptRequest) error
+}
+
+// QueueController is implemented by the owner of a mutable queue.
+type QueueController interface {
+	ControlQueue(context.Context, string, QueueCommand) error
+}
+
+// Interjector inserts text into a running turn independently of queue edits.
+type Interjector interface {
+	Interject(context.Context, capri.QueueRequest, string) (any, error)
 }

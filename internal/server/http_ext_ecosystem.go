@@ -205,7 +205,6 @@ func (s *Server) registerExtEcosystemRoutes(mux extensionRoutes) {
 	mux.HandleFunc("POST /api/hooks/list", capri.GrokHooks, s.handleHooksList)
 	mux.HandleFunc("POST /api/hooks/action", capri.GrokHooksManage, s.handleHooksAction)
 	mux.HandleFunc("POST /api/workflows/list", capri.GrokWorkflows, s.handleWorkflowsList)
-	mux.HandleFunc("POST /api/commands-list", capri.Commands, s.handleCommandsList)
 	mux.HandleFunc("POST /api/skills/reset", capri.GrokSkillsManage, s.handleSkillsReset)
 	mux.HandleFunc("POST /api/skills/config", capri.GrokSkills, s.handleSkillsConfig)
 }

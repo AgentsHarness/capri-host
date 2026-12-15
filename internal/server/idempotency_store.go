@@ -175,6 +175,10 @@ func (s *idemStore) nowTime() time.Time {
 // begin 查找或创建 entry。journal 的 started 记录先落盘（含 fsync）
 // 才允许执行 handler；写失败直接返回 idemStoreUnavailable。
 func (s *idemStore) begin(hostID, scope, key, fp string, otherScopes ...string) idemResult {
+	return s.beginCompatible(hostID, scope, key, fp, "", otherScopes...)
+}
+
+func (s *idemStore) beginCompatible(hostID, scope, key, fp, directFP string, otherScopes ...string) idemResult {
 	k := idemKey{HostID: hostID, Scope: scope, Key: key}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -185,7 +189,7 @@ func (s *idemStore) begin(hostID, scope, key, fp string, otherScopes ...string) 
 
 	now := s.nowTime()
 	// Keep the original journal key, including entries written by older
-	// versions. Only owner prompts have an alternate route.
+	// versions. Owner writes can arrive either locally or through the Hub.
 	for _, candidate := range append([]string{scope}, otherScopes...) {
 		if candidate == "" {
 			continue
@@ -198,7 +202,7 @@ func (s *idemStore) begin(hostID, scope, key, fp string, otherScopes ...string) 
 			s.dropEntryLocked(e)
 			continue
 		}
-		if e.FP != fp {
+		if e.FP != fp && !(candidate == idemScopeDirect && directFP != "" && e.FP == directFP) {
 			return idemResult{lookup: idemConflict}
 		}
 		if e.State == idemRunning && e.accepted == nil {

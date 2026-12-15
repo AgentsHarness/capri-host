@@ -82,29 +82,7 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		isPrompt := r.URL.Path == capri.PromptPath
-		otherScope := ""
-		switch r.URL.Path {
-		case capri.BranchPath, capri.RewindPath, capri.WorktreeResumePath, "/api/session-fork", "/api/rewind-execute",
-			capri.PromptPath, capri.CompactPath, "/api/compact", capri.CreatePath, capri.SetModelPath,
-			capri.CancelPath, "/api/interject", "/api/queue/edit", "/api/queue/remove", "/api/queue/clear",
-			"/api/queue/reorder", "/api/queue/interject", "/api/queue/hold-edit", "/api/queue/release-edit",
-			"/api/skills/toggle", "/api/hooks/action",
-			"/api/set-default-model", "/api/custom-model", "/api/custom-model-delete", "/api/set-model-filters":
-			// The local owner can switch routes between attempts. Match the
-			// JSON representation produced by wire.Encode on both routes.
-			switch scope {
-			case idemScopeDirect:
-				otherScope = "root"
-			case "root":
-				otherScope = idemScopeDirect
-			}
-			if otherScope != "" {
-				if encoded, err := json.Marshal(json.RawMessage(body)); err == nil {
-					body = encoded
-				}
-			}
-		}
-		res := s.idem.begin(s.idem.hostID, scope, key, idemFingerprint(r, body), otherScope)
+		res := s.idem.beginRequest(r, scope, key, body)
 		switch res.lookup {
 		case idemConflict:
 			idemWriteError(w, http.StatusConflict, idemCodeConflict, "同一个 Idempotency-Key 对应不同的请求")
@@ -191,17 +169,53 @@ func validIdemToken(v string, max int) bool {
 	return true
 }
 
-// idemFingerprint 是 method + RequestURI + body 的 sha256。进程内中继的
-// 请求是 client-style http.Request（RequestURI 为空），退回 URL。
+// Independent providers can register operations without a legacy alias.
+// Keep the existing list for standard actions and unversioned compatibility
+// routes. The two response endpoints accept different payloads.
+func idemOwnerRoute(path string) bool {
+	if strings.HasPrefix(path, capri.ExtensionPrefix) || extensionPaths[path] != "" || legacyExtensionPaths[path] != "" {
+		return true
+	}
+	switch path {
+	case capri.BranchPath, capri.RewindPath, capri.WorktreeResumePath, "/api/session-fork", "/api/rewind-execute",
+		capri.PromptPath, capri.CompactPath, "/api/compact", capri.CreatePath, capri.SetModelPath,
+		capri.CancelPath, capri.InterjectPath, capri.QueueEditPath, capri.QueueRemovePath, capri.QueueClearPath,
+		capri.QueueReorderPath, capri.QueueInterjectPath, capri.QueueHoldEditPath, capri.QueueReleaseEditPath,
+		capri.RespondPath, "/api/permission-response":
+		return true
+	}
+	return false
+}
+
+func (s *idemStore) beginRequest(r *http.Request, scope, key string, body []byte) idemResult {
+	if !idemOwnerRoute(r.URL.EscapedPath()) || scope != idemScopeDirect && scope != "root" {
+		return s.begin(s.hostID, scope, key, idemFingerprint(r, body))
+	}
+	other := idemScopeDirect
+	if scope == idemScopeDirect {
+		other = "root"
+	}
+	// wire.Encode compacts JSON and escapes HTML characters. Old direct
+	// writes to some of these paths were fingerprinted before that encoding.
+	var directFP string
+	if encoded, err := json.Marshal(json.RawMessage(body)); err == nil && !bytes.Equal(body, encoded) {
+		directFP = idemFingerprint(r, body)
+		body = encoded
+	}
+	return s.beginCompatible(s.hostID, scope, key, idemFingerprint(r, body), directFP, other)
+}
+
+// Hash each alias pair under the URI already used by pre-v10 journals.
+// Only replace the exact route, preserving raw query bytes and a trailing ?.
 func idemFingerprint(r *http.Request, body []byte) string {
-	uri := r.RequestURI
-	if uri == "" && r.URL != nil {
-		uri = r.URL.RequestURI()
+	target := *r.URL
+	if legacy := legacyExtensionPaths[target.EscapedPath()]; legacy != "" {
+		target.Path, target.RawPath = legacy, ""
 	}
 	h := sha256.New()
 	_, _ = h.Write([]byte(r.Method))
 	_, _ = h.Write([]byte("\n"))
-	_, _ = h.Write([]byte(uri))
+	_, _ = h.Write([]byte(target.RequestURI()))
 	_, _ = h.Write([]byte("\n"))
 	_, _ = h.Write(body)
 	return hex.EncodeToString(h.Sum(nil))

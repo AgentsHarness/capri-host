@@ -23,17 +23,6 @@ func (current *session) refreshNativeSize() {
 	}
 }
 
-func (manager *Manager) controlSession(id string) (*session, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		return nil, unsupported
-	}
-	if current == nil {
-		return nil, missing
-	}
-	return current, nil
-}
-
 func setBranchCapabilities(driver protocol.Driver, available bool, caps map[string]bool) {
 	_, branches := driver.(protocol.Brancher)
 	for _, key := range []string{capri.Clone, capri.Fork, capri.BranchTree} {
@@ -53,23 +42,24 @@ func setBranchCapabilities(driver protocol.Driver, available bool, caps map[stri
 // hold op against prompt dispatch, compaction, deletion and peer replacement.
 func (manager *Manager) historyOwner(id, runtimeID, cwd string, write bool) (protocol.Driver, protocol.HistorySource, func(), error) {
 	var source protocol.HistorySource
-	state := manager.SessionStateOf(id)
+	owner, err := manager.resolve(id)
+	if err != nil {
+		return nil, source, nil, err
+	}
+	state := owner.state()
 	if state == nil || runtimeID != "" && runtimeID != state.RuntimeID || cwd != "" && cwd != state.Cwd {
 		return nil, source, nil, missing
 	}
-	driver := manager.drivers[state.RuntimeID]
+	driver := owner.driver
 	if driver == nil || !driver.Info().Available {
 		return nil, source, nil, unsupported
 	}
 	if write && (state.Busy || state.Compacting || state.AwaitingInput) {
 		return nil, source, nil, protocol.ErrBusy
 	}
-	current, managed := manager.lookup(id)
-	if !managed {
-		return driver, protocol.HistorySource{ID: id, NativeID: id, Cwd: state.Cwd}, func() {}, nil
-	}
+	current := owner.current
 	if current == nil {
-		return nil, source, nil, missing
+		return driver, protocol.HistorySource{ID: id, NativeID: id, Cwd: state.Cwd}, func() {}, nil
 	}
 	if !current.op.TryLock() {
 		return nil, source, nil, protocol.ErrBusy
@@ -140,8 +130,8 @@ func (manager *Manager) Branch(ctx context.Context, req capri.BranchRequest) (ma
 	if warning, ok := result.Data["warning"].(string); ok && warning != "" {
 		data["warning"] = warning
 	}
-	if _, native := driver.(NativeBackend); native {
-		if manager.ManagedSession(child.ID) {
+	if _, store := driver.(protocol.SessionStore); store {
+		if resolved, err := manager.owner(child.ID, true); err != nil || resolved.driver.Info().ID != info.ID {
 			return nil, protocol.ErrConflict
 		}
 		return data, nil
@@ -171,7 +161,7 @@ func (manager *Manager) Branch(ctx context.Context, req capri.BranchRequest) (ma
 	branch := manager.newSession(Record{ID: child.ID, NativeID: child.NativeID, File: child.File, Runtime: info.ID, Cwd: child.Cwd, Persisted: true, StatsBytes: child.Limit, Title: child.Title, Created: now, Updated: now})
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
-	if manager.closed || manager.sessions[child.ID] != nil || manager.native != nil && manager.native.HasSession(child.ID) {
+	if manager.closed || manager.sessions[child.ID] != nil || manager.storeClaims(child.ID) {
 		return nil, fmt.Errorf("%w，无法登记子会话 %s，请核对名册和 %s", protocol.ErrConflict, child.ID, child.File)
 	}
 	for _, suffix := range []string{".hidden", ".json", ".jsonl"} {
@@ -222,7 +212,7 @@ func (manager *Manager) Rewind(ctx context.Context, req capri.RewindRequest) (ca
 	if result.Mode != req.Mode || result.TargetPromptIndex == nil || *result.TargetPromptIndex < 0 {
 		return empty, protocol.ErrConflict
 	}
-	if current, managed := manager.lookup(req.SessionID); managed && current != nil && req.Mode != capri.FilesOnly {
+	if current, ok := manager.lookup(req.SessionID); ok && req.Mode != capri.FilesOnly {
 		current.stop()
 		current.mu.Lock()
 		current.record.Context = nil

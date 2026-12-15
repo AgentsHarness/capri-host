@@ -1,17 +1,12 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
-
-type managedQueue interface {
-	ControlQueue(context.Context, string, protocol.QueueCommand) error
-}
 
 func (s *Server) allowQueue(w http.ResponseWriter, body capri.QueueRequest, key string) bool {
 	if !s.requireTarget(w, body.SessionID) {
@@ -45,49 +40,48 @@ func (s *Server) queueNotify(w http.ResponseWriter, r *http.Request, action stri
 	if !s.allowQueue(w, body, command.Capability()) {
 		return
 	}
-	if s.managed(body.SessionID) {
-		queue, ok := s.bridge.(managedQueue)
-		if !ok {
-			writeProtocolError(w, protocol.ErrUnsupported)
-			return
-		}
-		if body.ExpectedVersion != nil {
-			command.ExpectedVersion = *body.ExpectedVersion
-			command.CheckVersion = true
-		}
-		if err := queue.ControlQueue(r.Context(), body.SessionID, command); err != nil {
-			writeAgentError(w, action, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"ok": true})
-		return
-	}
-	if s.grok == nil {
+	queue, ok := s.bridge.(protocol.QueueController)
+	if !ok {
 		writeProtocolError(w, protocol.ErrUnsupported)
 		return
 	}
-	params := map[string]any{"sessionId": body.SessionID}
-	switch action {
-	case "reorder":
-		params["orderedIds"] = body.IDs
-	case "edit", "remove", "interject":
-		params["id"] = body.ID
-		if body.ExpectedVersion != nil {
-			params["expectedVersion"] = *body.ExpectedVersion
-		}
-		if action != "remove" && body.NewText != "" {
-			params["newText"] = body.NewText
-		}
-	case "hold_edit", "release_edit":
-		params["id"] = body.ID
+	if body.ExpectedVersion != nil {
+		command.ExpectedVersion = *body.ExpectedVersion
+		command.CheckVersion = true
 	}
-	method := "x.ai/queue/" + action
-	res, err := s.grok.XaiNotify(r.Context(), method, params)
-	if err != nil {
-		writeAgentError(w, method, err)
+	if err := queue.ControlQueue(r.Context(), body.SessionID, command); err != nil {
+		writeAgentError(w, action, err)
 		return
 	}
-	writeJSON(w, 200, res)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleInterject(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		capri.QueueRequest
+		Text string `json:"text"`
+	}
+	if !readBody(w, r, &body) {
+		return
+	}
+	if body.Text == "" {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 text"})
+		return
+	}
+	if !s.allowQueue(w, body.QueueRequest, capri.Interject) {
+		return
+	}
+	controller, ok := s.bridge.(protocol.Interjector)
+	if !ok {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	result, err := controller.Interject(r.Context(), body.QueueRequest, body.Text)
+	if err != nil {
+		writeAgentError(w, capri.InterjectPath, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "result": result})
 }
 
 // Native notifications only acknowledge the write. A null snapshot means
@@ -107,9 +101,15 @@ func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "sessionId": body.SessionID, "queue": s.bridge.QueueStatus(body.SessionID)})
 }
 
-func (s *Server) registerExtQueueRoutes(mux *http.ServeMux) {
-	for _, action := range []string{"remove", "clear", "reorder", "edit", "interject", "hold_edit", "release_edit"} {
-		mux.HandleFunc("POST /api/queue/"+strings.ReplaceAll(action, "_", "-"), func(w http.ResponseWriter, r *http.Request) {
+func (s *Server) registerQueueRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST "+capri.QueuePath, s.handleQueueStatus)
+	mux.HandleFunc("POST "+capri.InterjectPath, s.handleInterject)
+	for path, action := range map[string]string{
+		capri.QueueRemovePath: "remove", capri.QueueClearPath: "clear", capri.QueueReorderPath: "reorder",
+		capri.QueueEditPath: "edit", capri.QueueInterjectPath: "interject", capri.QueueHoldEditPath: "hold_edit",
+		capri.QueueReleaseEditPath: "release_edit",
+	} {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			s.queueNotify(w, r, action)
 		})
 	}

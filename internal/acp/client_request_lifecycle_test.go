@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 type blockedClientResponseWriter struct {
@@ -215,7 +217,10 @@ func TestClientRequestConcurrentCompletion(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				var err error
-				if permission {
+				if permission && i%2 == 0 {
+					err = b.RespondInteraction(capri.ClientResponse{RequestID: id, SessionID: cr.SessionID,
+						InteractionKind: cr.kind, ReceivedAt: cr.receivedAt, Result: map[string]any{"outcome": "cancelled"}})
+				} else if permission {
 					err = b.RespondPermissionWithMeta(id, "allow-always-command", false, nil, "")
 				} else {
 					err = b.RespondClientRequest(id, map[string]any{"outcome": "cancelled"}, "")

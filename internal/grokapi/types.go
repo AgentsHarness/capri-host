@@ -22,13 +22,7 @@ type PermissionResponse struct {
 	FollowupMessage string           `json:"followupMessage,omitempty"`
 }
 
-type PermissionScope struct {
-	Kind         string   `json:"kind,omitempty"`
-	ToolName     string   `json:"tool_name,omitempty"`
-	Server       string   `json:"server,omitempty"`
-	CommandParts []string `json:"commandParts"`
-	IsGlob       bool     `json:"isGlob"`
-}
+type PermissionScope = capri.PermissionScope
 
 type ModelFilters struct {
 	Hidden   []string

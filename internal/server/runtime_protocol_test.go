@@ -133,9 +133,30 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	defer host.Shutdown()
 	s := NewWithExtensions(config.Config{}, host, native)
 	id := createActiveSessionIn(t, s, dir, "grok")
+	// The native provider wraps its own result. Even before the second
+	// runtime creates a session, its presence makes opaque IDs ambiguous.
+	first := decodeBody(t, postJSON(t, s, capri.RecentPath, `{"limit":10}`))
+	wrapped := first["result"].(map[string]any)["result"].([]any)
+	if len(wrapped) != 1 || wrapped[0].(map[string]any)["runtimeId"] != "grok" {
+		t.Fatal("single catalog lost its envelope or owner", first)
+	}
 	other := createActiveSessionIn(t, s, dir, "example")
 	if id != "sess-new" || host.Snapshot().DefaultRuntimeID != "grok" {
 		t.Fatal(id)
+	}
+	recent := decodeBody(t, postJSON(t, s, capri.RecentPath, `{"limit":10}`))["result"].([]any)
+	full := decodeBody(t, postJSON(t, s, capri.WorkspacesPath, `{}`))["result"].(map[string]any)
+	groups := full["all_sessions"].(map[string]any)
+	grouped := append(groups["/tmp"].([]any), groups[dir].([]any)...)
+	for _, summaries := range [][]any{recent, grouped} {
+		owners := map[string]any{}
+		for _, raw := range summaries {
+			row := raw.(map[string]any)
+			owners[row["info"].(map[string]any)["id"].(string)] = row["runtimeId"]
+		}
+		if len(summaries) != 2 || owners[id] != "grok" || owners[other] != "example" {
+			t.Fatal("incorrect catalog ownership", summaries)
+		}
 	}
 	target := `{"runtimeId":"grok","sessionId":"sess-new"}`
 	if rec := postJSON(t, s, capri.RuntimeModelsPath, target); rec.Code != 200 || decodeBody(t, rec)["models"] == nil {

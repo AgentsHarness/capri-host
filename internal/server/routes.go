@@ -15,8 +15,19 @@ func (s *Server) managed(id string) bool {
 	return ok && router.ManagedSession(id)
 }
 
-// Apply the same availability and session ownership checks to every
-// extension, including direct calls that bypass the generic XaiCall path.
+// Preserve legacy aliases for clients predating the provider namespace.
+// Standard actions (including old spellings of compact and fork) never
+// acquire a private URL. Both names share one handler and one policy.
+var extensionPaths = capri.ExtensionPaths()
+
+var legacyExtensionPaths = func() map[string]string {
+	legacy := make(map[string]string, len(extensionPaths))
+	for old, path := range extensionPaths {
+		legacy[path] = old
+	}
+	return legacy
+}()
+
 type extensionRoutes struct {
 	mux    *http.ServeMux
 	server *Server
@@ -24,29 +35,25 @@ type extensionRoutes struct {
 
 func (routes extensionRoutes) HandleFunc(pattern, key string, next http.HandlerFunc) {
 	s := routes.server
-	routes.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/git/") || strings.HasPrefix(r.URL.Path, "/api/fs/") {
-			switch r.URL.Path {
-			case "/api/fs/list", "/api/fs/read-file", "/api/fs/exists",
-				"/api/git/status", "/api/git/diffs", "/api/git/files", "/api/git/branches",
-				"/api/git/current-commit", "/api/git/repo-root", "/api/git/worktree/list",
-				"/api/git/worktree/show", "/api/git/worktree/db/stats", "/api/git/worktree/db/path":
-			default:
-				if !s.workspaceWriteAllowed(w, false) {
-					return
-				}
-			}
+	method, path, _ := strings.Cut(pattern, " ")
+	guarded := func(w http.ResponseWriter, r *http.Request) {
+		if (key == capri.GrokGitManage || key == capri.GrokFsManage) && !s.workspaceWriteAllowed(w, false) {
+			return
 		}
 		if s.grok == nil {
 			writeProtocolError(w, protocol.ErrUnsupported)
 			return
 		}
-		if err := s.checkExtension(w, r, key); err != nil {
+		if err := s.checkExtension(w, r, path, key); err != nil {
 			writeProtocolError(w, err)
 			return
 		}
 		next(w, r)
-	})
+	}
+	routes.mux.HandleFunc(pattern, guarded)
+	if canonical, ok := extensionPaths[path]; ok {
+		routes.mux.HandleFunc(method+" "+canonical, guarded)
+	}
 }
 
 // routes 装配完整处理链：核心 API → 模型/goal/统计/用量 → 扩展域（每个
@@ -55,27 +62,35 @@ func (routes extensionRoutes) HandleFunc(pattern, key string, next http.HandlerF
 // (which never carries Authorization) is answered by CORS without tripping
 // the token gate.
 func (s *Server) routes() http.Handler {
-	mux := http.NewServeMux()
-	s.registerCoreRoutes(mux)
-	s.registerBranchRoutes(mux)
-	s.registerExtQueueRoutes(mux)
-	s.registerWorkspaceRoutes(mux)
-	s.registerGitRoutes(mux)
-	mux.HandleFunc("POST "+capri.CommandsPath, s.handleSessionCommands)
-	s.registerExtRoutes(mux)
-	s.registerStatsRoutes(mux)
-	s.registerUsageRoutes(mux)
-	s.registerGrokRoutes(extensionRoutes{mux: mux, server: s})
-	s.registerLocalFSRoutes(mux)
-	// 嵌入的 capri-fe SPA（web/dist）：兜底 GET 路由，静态文件 +
-	// 非 API 路径回退 index.html（实现见 web.go）
-	mux.HandleFunc("GET /", s.handleWeb)
+	mux := s.routeMux()
 	// Host guard 在最外层：DNS rebinding 页面的请求 Host 是攻击者域名，
 	// 必须在 CORS / 鉴权 / 路由之前拒绝，否则同源请求可以不带 Origin。
 	// withIdempotency 在 withAuth 内侧：只有认证通过的请求才进入幂等表，
 	// 免得未授权请求用 key 污染 store。直连和中继按实际执行次数统计，
 	// 幂等回放和并发等待不会重复计数。
 	return s.withHostGuard(s.withCORS(withAuth(s.withIdempotency(s.withRequestLog(mux)), s.cfg.AccessToken, s.authLimiter)))
+}
+
+func (s *Server) routeMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	s.registerCoreRoutes(mux)
+	s.registerBranchRoutes(mux)
+	s.registerQueueRoutes(mux)
+	s.registerGoalRoutes(mux)
+	s.registerSessionExtensions(mux)
+	s.registerWorkspaceRoutes(mux)
+	s.registerGitRoutes(mux)
+	mux.HandleFunc("POST "+capri.CommandsPath, s.handleSessionCommands)
+	s.registerStatsRoutes(mux)
+	s.registerUsageRoutes(mux)
+	grok := extensionRoutes{mux: mux, server: s}
+	s.registerGrokRoutes(grok)
+	s.registerCompatibilityRoutes(grok)
+	s.registerLocalFSRoutes(mux)
+	// 嵌入的 capri-fe SPA（web/dist）：兜底 GET 路由，静态文件 +
+	// 非 API 路径回退 index.html（实现见 web.go）
+	mux.HandleFunc("GET /", s.handleWeb)
+	return mux
 }
 
 // registerCoreRoutes 注册核心 API（回合、会话、权限、任务、终端外的主链路）。
@@ -115,17 +130,15 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.ListPath, s.handleListSessions)
 	mux.HandleFunc("POST "+capri.StatePath, s.handleSessionState)
 	mux.HandleFunc("POST "+capri.UpdatesPath, s.handleSessionUpdates)
-	mux.HandleFunc("POST /api/subagent-cancel", s.handleSubagentCancel)
-	mux.HandleFunc("POST /api/subagent/message", s.handleSubagentMessage)
-	mux.HandleFunc("POST /api/task-kill", s.handleTaskKill)
-	mux.HandleFunc("POST /api/task-output", s.handleTaskOutput)
-	mux.HandleFunc("POST /api/terminal/background", s.handleTerminalBackground)
+	mux.HandleFunc("POST "+capri.SubagentCancelPath, s.handleSubagentCancel)
+	mux.HandleFunc("POST "+capri.SubagentMessagePath, s.handleSubagentMessage)
+	mux.HandleFunc("POST "+capri.TaskKillPath, s.handleTaskKill)
+	mux.HandleFunc("POST "+capri.TaskOutputPath, s.handleTaskOutput)
+	mux.HandleFunc("POST "+capri.TerminalBackgroundPath, s.handleTerminalBackground)
 	mux.HandleFunc("POST "+capri.ActivityPath, s.handleActivity)
-	mux.HandleFunc("POST /api/session-running-tasks", s.handleSessionRunningTasks)
 	mux.HandleFunc("POST "+capri.GitInfoPath, s.handleGitInfo)
 	mux.HandleFunc("POST "+capri.RenamePath, s.handleSessionRename)
 	mux.HandleFunc("POST "+capri.InfoPath, s.handleSessionInfo)
-	mux.HandleFunc("POST /api/session-plan", s.handleSessionPlan)
 	mux.HandleFunc("POST "+capri.DeletePath, s.handleSessionDelete)
 	mux.HandleFunc("POST /api/shell", s.handleShell)
 	mux.HandleFunc("GET /api/hosts", s.handleHosts)
@@ -133,12 +146,27 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.ClosePath, s.handleSessionClose)
 	mux.HandleFunc("POST "+capri.WorkspacesPath, s.handleSessionSummariesWorkspaceList)
 	mux.HandleFunc("POST "+capri.RecentPath, s.handleSessionSummariesWorkspaceListRecent)
-	mux.HandleFunc("POST "+capri.QueuePath, s.handleQueueStatus)
+}
+
+// Compatibility handlers for clients predating the standard capability APIs.
+func (s *Server) registerCompatibilityRoutes(mux extensionRoutes) {
+	mux.mux.HandleFunc("POST /api/xai-call", s.handleXaiCall)
+	mux.mux.HandleFunc("POST "+capri.RunningTasksPath, s.handleSessionRunningTasks)
+	mux.HandleFunc("POST /api/permission-response", capri.ClientResponseCap, s.handlePermission)
+	mux.HandleFunc("POST /api/session/config-option", capri.ModelSwitch, s.handleSetConfigOption)
+	mux.HandleFunc("POST /api/session-fork", "", s.handleSessionFork)
+	mux.HandleFunc("POST "+capri.TaskListPath, capri.TaskList, s.handleTaskList)
+	mux.HandleFunc("POST "+capri.SubagentListPath, capri.SubagentList, s.handleSubagentListRunning)
+	mux.HandleFunc("POST /api/subagent/get", capri.SubagentList, s.handleSubagentGet)
+	mux.mux.HandleFunc("POST /api/session-plan", s.handleSessionPlan)
+	mux.HandleFunc("POST /api/commands-list", capri.Commands, s.handleCommandsList)
+	mux.HandleFunc("POST /api/compact", capri.Compact, s.handleSessionCompact)
+	mux.HandleFunc("POST /api/rewind-points", capri.RewindConversation, s.handleRewindPoints)
+	mux.HandleFunc("POST /api/rewind-execute", "", s.handleRewindExecute)
 }
 
 func (s *Server) registerGrokRoutes(mux extensionRoutes) {
 	s.registerModelRoutes(mux)
-	s.registerGoalRoutes(mux)
 	s.registerExtSessionRoutes(mux)
 	s.registerExtGitRoutes(mux)
 	s.registerExtMCPRoutes(mux)
@@ -146,23 +174,10 @@ func (s *Server) registerGrokRoutes(mux extensionRoutes) {
 	s.registerExtFSRoutes(mux)
 	s.registerAgentRoutes(mux)
 	mux.HandleFunc("POST /api/agent-restart", capri.GrokRestart, s.handleAgentRestart)
-	mux.HandleFunc("POST /api/permission-response", capri.ClientResponseCap, s.handlePermission)
+	mux.HandleFunc("POST "+extensionPaths["/api/session-plan"], capri.GrokPlan, s.handleSessionPlan)
 	mux.HandleFunc("POST /api/set-mode", capri.GrokMode, s.handleSetMode)
-	mux.HandleFunc("POST /api/session/config-option", capri.ModelSwitch, s.handleSetConfigOption)
-	mux.HandleFunc("POST /api/session-fork", "", s.handleSessionFork)
-	mux.HandleFunc("POST /api/recap", capri.GrokRecap, s.handleRecap)
-	mux.HandleFunc("POST /api/task-list", capri.TaskList, s.handleTaskList)
-	mux.HandleFunc("POST /api/compact", capri.Compact, s.handleSessionCompact)
-	mux.HandleFunc("POST /api/rewind-points", capri.RewindConversation, s.handleRewindPoints)
-	mux.HandleFunc("POST /api/rewind-execute", "", s.handleRewindExecute)
 	mux.HandleFunc("POST /api/scheduler-delete", capri.GrokScheduler, s.handleSchedulerDelete)
 	mux.HandleFunc("POST /api/billing", capri.GrokBilling, s.handleBilling)
-	mux.HandleFunc("POST /api/memory-flush", capri.GrokMemoryManage, s.handleMemoryFlush)
-	mux.HandleFunc("POST /api/memory-rewrite", capri.GrokMemoryManage, s.handleMemoryRewrite)
-	mux.HandleFunc("POST /api/memory-list", capri.GrokMemory, s.handleMemoryList)
-	mux.HandleFunc("POST /api/memory-toggle", capri.GrokMemoryManage, s.handleMemoryToggle)
-	mux.HandleFunc("POST /api/memory-dream", capri.GrokMemoryManage, s.handleMemoryDream)
-	mux.HandleFunc("POST /api/memory-forget", capri.GrokMemoryManage, s.handleMemoryForget)
 	mux.HandleFunc("POST /api/toggle-plan-mode", capri.GrokMode, s.handleTogglePlanMode)
 	mux.HandleFunc("POST /api/permissions-reset", capri.GrokMode, s.handlePermissionsReset)
 	mux.HandleFunc("GET /api/mcp/list", capri.GrokMcp, s.handleMCPList)

@@ -20,11 +20,6 @@ import (
 // 活动会话，无会话时 404 透传。
 // ─────────────────────────────────────────────────────────────────────
 
-// 队列端点（x.ai/queue/*）在 grok 侧是 ext_notification 型：经
-// bridge.XaiNotify 以 _x.ai/queue/* 通知（无 JSON-RPC id）发送，端点即写
-// 即回 {ok:true}；权威队列状态经 x.ai/queue/changed 广播回传（见
-// handleQueue* 各端点）。
-
 // xaiCall 是共享直通：调用 bridge.XaiCall 并统一应答 {ok:true, result}。
 func (s *Server) xaiCall(w http.ResponseWriter, r *http.Request, method string, params map[string]any) {
 	for _, key := range []string{"sessionId", "session_id"} {
@@ -33,21 +28,11 @@ func (s *Server) xaiCall(w http.ResponseWriter, r *http.Request, method string, 
 			return
 		}
 	}
-	var res any
-	var err error
-	catalog, ok := s.bridge.(workspaceCatalog)
-	switch {
-	case ok && method == "x.ai/session_summaries/workspace_list":
-		res, err = catalog.WorkspaceSummaries(r.Context(), nil)
-	case ok && method == "x.ai/session_summaries/workspace_list_recent":
-		limit, _ := asInt64(params["limit"])
-		n := int(limit)
-		res, err = catalog.WorkspaceSummaries(r.Context(), &n)
-	case s.grok != nil:
-		res, err = s.grok.XaiCall(r.Context(), method, params)
-	default:
-		err = protocol.ErrUnsupported
+	if s.grok == nil {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
 	}
+	res, err := s.grok.XaiCall(r.Context(), method, params)
 	if err != nil {
 		writeAgentError(w, "_"+method, err)
 		return
@@ -135,9 +120,4 @@ func (s *Server) handleXaiCall(w http.ResponseWriter, r *http.Request) {
 		params["cwd"] = target.Cwd
 	}
 	s.xaiCall(w, r, "x.ai/session/state", params)
-}
-
-// registerExtRoutes 保留旧版具名状态查询。
-func (s *Server) registerExtRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/xai-call", s.handleXaiCall)
 }

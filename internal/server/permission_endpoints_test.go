@@ -6,12 +6,63 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/acp"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func TestClientResponsePermissionIdentityAndSingleClaim(t *testing.T) {
+	for _, test := range []struct {
+		name, result, native string
+	}{
+		{"command", `{"outcome":"accepted","optionId":"allow-always-command","scope":{"commandParts":["gh","api"],"isGlob":false}}`, `{"outcome":{"outcome":"selected","optionId":"allow-always-command"},"_meta":{"command_parts":["gh","api"],"is_glob":false}}`},
+		{"followup", `{"outcome":"cancelled","followupMessage":"revise"}`, `{"outcome":{"outcome":"selected","optionId":"reject-once"},"_meta":{"followup_message":"revise"}}`},
+		{"cancel", `{"outcome":"cancelled"}`, `{"outcome":{"outcome":"cancelled"}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(ACPHostFakeAgentEmitPermission, "1")
+			path := filepath.Join(t.TempDir(), "responses.jsonl")
+			t.Setenv(ACPHostFakeAgentRecord, path)
+			s, b, dir := nativeHistoryServer(t)
+			sid := createActiveSessionIn(t, s, dir, "grok")
+			other := createActiveSessionIn(t, s, dir, "example")
+			id := waitPendingPermission(t, b)
+			stamp := b.Snapshot().PendingRequests[0].ReceivedAt
+			post := func(session, kind string, received int64, result string, want int) {
+				t.Helper()
+				body := fmt.Sprintf(`{"sessionId":%q,"requestId":%q,"receivedAt":%d,"interactionKind":%q,"result":%s}`, session, id, received, kind, result)
+				if rec := postJSON(t, s, capri.RespondPath, body); rec.Code != want {
+					t.Fatalf("%s: got %d %s, want %d", body, rec.Code, rec.Body, want)
+				}
+			}
+			post("", "permission", stamp, test.result, 400)
+			post(sid, "permission", 0, test.result, 400)
+			post(other, "permission", stamp, test.result, 404)
+			post(sid, "permission", stamp+1, test.result, 404)
+			post(sid, "question", stamp, test.result, 400)
+			mixed := fmt.Sprintf(`{"sessionId":%q,"requestId":%q,"receivedAt":%d,"interactionKind":"permission","cancelled":true,"result":%s}`, sid, id, stamp, test.result)
+			if rec := postJSON(t, s, capri.RespondPath, mixed); rec.Code != 400 {
+				t.Fatalf("mixed legacy and standard reply accepted: %d", rec.Code)
+			}
+			post(sid, "permission", stamp, `{"outcome":"accepted","optionId":"allow-once","scope":{"unknown":true}}`, 400)
+			post(sid, "permission", stamp, `{"outcome":"accepted","optionId":"allow-once","cancelled":true}`, 400)
+			post(sid, "permission", stamp, test.result, 200)
+			post(sid, "permission", stamp, test.result, 404)
+			if rec := postJSON(t, s, "/api/permission-response", fmt.Sprintf(`{"requestId":%q,"optionId":"allow-once"}`, id)); rec.Code != 404 {
+				t.Fatalf("legacy replay status = %d", rec.Code)
+			}
+			lines := readRecordedResponses(t, path)
+			var want map[string]any
+			if err := json.Unmarshal([]byte(test.native), &want); err != nil || len(lines) != 1 || !reflect.DeepEqual(lines[0]["result"], want) {
+				t.Fatalf("got %v, want %s", lines, test.native)
+			}
+		})
+	}
+}
 
 // waitPendingPermission polls the bridge until the fake agent's
 // session/request_permission request shows up and returns its requestId.

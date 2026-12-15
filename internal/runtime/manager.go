@@ -28,24 +28,26 @@ type Config struct {
 }
 
 type Manager struct {
-	bus            *eventbus.EventBus
-	projectHistory func(*capri.UpdatesPage, capri.SessionUpdatesOpts)
-	dir            string
-	defaultID      string
-	drivers        map[string]protocol.Driver
-	native         NativeBackend
-	mu             sync.RWMutex
-	identity       capri.Status
-	closed         bool
-	sessions       map[string]*session
-	activityReads  sync.Map // activityKey -> *activityRead
-	legacyQueues   sync.Map // driver ID -> observed HostQueue peer
-	residents      sync.Map // *session -> struct{}, only while a peer is attached
-	idleChanged    chan struct{}
+	bus               *eventbus.EventBus
+	projectHistory    func(*capri.UpdatesPage, capri.SessionUpdatesOpts)
+	dir               string
+	defaultID         string
+	drivers           map[string]protocol.Driver
+	stores            []protocol.SessionStore
+	legacy            protocol.LegacySessions
+	privateExtensions map[string][]protocol.Extension
+	mu                sync.RWMutex
+	identity          capri.Status
+	closed            bool
+	sessions          map[string]*session
+	activityReads     sync.Map // activityKey -> *activityRead
+	legacyQueues      sync.Map // driver ID -> observed HostQueue peer
+	residents         sync.Map // *session -> struct{}, only while a peer is attached
+	idleChanged       chan struct{}
 }
 
-// Registration order breaks ties between available drivers. The optional
-// native backend shares the same bus, but keeps its original session IDs.
+// Registration order breaks ties when selecting a default for new sessions.
+// Existing sessions always resolve against their own roster or history index.
 func New(cfg Config, drivers ...protocol.Driver) *Manager {
 	if cfg.Bus == nil {
 		cfg.Bus = eventbus.NewEventBus()
@@ -54,7 +56,7 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 	manager := &Manager{bus: cfg.Bus, projectHistory: cfg.ProjectHistory, dir: filepath.Join(cfg.Dir, "sessions"),
 		identity: capri.Status{HostID: cfg.HostID, HostName: cfg.HostName, HomeDir: home, PermissionMode: "ask"},
 		drivers:  make(map[string]protocol.Driver), sessions: make(map[string]*session),
-		idleChanged: make(chan struct{}, 1)}
+		idleChanged: make(chan struct{}, 1), privateExtensions: make(map[string][]protocol.Extension)}
 	for _, driver := range drivers {
 		info := driver.Info()
 		if info.ID == "" || strings.ContainsAny(info.ID, `/\`) || manager.drivers[info.ID] != nil {
@@ -64,11 +66,15 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 		if !info.Available {
 			continue
 		}
-		if native, ok := driver.(NativeBackend); ok {
-			if manager.native != nil {
-				panic("multiple native session backends")
+		manager.registerExtensions(driver)
+		if store, ok := driver.(protocol.SessionStore); ok {
+			manager.stores = append(manager.stores, store)
+			if legacy, ok := driver.(protocol.LegacySessions); ok {
+				if manager.legacy != nil {
+					panic("multiple legacy session ID handlers")
+				}
+				manager.legacy = legacy
 			}
-			manager.native = native
 		}
 		if info.ID == cfg.Preferred || manager.defaultID == "" {
 			manager.defaultID = info.ID
@@ -76,7 +82,7 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 	}
 	for _, driver := range drivers {
 		native, ok := driver.(protocol.NativeHistory)
-		if !ok || !driver.Info().Available {
+		if _, store := driver.(protocol.SessionStore); store || !ok || !driver.Info().Available {
 			continue
 		}
 		for _, source := range native.Discover() {
@@ -104,8 +110,10 @@ func (manager *Manager) SetHostName(name string) {
 	manager.mu.Lock()
 	manager.identity.HostName = name
 	manager.mu.Unlock()
-	if manager.native != nil {
-		manager.native.SetHostName(name)
+	for _, store := range manager.stores {
+		if setter, ok := store.(interface{ SetHostName(string) }); ok {
+			setter.SetHostName(name)
+		}
 	}
 }
 
@@ -116,41 +124,35 @@ func (manager *Manager) hostStatus() capri.Status {
 }
 
 func (manager *Manager) RequireSession() bool {
+	if len(manager.stores) != 1 || manager.legacy == nil {
+		return true
+	}
 	for _, driver := range manager.drivers {
-		if _, native := driver.(NativeBackend); !native && driver.Info().Available {
+		if _, store := driver.(protocol.SessionStore); !store && driver.Info().Available {
 			return true
 		}
 	}
-	return manager.native == nil
+	return false
 }
 
-// ManagedSession also reserves IDs of deleted sessions so late requests
-// cannot fall through to another provider.
+// ManagedSession is a compatibility guard for legacy private endpoints.
+// Unknown reserved IDs, conflicting IDs and other stores must all be excluded.
 func (manager *Manager) ManagedSession(id string) bool {
-	_, managed := manager.lookup(id)
-	return managed
+	if manager.legacy == nil {
+		return true
+	}
+	if id == "" {
+		return false
+	}
+	owner, err := manager.owner(id, true)
+	return err != nil || owner.driver.Info().ID != manager.legacy.Info().ID
 }
 
-// NativeInfo binds private requests to the installed backend, never to a
-// client-supplied runtime or the current default driver.
 func (manager *Manager) NativeInfo() capri.RuntimeInfo {
-	if manager.native == nil {
+	if manager.legacy == nil {
 		return capri.RuntimeInfo{}
 	}
-	return manager.native.Info()
-}
-
-// Billing is an extension of the native provider. Legacy clients may omit
-// the target to use that provider's active session.
-func (manager *Manager) BillingAllowed(id string) bool {
-	if manager.native == nil {
-		return false
-	}
-	info := manager.native.Info()
-	if !info.Available || !capri.NativeExtensionAllowed(info.Capabilities, capri.GrokBilling) {
-		return false
-	}
-	return id == "" || (!manager.ManagedSession(id) && manager.native.SessionStateOf(id) != nil)
+	return manager.legacy.Info()
 }
 
 func (manager *Manager) all() []*session {
@@ -163,35 +165,14 @@ func (manager *Manager) all() []*session {
 	return out
 }
 
-func (manager *Manager) lookup(id string) (*session, bool) {
-	manager.mu.RLock()
-	defer manager.mu.RUnlock()
-	if current := manager.sessions[id]; current != nil {
-		return current, true
-	}
-	if manager.native == nil {
-		return nil, true
-	}
-	for kind, driver := range manager.drivers {
-		if _, native := driver.(NativeBackend); native {
-			continue
-		}
-		if strings.HasPrefix(id, kind+"_") && len(id) == len(kind)+33 {
-			if _, err := hex.DecodeString(id[len(kind)+1:]); err != nil {
-				continue
-			}
-			return nil, true
-		}
-	}
-	return nil, false
-}
-
 // AgentProcesses returns a fresh PID → runtime name map. Multiple sessions
 // may share one process, and some drivers do not run a local process at all.
 func (manager *Manager) AgentProcesses() map[int]string {
 	agents := make(map[int]string)
-	if manager.native != nil {
-		maps.Copy(agents, manager.native.AgentProcesses())
+	for _, store := range manager.stores {
+		if processes, ok := store.(interface{ AgentProcesses() map[int]string }); ok {
+			maps.Copy(agents, processes.AgentProcesses())
+		}
 	}
 	for _, current := range manager.all() {
 		current.mu.Lock()
@@ -210,25 +191,31 @@ func (manager *Manager) AgentProcesses() map[int]string {
 func (manager *Manager) Snapshot() capri.Status {
 	host := manager.hostStatus()
 	status := host
-	if manager.native != nil {
-		status = manager.native.Snapshot()
-		nativeID := manager.native.Info().ID
-		for i := range status.Roster {
-			status.Roster[i].RuntimeID = nativeID
+	counts := map[string]int{}
+	var roster []capri.SessionState
+	var pending []capri.PendingReq
+	var ready, busy bool
+	for _, store := range manager.stores {
+		snapshot := store.Snapshot()
+		kind := store.Info().ID
+		if manager.defaultID == kind {
+			status = snapshot
 		}
-		status.HostID, status.HostName, status.HomeDir = host.HostID, host.HostName, host.HomeDir
-		if manager.defaultID != nativeID {
-			status.SessionID, status.Cwd = "", ""
-			status.AgentInfo, status.Models, status.Modes, status.ConfigOptions = nil, nil, nil, nil
+		ready = ready || snapshot.Ready
+		busy = busy || snapshot.Busy
+		pending = append(pending, snapshot.PendingRequests...)
+		for _, row := range snapshot.Roster {
+			row.RuntimeID = kind
+			roster = append(roster, row)
+			counts[kind]++
 		}
 	}
+	status.HostID, status.HostName, status.HomeDir = host.HostID, host.HostName, host.HomeDir
+	status.Ready, status.Busy = ready, busy
+	status.Roster, status.PendingRequests = roster, pending
 	status.DefaultRuntimeID = manager.defaultID
 	if manager.defaultID == "" {
 		status.BootError = "未找到可用的 Agent，请配置运行时路径"
-	}
-	counts := map[string]int{}
-	if manager.native != nil {
-		counts[manager.native.Info().ID] = len(status.Roster)
 	}
 	for _, current := range manager.all() {
 		row, pending, resident := current.snapshot()
@@ -243,47 +230,51 @@ func (manager *Manager) Snapshot() capri.Status {
 	}
 	status.Runtimes = make([]capri.RuntimeInfo, 0, len(manager.drivers))
 	for _, driver := range manager.drivers {
-		info := driver.Info()
-		capabilities := map[string]bool{capri.SessionInfo: true, capri.SessionStats: true}
-		maps.Copy(capabilities, info.Capabilities)
-		info.CapabilityVersion = capri.CapabilityVersion
-		_, preview := driver.(protocol.ModelPreviewer)
-		capabilities[capri.ModelCatalogCap] = modelAccess(info)
-		capabilities[capri.ModelPreview] = info.Available && preview && capabilities[capri.ModelPreview]
-		capabilities[capri.ModelSwitch] = modelAccess(info) && capabilities[capri.ModelSwitch]
-		capabilities[capri.ModelPreference] = capabilities[capri.ModelSwitch] && capabilities[capri.ModelPreference]
-		capabilities[capri.ReasoningEffort] = capabilities[capri.ModelSwitch] && capabilities[capri.ReasoningEffort]
-		capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
-		capabilities[capri.Commands] = info.Available && capabilities[capri.Commands]
-		capabilities[capri.ClientResponseCap] = clientResponseEnabled(info)
-		_, native := driver.(NativeBackend)
-		capabilities[capri.Billing] = native && info.Available && capabilities[capri.Billing]
-		// Only the native backend has a binding to the in-process private API.
-		for key := range capabilities {
-			if strings.HasPrefix(key, "grok.") || key == capri.HostGoal || key == capri.HostGoalManage {
-				capabilities[key] = native && info.Available && capri.NativeExtensionAllowed(info.Capabilities, key)
-			}
-		}
-		if !native || !info.Available {
-			capabilities[capri.GrokExtensions] = false
-		}
-		capabilities[capri.Billing] = capabilities[capri.Billing] && capabilities[capri.GrokBilling]
-		setBranchCapabilities(driver, info.Available, capabilities)
-		setActivityCapabilities(driver, info.Available, capabilities)
-		if _, known := manager.legacyQueues.Load(info.ID); known {
-			legacyQueueDefaults(capabilities)
-		}
-		setQueueCapabilities(info.Available, native, capabilities)
-		info.Capabilities = capabilities
+		info := manager.runtimeInfo(driver)
 		info.RunningSessions = counts[info.ID]
 		status.Runtimes = append(status.Runtimes, info)
-		if _, native := driver.(NativeBackend); !native && info.Available {
+		if _, store := driver.(protocol.SessionStore); !store && info.Available {
 			status.Ready = true
 			status.BootError = ""
 		}
 	}
 	sort.Slice(status.Runtimes, func(left, right int) bool { return status.Runtimes[left].ID < status.Runtimes[right].ID })
 	return status
+}
+
+func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
+	info := driver.Info()
+	capabilities := map[string]bool{capri.SessionInfo: true, capri.SessionStats: true}
+	maps.Copy(capabilities, info.Capabilities)
+	if _, store := driver.(protocol.SessionStore); store {
+		_, info := driver.(sessionInfo)
+		_, stats := driver.(sessionStats)
+		_, usage := driver.(sessionUsage)
+		_, details := driver.(sessionDetails)
+		capabilities[capri.SessionInfo] = info && capabilities[capri.SessionInfo]
+		capabilities[capri.SessionStats] = stats && capabilities[capri.SessionStats]
+		capabilities[capri.SessionUsage] = usage && capabilities[capri.SessionUsage]
+		capabilities[capri.ContextUsageCap] = details && capabilities[capri.ContextUsageCap]
+	}
+	info.CapabilityVersion = capri.CapabilityVersion
+	_, preview := driver.(protocol.ModelPreviewer)
+	capabilities[capri.ModelCatalogCap] = modelAccess(info)
+	capabilities[capri.ModelPreview] = info.Available && preview && capabilities[capri.ModelPreview]
+	capabilities[capri.ModelSwitch] = modelAccess(info) && capabilities[capri.ModelSwitch]
+	capabilities[capri.ModelPreference] = capabilities[capri.ModelSwitch] && capabilities[capri.ModelPreference]
+	capabilities[capri.ReasoningEffort] = capabilities[capri.ModelSwitch] && capabilities[capri.ReasoningEffort]
+	capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
+	capabilities[capri.Commands] = info.Available && capabilities[capri.Commands]
+	capabilities[capri.ClientResponseCap] = supportsClientResponse(driver, info)
+	setBranchCapabilities(driver, info.Available, capabilities)
+	setActivityCapabilities(driver, info.Available, capabilities)
+	if _, known := manager.legacyQueues.Load(info.ID); known {
+		legacyQueueDefaults(capabilities)
+	}
+	manager.filterDriverExtensions(driver, info, capabilities)
+	setQueueCapabilities(driver, info.Available, capabilities)
+	info.Capabilities = capabilities
+	return info
 }
 
 func uniqueID(kind string) string {
@@ -320,12 +311,17 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 		return "", result, unsupported
 	}
 	choice := capri.SetModelRequest{RuntimeID: kind, ModelID: cfg.RuntimeModel, ReasoningEffort: cfg.RuntimeEffort, ContextWindow: cfg.RuntimeContextWindow}
-	if native, ok := driver.(NativeBackend); ok {
-		caps := native.Info().Capabilities
-		if len(cfg.MCPServers) > 0 && !capri.NativeExtensionAllowed(caps, capri.GrokMcpManage) || !allowNativeSeeds(caps, cfg.Meta) {
-			return "", result, unsupported
+	if err := checkSeeds(driver, cfg.MCPServers, cfg.Meta); err != nil {
+		return "", result, err
+	}
+	if store, ok := driver.(protocol.SessionStore); ok {
+		_, opened, err := store.Open(ctx, protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}, protocol.Sink{})
+		if err == nil {
+			owner, resolveErr := manager.resolve(opened.NativeID)
+			if opened.NativeID == "" || resolveErr != nil || owner.driver.Info().ID != kind {
+				return "", result, protocol.ErrConflict
+			}
 		}
-		_, opened, err := native.Open(ctx, protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}, protocol.Sink{})
 		if err != nil || cfg.RuntimeModel == "" {
 			return opened.NativeID, result, err
 		}
@@ -355,14 +351,17 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	}
 	if choice.ModelID != "" {
 		choice.SessionID = record.ID
-		result, err = current.selectModel(ctx, driver.Info(), choice, false)
+		current.mu.Lock()
+		peer := current.peer
+		current.mu.Unlock()
+		result, err = selectModel(ctx, peer, current, driver.Info(), choice, false)
 		if err != nil {
 			current.stop()
 			return "", result, err
 		}
 	}
 	manager.mu.Lock()
-	if manager.closed || manager.sessions[record.ID] != nil || manager.native != nil && manager.native.HasSession(record.ID) {
+	if manager.closed || manager.sessions[record.ID] != nil || manager.storeClaims(record.ID) {
 		manager.mu.Unlock()
 		current.stop()
 		return "", result, protocol.ErrConflict
@@ -379,50 +378,34 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 }
 
 func (manager *Manager) HasSession(id string) bool {
-	if current, managed := manager.lookup(id); managed {
-		return current != nil
-	}
-	return manager.native.HasSession(id)
+	_, err := manager.resolve(id)
+	return id != "" && err == nil
 }
 
 func (manager *Manager) SessionStateOf(id string) *capri.SessionState {
-	if current, managed := manager.lookup(id); managed {
-		if current == nil {
-			return nil
-		}
-		state, _, _ := current.snapshot()
-		return &state
+	owner, err := manager.resolve(id)
+	if err != nil {
+		return nil
 	}
-	state := manager.native.SessionStateOf(id)
-	if state != nil {
-		state.RuntimeID = manager.native.Info().ID
-	}
-	return state
+	return owner.state()
+}
+
+func (current *session) SessionStateOf(_ string) *capri.SessionState {
+	state, _, _ := current.snapshot()
+	return &state
 }
 
 func (manager *Manager) ListSessions(ctx context.Context, options ...capri.ListSessionsOpts) ([]any, string, map[string]any, error) {
-	var rows []any
-	var cursor string
-	var meta map[string]any
-	var err error
-	if manager.native != nil {
-		rows, cursor, meta, err = manager.native.ListSessions(ctx, options...)
-		nativeID := manager.native.Info().ID
-		for _, raw := range rows {
-			if row, ok := raw.(map[string]any); ok && row != nil {
-				row["runtimeId"] = nativeID
-			}
-		}
-	}
 	var opts capri.ListSessionsOpts
 	if len(options) > 0 {
 		opts = options[0]
 	}
+	rows, cursor, meta, err := manager.storeList(ctx, opts)
 	if opts.Cursor != "" {
 		return rows, cursor, meta, err
 	}
 	extra := manager.list(opts.Cwd)
-	if err != nil && len(extra) == 0 && manager.native != nil && manager.defaultID == manager.native.Info().ID {
+	if err != nil && len(extra) == 0 && len(rows) == 0 {
 		return nil, "", nil, err
 	}
 	merged := make([]any, 0, len(rows)+len(extra))
@@ -457,20 +440,37 @@ var missing = protocol.ErrNotFound
 var unsupported = protocol.ErrUnsupported
 
 func (manager *Manager) LoadSession(ctx context.Context, id, cwd string, meta ...map[string]any) (map[string]any, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		if manager.native == nil || !allowNativeSeeds(manager.native.Info().Capabilities, meta...) {
-			return nil, unsupported
-		}
-		result, err := manager.native.LoadSession(ctx, id, cwd, meta...)
-		if err == nil && result != nil {
-			result["runtimeId"] = manager.native.Info().ID
-		}
-		return result, err
+	return manager.restoreSession(ctx, id, cwd, false, meta...)
+}
+
+func (manager *Manager) ResumeSession(ctx context.Context, id, cwd string, meta ...map[string]any) (map[string]any, error) {
+	return manager.restoreSession(ctx, id, cwd, true, meta...)
+}
+
+func (manager *Manager) restoreSession(ctx context.Context, id, cwd string, resume bool, meta ...map[string]any) (map[string]any, error) {
+	owner, err := manager.owner(id, true)
+	if err != nil {
+		return nil, err
 	}
-	if current == nil {
-		return nil, missing
+	if err := checkSeeds(owner.driver, nil, meta...); err != nil {
+		return nil, err
 	}
+	load := owner.records.LoadSession
+	if resume {
+		load = owner.records.ResumeSession
+	}
+	result, err := load(ctx, id, cwd, meta...)
+	if err == nil && result != nil {
+		result["runtimeId"] = owner.driver.Info().ID
+	}
+	return result, err
+}
+
+func (current *session) ResumeSession(ctx context.Context, id, cwd string, meta ...map[string]any) (map[string]any, error) {
+	return current.LoadSession(ctx, id, cwd, meta...)
+}
+
+func (current *session) LoadSession(_ context.Context, id, cwd string, _ ...map[string]any) (map[string]any, error) {
 	current.mu.Lock()
 	defer current.mu.Unlock()
 	if current.closed || cwd != "" && filepath.Clean(cwd) != current.record.Cwd {
@@ -487,28 +487,15 @@ func (manager *Manager) LoadSession(ctx context.Context, id, cwd string, meta ..
 	return map[string]any{"busy": current.active != nil || !current.compactAt.IsZero(), "compacting": current.manual != nil && !current.compactAt.IsZero(), "runtimeId": current.record.Runtime}, nil
 }
 
-func (manager *Manager) ResumeSession(ctx context.Context, id, cwd string, meta ...map[string]any) (map[string]any, error) {
-	if _, managed := manager.lookup(id); managed {
-		return manager.LoadSession(ctx, id, cwd, meta...)
+func (manager *Manager) CloseSession(ctx context.Context, id string) (map[string]any, error) {
+	owner, err := manager.resolve(id)
+	if err != nil {
+		return nil, err
 	}
-	if manager.native == nil || !allowNativeSeeds(manager.native.Info().Capabilities, meta...) {
-		return nil, unsupported
-	}
-	result, err := manager.native.ResumeSession(ctx, id, cwd, meta...)
-	if err == nil && result != nil {
-		result["runtimeId"] = manager.native.Info().ID
-	}
-	return result, err
+	return owner.records.CloseSession(ctx, id)
 }
 
-func (manager *Manager) CloseSession(ctx context.Context, id string) (map[string]any, error) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		return manager.native.CloseSession(ctx, id)
-	}
-	if current == nil {
-		return nil, missing
-	}
+func (current *session) CloseSession(_ context.Context, _ string) (map[string]any, error) {
 	if state, _, _ := current.snapshot(); state.Compacting {
 		return nil, protocol.ErrBusy
 	}
@@ -543,8 +530,8 @@ func (manager *Manager) Shutdown() {
 			current.stop()
 		})
 	}
-	if manager.native != nil {
-		manager.native.Shutdown()
+	for _, store := range manager.stores {
+		store.Shutdown()
 	}
 	group.Wait()
 }
@@ -557,7 +544,7 @@ func (manager *Manager) restore() {
 	for _, entry := range entries {
 		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
 			record, err := readRecord(filepath.Join(manager.dir, entry.Name()))
-			if err != nil || record.ID+".json" != entry.Name() || !strings.HasPrefix(record.ID, record.Runtime+"_") || manager.drivers[record.Runtime] == nil {
+			if _, store := manager.drivers[record.Runtime].(protocol.SessionStore); store || err != nil || record.ID+".json" != entry.Name() || !strings.HasPrefix(record.ID, record.Runtime+"_") || manager.drivers[record.Runtime] == nil {
 				continue
 			}
 			// Reuse discovery when possible. Sessions created outside the

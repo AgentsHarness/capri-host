@@ -49,11 +49,11 @@ func (m *Manager) activityTarget(req capri.ActivityRequest, readStored bool) (ac
 	if id == "" {
 		return key, protocol.ErrInvalid
 	}
-	current, managed := m.lookup(id)
-	if managed {
-		if current == nil {
-			return key, missing
-		}
+	owner, err := m.owner(id, readStored)
+	if err != nil {
+		return key, err
+	}
+	if current := owner.current; current != nil {
 		current.mu.Lock()
 		defer current.mu.Unlock()
 		if current.closed {
@@ -62,17 +62,17 @@ func (m *Manager) activityTarget(req capri.ActivityRequest, readStored bool) (ac
 		key.source = current.record.source(0)
 		key.runtimeID, key.generation = current.record.Runtime, current.generation
 	} else {
-		key.runtimeID = m.native.Info().ID
+		key.runtimeID = owner.store.Info().ID
 		key.source = protocol.HistorySource{ID: id, NativeID: id, Cwd: req.Cwd}
-		if row := m.native.SessionStateOf(id); row != nil {
+		if row := owner.store.SessionStateOf(id); row != nil {
 			key.source.Cwd = row.Cwd
-			if n, ok := m.native.(interface{ SessionDone(string) <-chan struct{} }); ok {
+			if n, ok := owner.store.(interface{ SessionDone(string) <-chan struct{} }); ok {
 				key.done = n.SessionDone(id)
 				if key.done == nil {
 					return key, missing
 				}
 			}
-		} else if store, ok := m.native.(protocol.StoredActivity); !readStored || !ok || !store.HasStoredActivity(id, req.Cwd) {
+		} else if store, ok := owner.store.(protocol.StoredActivity); !readStored || !ok || !store.HasStoredActivity(id, req.Cwd) {
 			return key, missing
 		}
 	}
@@ -207,8 +207,8 @@ func readActivity(d protocol.Driver, caps map[string]bool, source protocol.Histo
 }
 
 func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest, action string) (any, error) {
-	if req.SessionID == "" && m.native != nil {
-		req.SessionID = m.native.Snapshot().SessionID
+	if req.SessionID == "" && !m.RequireSession() {
+		req.SessionID = m.legacy.Snapshot().SessionID
 	}
 	key, err := m.activityTarget(req, action == capri.TaskOutput)
 	if err != nil {

@@ -30,7 +30,7 @@ func TestMinimalPeerClaimsOnlyValidScopedAnswers(t *testing.T) {
 	if r.InteractionKind != "permission" || r.PermissionMeta || r.DeadlineAt-r.ReceivedAt != 900000 || r.Event()["deadlineAt"] != r.DeadlineAt {
 		t.Fatal(r)
 	}
-	body := capri.ClientResponse{SessionID: sid, RequestID: r.RequestID, ReceivedAt: r.ReceivedAt, Result: map[string]any{"outcome": "accepted", "optionId": "once"}}
+	body := capri.ClientResponse{SessionID: sid, RequestID: r.RequestID, ReceivedAt: r.ReceivedAt, InteractionKind: r.InteractionKind, Result: map[string]any{"outcome": "accepted", "optionId": "once"}}
 	wrong := body
 	wrong.SessionID = createForTest(t, m, "custom", dir)
 	if !errors.Is(m.RespondInteraction(wrong), protocol.ErrNotFound) {
@@ -40,6 +40,20 @@ func TestMinimalPeerClaimsOnlyValidScopedAnswers(t *testing.T) {
 	wrong.ReceivedAt++
 	if !errors.Is(m.RespondInteraction(wrong), protocol.ErrNotFound) {
 		t.Fatal("stale answer")
+	}
+	for _, mutate := range []func(*capri.ClientResponse){
+		func(b *capri.ClientResponse) { b.InteractionKind = "question" },
+		func(b *capri.ClientResponse) { b.SessionID = "" },
+		func(b *capri.ClientResponse) { b.ReceivedAt = 0 },
+		func(b *capri.ClientResponse) {
+			b.Result = map[string]any{"outcome": "accepted", "optionId": "once", "scope": map[string]any{"kind": "tool", "tool_name": "test"}}
+		},
+	} {
+		wrong = body
+		mutate(&wrong)
+		if !errors.Is(m.RespondInteraction(wrong), protocol.ErrInvalid) {
+			t.Fatal("invalid typed permission", wrong)
+		}
 	}
 	for _, result := range []map[string]any{
 		{"outcome": "accepted", "optionId": "foreign"},
@@ -165,10 +179,32 @@ func TestApprovalDuringHostedQueue(t *testing.T) {
 	}
 }
 
+func TestClientResponseCapabilityCheckedAtClaim(t *testing.T) {
+	dir := t.TempDir()
+	d := &capabilityDriver{caps: map[string]bool{capri.ClientResponseCap: true, capri.Permissions: false}}
+	m := newTestManager(dir, d)
+	defer m.Shutdown()
+	sid := createForTest(t, m, "custom", dir)
+	got := make(chan protocol.Answer, 1)
+	d.p.ask(protocol.Interaction{Kind: protocol.Permission, Options: []protocol.Option{{ID: "yes", Label: "Yes"}}},
+		func(answer protocol.Answer) error { got <- answer; return nil })
+	row := m.Snapshot().PendingRequests[0]
+	body := capri.ClientResponse{SessionID: sid, RequestID: row.RequestID, ReceivedAt: row.ReceivedAt,
+		InteractionKind: row.InteractionKind, Result: map[string]any{"outcome": "accepted", "optionId": "yes"}}
+	d.caps[capri.ClientResponseCap] = false
+	if err := m.RespondInteraction(body); !errors.Is(err, protocol.ErrUnsupported) || len(got) != 0 || len(m.Snapshot().PendingRequests) != 1 {
+		t.Fatal("disabled response claimed card", err)
+	}
+	d.caps[capri.ClientResponseCap] = true
+	if err := m.RespondInteraction(body); err != nil || len(got) != 1 || (<-got).OptionID != "yes" {
+		t.Fatal("ordinary confirmation requires no tool policy", err)
+	}
+}
+
 // A native provider can use any opaque browser ID, including the prefix used
 // by a managed driver. Unscoped compatibility replies must resolve uniquely.
 type nativeInteractionFixture struct {
-	NativeBackend
+	protocol.SessionStore
 	row     capri.PendingReq
 	replies int
 }
@@ -197,11 +233,19 @@ func TestOpaqueRequestIDCollision(t *testing.T) {
 	d.get(sid).ask(protocol.Interaction{Kind: protocol.Input, AllowInput: true}, func(protocol.Answer) error { managed++; return nil })
 	_, pending, _ := m.sessions[sid].snapshot()
 	n.row = capri.PendingReq{RequestID: pending[0].RequestID, SessionID: "unrelated-native-session", ReceivedAt: 1}
+	for _, info := range m.Snapshot().Runtimes {
+		if info.ID == "native" && info.Capabilities[capri.ClientResponseCap] {
+			t.Fatal("ID-only independent store advertised scoped replies")
+		}
+	}
 	if !errors.Is(m.RespondClientRequest(n.row.RequestID, nil, "cancel"), protocol.ErrNotFound) || managed != 0 || n.replies != 0 {
 		t.Fatal("ambiguous ID was routed")
 	}
 	if err := m.RespondInteraction(capri.ClientResponse{RequestID: n.row.RequestID, SessionID: sid, Error: "cancel"}); err != nil || managed != 1 || n.replies != 0 {
 		t.Fatal(err)
+	}
+	if err := m.RespondInteraction(capri.ClientResponse{RequestID: n.row.RequestID, SessionID: n.row.SessionID, ReceivedAt: 1, InteractionKind: "question", Error: "decline"}); !errors.Is(err, protocol.ErrUnsupported) || n.replies != 0 {
+		t.Fatal("scoped response downgraded to legacy write", err)
 	}
 	if err := m.RespondClientRequest(n.row.RequestID, nil, "cancel"); err != nil || n.replies != 1 {
 		t.Fatal(err)

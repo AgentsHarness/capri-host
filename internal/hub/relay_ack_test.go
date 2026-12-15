@@ -26,13 +26,13 @@ func relayAckFrame(acks ...wire.RelayAck) wire.Frame {
 	}
 }
 
-// collectChunks reads respond frames for reqID until every sequence in
-// [first,last] arrived, returning them by ChunkSeq (sequences outside the range
-// are kept too, so a test can see an unexpected resend).
-func collectChunks(t *testing.T, tr *fakeTransport, reqID string, first, last uint64, timeout time.Duration) map[uint64]wire.Frame {
+// Replay can race the adoption heartbeat. Read both together so waiting for
+// the heartbeat cannot discard a resumed chunk or hide an unexpected resend.
+func collectResumedChunks(t *testing.T, tr *fakeTransport, reqID string, first, last uint64, timeout time.Duration) map[uint64]wire.Frame {
 	t.Helper()
 	got := make(map[uint64]wire.Frame)
-	deadline := time.Now().Add(timeout)
+	heartbeat := false
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		missing := false
 		for seq := first; seq <= last; seq++ {
@@ -41,12 +41,20 @@ func collectChunks(t *testing.T, tr *fakeTransport, reqID string, first, last ui
 				break
 			}
 		}
-		if !missing {
+		if heartbeat && !missing {
 			return got
 		}
 		fr, ok := tr.tryFrame(time.Until(deadline))
 		if !ok {
-			t.Fatalf("received chunks %v of %d..%d in time", chunkSeqs(got), first, last)
+			t.Fatalf("received heartbeat=%v, chunks %v of %d..%d in time", heartbeat, chunkSeqs(got), first, last)
+		}
+		if fr.Type == wire.TypeHeartbeat && !heartbeat {
+			if _, err := fr.Heartbeat(); err != nil {
+				t.Fatalf("heartbeat: %v", err)
+			}
+			heartbeat = true
+			deadline = time.Now().Add(timeout)
+			continue
 		}
 		if fr.Type != wire.TypeRespond || fr.ReqID != reqID {
 			continue
@@ -105,9 +113,9 @@ func TestRelayAnswerResumesAtHubAckWatermark(t *testing.T) {
 	h.wait(t, 3*time.Second)
 
 	h2 := newSessionHarness(t, c, newTestBridge())
-	h2.handshake(helloAckBootAcks(c.epoch, testHubBoot, 0, 0, wire.RelayAck{ReqID: "r1", Chunk: 1}))
+	h2.exchangeHello(helloAckBootAcks(c.epoch, testHubBoot, 0, 0, wire.RelayAck{ReqID: "r1", Chunk: 1}))
 
-	got := collectChunks(t, h2.tr, "r1", 2, total, 10*time.Second)
+	got := collectResumedChunks(t, h2.tr, "r1", 2, total, 10*time.Second)
 	if _, ok := got[1]; ok {
 		t.Fatal("the resumed session resent an acknowledged chunk")
 	}

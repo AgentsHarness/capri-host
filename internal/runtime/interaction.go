@@ -34,7 +34,7 @@ func (current *session) request(generation uint64, req protocol.Interaction, rep
 		current.dialogIDs[req.NativeID] = true
 	}
 	req.Options = slices.Clone(req.Options)
-	if !response.Valid(req) || current.cancelSettled || current.settling || !clientResponseEnabled(current.manager.drivers[current.record.Runtime].Info()) {
+	if !response.Valid(req) || current.cancelSettled || current.settling || !clientResponseEnabled(current.driver.Info()) {
 		current.replying++
 		current.mu.Unlock()
 		current.deliver(generation, reply, protocol.Answer{Cancelled: true})
@@ -80,15 +80,19 @@ func (current *session) respond(body capri.ClientResponse) error {
 		}
 	}
 	item, found := current.pending[body.RequestID]
-	if !found || body.ReceivedAt != 0 && body.ReceivedAt != item.wire.ReceivedAt {
+	if !found || body.SessionID != "" && body.SessionID != item.wire.SessionID || body.ReceivedAt != 0 && body.ReceivedAt != item.wire.ReceivedAt {
 		current.mu.Unlock()
 		return protocol.ErrNotFound
+	}
+	if body.InteractionKind != "" && body.InteractionKind != item.wire.InteractionKind {
+		current.mu.Unlock()
+		return protocol.ErrInvalid
 	}
 	expired := time.Now().UnixMilli() >= item.wire.DeadlineAt
 	answer := protocol.Answer{Cancelled: true}
 	if !expired && !current.cancelSettled && !current.settling {
 		var err error
-		answer, err = response.Decode(item.request, body.Result, body.Error != "")
+		answer, err = response.Decode(item.request, body)
 		if err != nil {
 			current.mu.Unlock()
 			return err
@@ -133,42 +137,49 @@ func clientResponseEnabled(info capri.RuntimeInfo) bool {
 	return info.Available && (!declared || enabled)
 }
 
+// Host-managed sessions always have a scoped responder. An independent
+// session store must be able to check and claim the original card itself.
+func supportsClientResponse(driver protocol.Driver, info capri.RuntimeInfo) bool {
+	_, store := driver.(protocol.SessionStore)
+	_, scoped := driver.(protocol.InteractionResponder)
+	return clientResponseEnabled(info) && (!store || scoped)
+}
+
 func (manager *Manager) RespondClientRequest(id string, result map[string]any, message string) error {
 	return manager.RespondInteraction(capri.ClientResponse{RequestID: id, Result: result, Error: message})
 }
 
-// An old client only knows the request ID. Resolve it against both live
-// sources, rejecting ambiguity. Scoped requests never fall through on error.
+// Resolve a legacy ID once across all owners. Never downgrade a scoped
+// answer to an ID-only write, including after a failed native claim.
 func (manager *Manager) RespondInteraction(body capri.ClientResponse) error {
+	if !body.ValidEnvelope() {
+		return protocol.ErrInvalid
+	}
+	legacyID := body.SessionID == "" && body.ReceivedAt == 0
 	if body.SessionID == "" {
-		matches := 0
-		for _, request := range manager.Snapshot().PendingRequests {
-			if request.RequestID == body.RequestID {
-				matches++
-				body.SessionID = request.SessionID
-			}
+		match, err := response.LegacyCard(manager.Snapshot().PendingRequests, body.RequestID, body.SessionID, body.ReceivedAt)
+		if err != nil {
+			return err
 		}
-		if matches != 1 {
-			return protocol.ErrNotFound
-		}
+		body.SessionID, body.ReceivedAt = match.SessionID, match.ReceivedAt
 	}
-	current, managed := manager.lookup(body.SessionID)
-	if managed {
-		if current == nil {
-			return protocol.ErrNotFound
-		}
-		return current.respond(body)
+	owner, err := manager.resolve(body.SessionID)
+	if err != nil {
+		return err
 	}
-	if !clientResponseEnabled(manager.native.Info()) {
+	if !clientResponseEnabled(owner.driver.Info()) {
 		return protocol.ErrUnsupported
 	}
-	if scoped, ok := manager.native.(protocol.InteractionResponder); ok {
+	if owner.current != nil {
+		return owner.current.respond(body)
+	}
+	if scoped, ok := owner.driver.(protocol.InteractionResponder); ok {
 		return scoped.RespondInteraction(body)
 	}
-	for _, r := range manager.native.Snapshot().PendingRequests {
-		if r.SessionID == body.SessionID && r.RequestID == body.RequestID && (body.ReceivedAt == 0 || r.ReceivedAt == body.ReceivedAt) {
-			return manager.native.RespondClientRequest(body.RequestID, body.Result, body.Error)
-		}
+	if legacy, ok := owner.driver.(interface {
+		RespondClientRequest(string, map[string]any, string) error
+	}); legacyID && ok {
+		return legacy.RespondClientRequest(body.RequestID, body.Result, body.Error)
 	}
-	return protocol.ErrNotFound
+	return protocol.ErrUnsupported
 }

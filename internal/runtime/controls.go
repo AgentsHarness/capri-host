@@ -22,98 +22,103 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 		}
 		return capri.ModelCatalog{}, unsupported
 	}
-	current, managed := manager.lookup(id)
-	if !managed {
-		if kind != "" && kind != manager.native.Info().ID {
-			return capri.ModelCatalog{}, missing
-		}
-		if !manager.native.HasSession(id) {
-			return capri.ModelCatalog{}, missing
-		}
-		if !modelAccess(manager.native.Info()) {
-			return capri.ModelCatalog{}, unsupported
-		}
-		peer, _, err := manager.native.Open(ctx, protocol.OpenOptions{ID: id, NativeID: id}, protocol.Sink{})
-		if err != nil {
-			return capri.ModelCatalog{}, err
-		}
-		controller, ok := peer.(protocol.Models)
-		if !ok {
-			return capri.ModelCatalog{}, unsupported
-		}
-		data, err := controller.Models(ctx)
-		return normalizeCatalog(data), err
+	owner, err := manager.resolve(id)
+	if err != nil {
+		return capri.ModelCatalog{}, err
 	}
-	if current == nil {
+	info := owner.driver.Info()
+	if kind != "" && kind != info.ID {
 		return capri.ModelCatalog{}, missing
 	}
-	current.op.Lock()
-	defer current.endOp()
-	current.mu.Lock()
-	controller, ok := current.peer.(protocol.Models)
-	record := current.record
-	current.mu.Unlock()
-	if kind != "" && kind != record.Runtime {
-		return capri.ModelCatalog{}, missing
-	}
-	info := manager.drivers[record.Runtime].Info()
 	if !modelAccess(info) {
 		return capri.ModelCatalog{}, unsupported
 	}
-	if !ok {
-		if probe, ok := manager.drivers[record.Runtime].(protocol.ModelPreviewer); ok && info.Capabilities[capri.ModelPreview] && current.nativeHistory != nil {
-			models, err := probe.Preview(ctx)
-			if err != nil {
-				return capri.ModelCatalog{}, err
+	if current := owner.current; current != nil && current.nativeHistory != nil && info.Capabilities[capri.ModelPreview] {
+		if probe, ok := owner.driver.(protocol.ModelPreviewer); ok {
+			if models, used, err := current.previewModels(ctx, probe); used {
+				return models, err
 			}
-			if record.Model == "" || record.Context == nil {
-				if m, _, err := current.metrics(ctx, "", 0, 0, true); err == nil {
-					record.Model, record.Effort = m.Model, m.Effort
-				}
-			}
-			models.CurrentModelID, models.ReasoningEffort = record.Model, record.Effort
-			models = normalizeCatalog(models)
-			current.applyCatalogWindow(record.Model, models)
-			return models, nil
-		}
-		if err := current.open(ctx); err != nil {
-			return capri.ModelCatalog{}, err
-		}
-		current.mu.Lock()
-		controller, ok = current.peer.(protocol.Models)
-		current.mu.Unlock()
-		if !ok {
-			return capri.ModelCatalog{}, unsupported
 		}
 	}
-	current.mu.Lock()
-	generation := current.generation
-	current.mu.Unlock()
+	peer, release, err := owner.acquire(ctx)
+	if err != nil {
+		return capri.ModelCatalog{}, err
+	}
+	defer release()
+	controller, ok := peer.(protocol.Models)
+	if !ok {
+		return capri.ModelCatalog{}, unsupported
+	}
 	data, err := controller.Models(ctx)
 	data = normalizeCatalog(data)
 	if err == nil && data.CurrentModelID != "" {
-		current.mu.Lock()
-		defer current.mu.Unlock()
-		if current.generation != generation || current.peer == nil {
+		select {
+		case <-peer.Done():
 			return capri.ModelCatalog{}, protocol.ErrConflict
+		default:
 		}
-		current.applyModelLocked(data)
+		if current := owner.current; current != nil {
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			if current.peer == nil || current.closed {
+				return capri.ModelCatalog{}, protocol.ErrConflict
+			}
+			current.applyModelLocked(data)
+		}
 	}
 	return data, err
 }
 
-func (manager *Manager) SessionInfo(id string) *capri.Info {
-	current, managed := manager.lookup(id)
-	if !managed {
-		info := manager.native.SessionInfo(id)
-		if info != nil {
-			info.RuntimeID = manager.native.Info().ID
-		}
-		return info
+// A preview can fill in a cold catalog without launching an idle session.
+func (current *session) previewModels(ctx context.Context, probe protocol.ModelPreviewer) (capri.ModelCatalog, bool, error) {
+	current.op.Lock()
+	defer current.endOp()
+	current.mu.Lock()
+	attached := current.peer != nil || current.closed
+	record := current.record
+	current.mu.Unlock()
+	if attached {
+		return capri.ModelCatalog{}, false, nil
 	}
-	if current == nil {
+	models, err := probe.Preview(ctx)
+	if err != nil {
+		return capri.ModelCatalog{}, true, err
+	}
+	if record.Model == "" || record.Context == nil {
+		if m, _, err := current.metrics(ctx, "", 0, 0, true); err == nil {
+			record.Model, record.Effort = m.Model, m.Effort
+		}
+	}
+	models.CurrentModelID, models.ReasoningEffort = record.Model, record.Effort
+	models = normalizeCatalog(models)
+	current.applyCatalogWindow(record.Model, models)
+	return models, true, nil
+}
+
+type sessionInfo interface {
+	SessionInfo(string) *capri.Info
+}
+
+func (manager *Manager) SessionInfo(id string) *capri.Info {
+	owner, err := manager.resolve(id)
+	if err != nil {
 		return nil
 	}
+	provider, ok := owner.records.(sessionInfo)
+	if enabled, declared := owner.driver.Info().Capabilities[capri.SessionInfo]; !ok || declared && !enabled {
+		return nil
+	}
+	info := provider.SessionInfo(id)
+	if info == nil || id != "" && info.SessionID != id {
+		return nil
+	}
+	result := *info
+	result.RuntimeID = owner.driver.Info().ID
+	return &result
+}
+
+func (current *session) SessionInfo(id string) *capri.Info {
+	manager := current.manager
 	state, _, _ := current.snapshot()
 	host := manager.hostStatus()
 	current.mu.Lock()
@@ -149,39 +154,6 @@ func (manager *Manager) GitInfo(_ context.Context, id, cwd string) (map[string]a
 	return gitinfo.Local(cwd), nil
 }
 
-// WorkspaceSummaries combines the native catalog and host-indexed sessions.
-// A nil limit requests grouping by working directory.
-func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any, error) {
-	rows := manager.list("")
-	var base any
-	if manager.native != nil {
-		var err error
-		base, err = manager.native.WorkspaceSummaries(ctx, limit)
-		if len(rows) == 0 {
-			return base, err
-		}
-		if err != nil && manager.native.Snapshot().Ready {
-			return nil, err
-		}
-	}
-	if limit != nil {
-		return recentSummaries(base, rows, *limit), nil
-	}
-	payload, _ := base.(map[string]any)
-	if wrapped, ok := payload["result"].(map[string]any); ok {
-		payload = wrapped
-	}
-	all, _ := payload["all_sessions"].(map[string]any)
-	if all == nil {
-		all = map[string]any{}
-	}
-	for _, row := range rows {
-		group, _ := all[row.Cwd].([]any)
-		all[row.Cwd] = append(group, summary(row))
-	}
-	return map[string]any{"all_sessions": all}, nil
-}
-
 func summary(row capri.SessionState) map[string]any {
 	return map[string]any{"info": map[string]any{"id": row.SessionID, "cwd": row.Cwd}, "session_summary": row.Title, "updated_at": row.UpdatedAt, "runtimeId": row.RuntimeID}
 }
@@ -214,35 +186,18 @@ func recentSummaries(base any, rows []capri.SessionState, limit int) []any {
 func (manager *Manager) SessionCommands(ctx context.Context, id string) ([]protocol.Command, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	current, managed := manager.lookup(id)
-	if !managed {
-		if !manager.native.HasSession(id) {
-			return nil, missing
-		}
-		if info := manager.native.Info(); !info.Available || !info.Capabilities[capri.Commands] {
-			return nil, unsupported
-		}
-		peer, _, err := manager.native.Open(ctx, protocol.OpenOptions{ID: id, NativeID: id}, protocol.Sink{})
-		if err != nil {
-			return nil, err
-		}
-		return readCommands(ctx, peer)
-	}
-	if current == nil {
-		return nil, missing
-	}
-	state, _, _ := current.snapshot()
-	if info := manager.drivers[state.RuntimeID].Info(); !info.Available || !info.Capabilities[capri.Commands] {
-		return nil, unsupported
-	}
-	current.op.Lock()
-	defer current.endOp()
-	if err := current.open(ctx); err != nil {
+	owner, err := manager.resolve(id)
+	if err != nil {
 		return nil, err
 	}
-	current.mu.Lock()
-	peer := current.peer
-	current.mu.Unlock()
+	if info := owner.driver.Info(); !info.Available || !info.Capabilities[capri.Commands] {
+		return nil, unsupported
+	}
+	peer, release, err := owner.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return readCommands(ctx, peer)
 }
 

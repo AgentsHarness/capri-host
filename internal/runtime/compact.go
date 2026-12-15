@@ -19,32 +19,27 @@ func (manager *Manager) CompactSession(ctx context.Context, id, instructions str
 	if id == "" {
 		return nil, protocol.ErrInvalid
 	}
-	current, managed := manager.lookup(id)
-	if managed && current == nil {
-		return nil, missing
+	owner, err := manager.resolve(id)
+	if err != nil {
+		return nil, err
+	}
+	if info := owner.driver.Info(); !info.Available || !info.Capabilities[capri.Compact] {
+		return nil, unsupported
 	}
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if !managed {
-		// Open binds a borrowed peer. Closing it would close the native session.
-		if !manager.native.HasSession(id) {
-			return nil, missing
-		}
-		info := manager.native.Info()
-		if !info.Available || !info.Capabilities[capri.Compact] {
-			return nil, unsupported
-		}
-		peer, _, err := manager.native.Open(deadline, protocol.OpenOptions{ID: id, NativeID: id}, protocol.Sink{})
-		if err != nil {
-			return nil, err
-		}
-		controller, ok := peer.(protocol.Compactor)
-		if !ok {
-			return nil, unsupported
-		}
-		return controller.Compact(deadline, instructions)
+	if current := owner.current; current != nil {
+		return current.compact(deadline, cancel, instructions)
 	}
-	return current.compact(deadline, cancel, instructions)
+	peer, err := owner.borrow(deadline)
+	if err != nil {
+		return nil, err
+	}
+	controller, ok := peer.(protocol.Compactor)
+	if !ok {
+		return nil, unsupported
+	}
+	return controller.Compact(deadline, instructions)
 }
 
 func (current *session) compact(deadline context.Context, cancel context.CancelFunc, instructions string) (map[string]any, error) {
@@ -55,11 +50,6 @@ func (current *session) compact(deadline context.Context, cancel context.CancelF
 	if current.closed {
 		current.mu.Unlock()
 		return nil, missing
-	}
-	info := current.manager.drivers[current.record.Runtime].Info()
-	if !info.Available || !info.Capabilities[capri.Compact] {
-		current.mu.Unlock()
-		return nil, unsupported
 	}
 	if current.manual != nil || current.switching || current.compactBusyLocked() {
 		current.mu.Unlock()

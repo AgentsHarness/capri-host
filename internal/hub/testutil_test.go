@@ -413,8 +413,8 @@ func newSessionHarnessOn(t *testing.T, c *Client, bridge bridgeSource, tr Transp
 	return h
 }
 
-// handshake answers hello with ack and returns the hello the host sent.
-func (h *sessionHarness) handshake(ack wire.Frame) wire.Hello {
+// exchangeHello leaves all post-ack frames for the caller to inspect.
+func (h *sessionHarness) exchangeHello(ack wire.Frame) wire.Hello {
 	h.t.Helper()
 	hello := h.tr.next(h.t, 2*time.Second)
 	if hello.Type != wire.TypeHello {
@@ -425,6 +425,13 @@ func (h *sessionHarness) handshake(ack wire.Frame) wire.Hello {
 		h.t.Fatal(err)
 	}
 	h.tr.push(h.t, ack)
+	return hd
+}
+
+// handshake answers hello with ack and waits for the adoption heartbeat.
+func (h *sessionHarness) handshake(ack wire.Frame) wire.Hello {
+	h.t.Helper()
+	hd := h.exchangeHello(ack)
 	// Adoption sends a heartbeat immediately.
 	hb := h.tr.nextOfType(h.t, wire.TypeHeartbeat, 2*time.Second)
 	if _, err := hb.Heartbeat(); err != nil {

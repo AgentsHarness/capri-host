@@ -118,8 +118,8 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 	// FE 直接用它恢复 GoalChip，不再为每个会话单独打 /api/goal/status。
 	// 键恒存在（值可为 null），旧 FE 忽略未知键，新 FE 用它判别新 host。
 	out["goal"] = nil
-	if s.grok != nil && !s.managed(body.SessionID) && s.nativeAllows(capri.HostGoal) {
-		if goal, err := s.grok.GoalStatus(body.SessionID); err == nil {
+	if engine, err := s.goals(body.Target, "", false, false); err == nil {
+		if goal, err := engine.GoalStatus(body.SessionID); err == nil {
 			out["goal"] = goal
 		}
 	}
@@ -287,22 +287,6 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 	res, err := s.bridge.RenameSession(r.Context(), body.SessionID, body.Title)
 	if err != nil {
 		writeAgentError(w, "session/rename", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
-}
-
-// handleRecap fires x.ai/recap (fire-and-forget "where was I" summary).
-// {sessionId?} empty resolves to the active session.
-func (s *Server) handleRecap(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID string `json:"sessionId,omitempty"`
-		Auto      bool   `json:"auto"`
-	}
-	_ = readJSON(r, &body)
-	res, err := s.grok.Recap(r.Context(), body.SessionID, body.Auto)
-	if err != nil {
-		writeAgentError(w, "session/recap", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
@@ -583,4 +567,36 @@ func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {
 
 func matchesCwd(state *capri.SessionState, cwd string) bool {
 	return state != nil && (cwd == "" || filepath.Clean(cwd) == filepath.Clean(state.Cwd))
+}
+
+func (s *Server) handleSessionSummariesWorkspaceList(w http.ResponseWriter, r *http.Request) {
+	s.workspaceSummaries(w, r, nil)
+}
+
+func (s *Server) handleSessionSummariesWorkspaceListRecent(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Limit *int `json:"limit"`
+	}
+	if !readBody(w, r, &body) {
+		return
+	}
+	if body.Limit == nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 limit"})
+		return
+	}
+	s.workspaceSummaries(w, r, body.Limit)
+}
+
+func (s *Server) workspaceSummaries(w http.ResponseWriter, r *http.Request, limit *int) {
+	catalog, ok := s.bridge.(workspaceCatalog)
+	if !ok {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	result, err := catalog.WorkspaceSummaries(r.Context(), limit)
+	if err != nil {
+		writeAgentError(w, r.URL.Path, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "result": result})
 }

@@ -20,6 +20,7 @@ type session struct {
 	op            sync.Mutex
 	mu            sync.Mutex
 	manager       *Manager
+	driver        protocol.Driver
 	record        Record
 	indexPending  bool // validated native child whose first index write failed
 	nativeHistory protocol.NativeHistory
@@ -60,7 +61,7 @@ type session struct {
 func (manager *Manager) newSession(record Record) *session {
 	driver := manager.drivers[record.Runtime]
 	native, _ := driver.(protocol.NativeHistory)
-	return &session{manager: manager, record: record, nativeHistory: native,
+	return &session{manager: manager, driver: driver, record: record, nativeHistory: native,
 		hosted: driver != nil && driver.Info().Capabilities[capri.HostQueue],
 		seen:   map[string]bool{}, pending: map[string]dialog{}}
 }
@@ -99,7 +100,7 @@ func (current *session) open(ctx context.Context) error {
 	generation := current.generation
 	record := current.record
 	current.mu.Unlock()
-	driver := current.manager.drivers[record.Runtime]
+	driver := current.driver
 	if !driver.Info().Available {
 		return protocol.ErrUnsupported
 	}
@@ -469,7 +470,7 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 	}
 }
 
-func (current *session) start(ctx context.Context, prompt protocol.Prompt) error {
+func (current *session) Start(ctx context.Context, prompt protocol.Prompt) error {
 	current.op.Lock()
 	defer current.endOp()
 	if prompt.ID == "" {
@@ -575,54 +576,100 @@ func (current *session) submit(ctx context.Context, peer protocol.Peer, prompt p
 	return nil
 }
 
+// A managed turn owns its queue and op lock. An independent store lends the
+// turn controller for exactly this ID, without transferring peer lifetime.
+func (owner sessionOwner) turns(ctx context.Context) (protocol.Turns, error) {
+	if owner.current != nil {
+		return owner.current, nil
+	}
+	peer, err := owner.borrow(ctx)
+	return peer, err
+}
+
 func (manager *Manager) PromptWithOpts(ctx context.Context, id string, blocks []capri.ContentBlock, opts capri.PromptOpts) (string, map[string]any, error) {
-	current, managed := manager.lookup(id)
+	owner, err := manager.resolve(id)
+	if err != nil {
+		return "", nil, err
+	}
+	if id == "" {
+		// The legacy API can restore the last session before its first turn.
+		return manager.legacy.PromptWithOpts(ctx, id, blocks, opts)
+	}
+	return "", nil, manager.startPrompt(ctx, owner, blocks, opts)
+}
+
+func (manager *Manager) AdmitQueuedPrompt(ctx context.Context, req capri.PromptRequest) error {
+	if req.SessionID == "" || len(req.Blocks) == 0 {
+		return protocol.ErrInvalid
+	}
+	behavior, _ := req.Meta["streamingBehavior"].(string)
+	if behavior != "" && behavior != capri.Steer && behavior != capri.FollowUp {
+		return protocol.ErrInvalid
+	}
+	owner, err := manager.resolve(req.SessionID)
+	if err != nil {
+		return err
+	}
+	if err := owner.queueAccess(cmp.Or(behavior, capri.FollowUp)); err != nil {
+		return err
+	}
+	// Settlement may race admission. The session's turn controller rechecks
+	// the queue under its own mutation lock when it starts this prompt.
+	return manager.startPrompt(ctx, owner, req.Blocks, req.PromptOpts)
+}
+
+func (manager *Manager) startPrompt(ctx context.Context, owner sessionOwner, blocks []capri.ContentBlock, opts capri.PromptOpts) error {
 	pid, _ := opts.Meta["promptId"].(string)
-	if pid == "" {
-		pid = opts.MessageID
-	}
 	behavior, _ := opts.Meta["streamingBehavior"].(string)
-	prompt := protocol.Prompt{ID: pid, Blocks: blocks, Behavior: behavior, MessageID: opts.MessageID, Meta: opts.Meta}
-	if !managed {
-		if id == "" {
-			return manager.native.PromptWithOpts(ctx, id, blocks, opts)
-		}
-		peer, _, err := manager.native.Open(ctx, protocol.OpenOptions{ID: id, NativeID: id}, protocol.Sink{})
-		if err != nil {
-			manager.bus.Publish(capri.Event{"type": "error", "sessionId": id, "source": "agent", "message": err.Error()})
-			return "", nil, err
-		}
-		if err := peer.Start(ctx, prompt); err != nil {
-			manager.bus.Publish(capri.Event{"type": "error", "sessionId": id, "source": "agent", "message": err.Error()})
-			return "", nil, err
-		}
-		return "", nil, nil
+	prompt := protocol.Prompt{ID: cmp.Or(pid, opts.MessageID), Blocks: blocks, Behavior: behavior, MessageID: opts.MessageID, Meta: opts.Meta}
+	turns, err := owner.turns(ctx)
+	if err == nil {
+		err = turns.Start(ctx, prompt)
 	}
-	if current == nil {
-		return "", nil, missing
+	if err != nil && owner.store != nil {
+		manager.bus.Publish(capri.Event{"type": "error", "sessionId": owner.id, "runtimeId": owner.driver.Info().ID, "source": "agent", "message": err.Error()})
 	}
-	return "", nil, current.start(ctx, prompt)
+	return err
 }
 
 func (manager *Manager) CancelWithMeta(id string, meta map[string]any) {
-	current, managed := manager.lookup(id)
-	if !managed {
-		manager.native.CancelWithMeta(id, meta)
+	owner, err := manager.resolve(id)
+	if err != nil {
 		return
 	}
-	if current == nil {
+	if id == "" {
+		manager.legacy.CancelWithMeta(id, meta)
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if turns, err := owner.turns(ctx); err == nil {
+		cancelTurn(ctx, turns, meta)
+	}
+}
+
+func cancelTurn(ctx context.Context, turns protocol.Turns, meta map[string]any) error {
+	if controller, ok := turns.(protocol.CancelOptions); ok {
+		return controller.CancelWithMeta(ctx, meta)
+	}
+	return turns.Cancel(ctx)
+}
+
+func (current *session) Cancel(ctx context.Context) error {
+	return current.CancelWithMeta(ctx, nil)
+}
+
+func (current *session) CancelWithMeta(_ context.Context, meta map[string]any) error {
 	current.mu.Lock()
 	if current.settling {
 		current.cancelSettled = true
 		current.mu.Unlock()
-		return
+		return nil
 	}
 	if current.manual != nil {
 		current.manual.cancel()
 		current.mu.Unlock()
-		return
+		return nil
 	}
 	target := current.active
 	if target != nil {
@@ -647,20 +694,26 @@ func (manager *Manager) CancelWithMeta(id string, meta map[string]any) {
 	if peer != nil && active != nil && active == target {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := peer.Cancel(ctx); err != nil {
+		if err := cancelTurn(ctx, peer, meta); err != nil {
 			current.stop()
+			return err
 		}
 	}
+	return nil
 }
 
 func (manager *Manager) QueueStatus(id string) map[string]any {
-	current, managed := manager.lookup(id)
-	if !managed {
-		return manager.native.QueueStatus(id)
-	}
-	if current == nil {
+	owner, err := manager.resolve(id)
+	if err != nil {
 		return nil
 	}
+	if queue, ok := owner.records.(interface{ QueueStatus(string) map[string]any }); ok {
+		return queue.QueueStatus(id)
+	}
+	return nil
+}
+
+func (current *session) QueueStatus(_ string) map[string]any {
 	current.mu.Lock()
 	defer current.mu.Unlock()
 	return current.queueState()

@@ -15,7 +15,6 @@ type GrokAPI interface {
 	mcpAPI
 	taskAPI
 	statsAPI
-	goalAPI
 	miscAPI
 	extAPI
 }
@@ -31,7 +30,6 @@ type sessionAPI interface {
 	DetachedRunningTasks(ctx context.Context, sessionID, cwd string) []grokapi.TaskEvent
 	SubagentMessage(ctx context.Context, sessionID, agentAddress string, queue bool, content []any) (map[string]any, error)
 	ActiveSessionID() string
-	Recap(ctx context.Context, sessionID string, auto bool) (map[string]any, error)
 	RewindPoints(ctx context.Context, sessionID string) (map[string]any, error)
 	RewindExecute(ctx context.Context, sessionID string, targetIndex int, mode string) (map[string]any, error)
 	SchedulerDelete(ctx context.Context, sessionID, taskID string) (map[string]any, error)
@@ -40,7 +38,6 @@ type sessionAPI interface {
 type permissionAPI interface {
 	SetPermissionMode(ctx context.Context, mode string) (map[string]any, error)
 	PermissionsReset(ctx context.Context, sessionID string) (map[string]any, error)
-	RespondPermission(grokapi.PermissionResponse) error
 }
 
 type modelAPI interface {
@@ -75,21 +72,7 @@ type statsAPI interface {
 	Billing(ctx context.Context, sessionID string) (map[string]any, error)
 }
 
-type goalAPI interface {
-	GoalSet(ctx context.Context, sessionID, objective string, tokenBudget int64) (map[string]any, error)
-	GoalStatus(sessionID string) (map[string]any, error)
-	GoalPause(sessionID string) (map[string]any, error)
-	GoalResume(sessionID string) (map[string]any, error)
-	GoalClear(sessionID string) (map[string]any, error)
-}
-
 type miscAPI interface {
-	MemoryFlush(ctx context.Context, sessionID string) (map[string]any, error)
-	MemoryRewrite(ctx context.Context, sessionID, rawText, contextSummary string) (map[string]any, error)
-	MemoryList(ctx context.Context, sessionID string) (map[string]any, error)
-	MemoryToggle(ctx context.Context, sessionID string, enabled bool) (map[string]any, error)
-	MemoryDream(ctx context.Context, sessionID string) (map[string]any, error)
-	MemoryForget(ctx context.Context, sessionID, path, expectedContentHash string) (map[string]any, error)
 	SetUiSettings(patch map[string]any) error
 	SetToolsetSettings(patch map[string]any) error
 	DismissModelDefaultCampaigns(ctx context.Context) error
@@ -100,5 +83,4 @@ type miscAPI interface {
 
 type extAPI interface {
 	XaiCall(ctx context.Context, method string, params map[string]any) (any, error)
-	XaiNotify(ctx context.Context, method string, params map[string]any) (map[string]any, error)
 }

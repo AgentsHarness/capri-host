@@ -53,10 +53,7 @@ func (s *Server) nativeAllows(key string) bool {
 	return caps[key]
 }
 
-func (s *Server) checkNativeTarget(t extensionTarget, key string, idle bool) error {
-	if !s.nativeAllows(key) {
-		return protocol.ErrUnsupported
-	}
+func (t *extensionTarget) normalize() error {
 	if t.ID == "" {
 		t.ID = t.LegacyID
 	}
@@ -71,6 +68,16 @@ func (s *Server) checkNativeTarget(t extensionTarget, key string, idle bool) err
 	}
 	if t.LegacyID != "" && t.ID != t.LegacyID || t.SourceID != "" && t.ID != t.SourceID {
 		return protocol.ErrInvalid
+	}
+	return nil
+}
+
+func (s *Server) checkNativeTarget(t extensionTarget, key string, idle bool) error {
+	if !s.nativeAllows(key) {
+		return protocol.ErrUnsupported
+	}
+	if err := t.normalize(); err != nil {
+		return err
 	}
 	catalog, ok := s.bridge.(nativeCatalog)
 	if !ok {
@@ -102,13 +109,13 @@ func (s *Server) checkNativeTarget(t extensionTarget, key string, idle bool) err
 	return nil
 }
 
-func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, key string) error {
+func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, path, key string) error {
 	if r.Method == http.MethodGet {
 		if key == capri.GrokPlugins && (s.nativeAllows(capri.GrokSkills) || s.nativeAllows(capri.GrokHooks)) {
 			key = ""
 		}
 		q := r.URL.Query()
-		for _, field := range []string{"sessionId", "session_id", "runtimeId", "sourceSessionId", "cwd", "sourceCwd"} {
+		for _, field := range capri.ExtensionTargetFields() {
 			if len(q[field]) > 1 {
 				return protocol.ErrInvalid
 			}
@@ -139,7 +146,7 @@ func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, key stri
 	if target.ID == "" {
 		target.ID = target.SourceID
 	}
-	if target.ID == "" && sessionBoundExtension(r.URL.Path) {
+	if target.ID == "" && sessionBoundExtension(path) {
 		target.ID = s.grok.ActiveSessionID()
 	}
 	if target.ID != "" && len(body) > 0 {
@@ -162,8 +169,8 @@ func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, key stri
 		r.Body = io.NopCloser(bytes.NewReader(encoded))
 	}
 	idle := false
-	switch r.URL.Path {
-	case "/api/goal/set", "/api/goal/resume", "/api/memory-flush", "/api/memory-dream", "/api/memory-rewrite", "/api/session/config-option":
+	switch path {
+	case "/api/session/config-option":
 		idle = true
 	case "/api/settings":
 		var patch settingsUpdateBody
@@ -177,9 +184,8 @@ func (s *Server) checkExtension(w http.ResponseWriter, r *http.Request, key stri
 func sessionBoundExtension(path string) bool {
 	switch path {
 	case "/api/feedback", "/api/mcp/toggle-tool", "/api/personas", "/api/personas/delete",
-		"/api/goal/set", "/api/goal/status", "/api/goal/pause", "/api/goal/resume", "/api/goal/clear",
-		"/api/btw", "/api/recap", "/api/billing", "/api/memory-list", "/api/memory-flush", "/api/memory-dream", "/api/memory-rewrite", "/api/memory-forget", "/api/memory-toggle",
-		"/api/interject", "/api/task-list", "/api/subagent/list-running", "/api/session/share", "/api/session/state", "/api/session-import", "/api/session-repair", "/api/session-rehydrate", "/api/session-update-mcp-servers", "/api/session-add-local-workspace", "/api/session-resolve-worktree-resume",
+		"/api/btw", "/api/billing", capri.TaskListPath, capri.SubagentListPath,
+		"/api/session/share", "/api/session/state", "/api/session-import", "/api/session-repair", "/api/session-rehydrate", "/api/session-update-mcp-servers", "/api/session-add-local-workspace", "/api/session-resolve-worktree-resume",
 		"/api/session/config-option", "/api/set-mode", "/api/toggle-plan-mode", "/api/permissions-reset", "/api/scheduler-delete",
 		"/api/git/checkout-session-head", "/api/git/worktree/apply", "/api/mcp/setup", "/api/mcp/call", "/api/mcp/auth-status", "/api/mcp/read-resource", "/api/hooks/list", "/api/hooks/action", "/api/workflows/list", "/api/commands-list":
 		return true

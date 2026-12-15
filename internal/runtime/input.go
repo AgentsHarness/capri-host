@@ -28,8 +28,8 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 	if !images && !shell {
 		return nil
 	}
-	if id == "" && m.native != nil {
-		id = m.native.Snapshot().SessionID
+	if id == "" && !m.RequireSession() {
+		id = m.legacy.Snapshot().SessionID
 	}
 	state := m.SessionStateOf(id)
 	if state == nil {
@@ -69,22 +69,4 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 		}
 	}
 	return nil
-}
-
-func allowNativeSeeds(caps map[string]bool, seeds ...map[string]any) bool {
-	for _, seed := range seeds {
-		for key := range seed {
-			switch key {
-			case "autoMode", "auto_mode", "yoloMode", "yolo_mode", "permissionMode", "permission_mode", "planMode", "plan_mode":
-				if !capri.NativeExtensionAllowed(caps, capri.GrokMode) {
-					return false
-				}
-			case "mcpServers", "mcp_servers":
-				if !capri.NativeExtensionAllowed(caps, capri.GrokMcpManage) {
-					return false
-				}
-			}
-		}
-	}
-	return true
 }
