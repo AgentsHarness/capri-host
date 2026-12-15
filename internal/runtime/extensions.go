@@ -207,5 +207,14 @@ func (m *Manager) RunSessionExtension(ctx context.Context, target capri.Target, 
 	if !info.Available || !info.Capabilities[action.Capability] || !strings.HasPrefix(action.Capability, info.ID+".") {
 		return nil, protocol.ErrUnsupported
 	}
+	if action.Live {
+		// historyOwner holds op. Reopen under that same lock so a manual
+		// command can still use the session after idle eviction.
+		if current, ok := m.lookup(target.SessionID); ok {
+			if err := current.open(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return action.Run(ctx, source, raw)
 }

@@ -34,6 +34,10 @@ func (current *session) request(generation uint64, req protocol.Interaction, rep
 		current.dialogIDs[req.NativeID] = true
 	}
 	req.Options = slices.Clone(req.Options)
+	req.Questions = slices.Clone(req.Questions)
+	for i := range req.Questions {
+		req.Questions[i].Options = slices.Clone(req.Questions[i].Options)
+	}
 	if !response.Valid(req) || current.cancelSettled || current.settling || !clientResponseEnabled(current.driver.Info()) {
 		current.replying++
 		current.mu.Unlock()
@@ -53,6 +57,21 @@ func (current *session) request(generation uint64, req protocol.Interaction, rep
 	current.pending[id] = dialog{wire: wire, request: req, reply: reply, timer: timer}
 	current.publish(wire.Event())
 	current.mu.Unlock()
+}
+
+func (current *session) withdrawInteraction(generation uint64, nativeID string) {
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	if generation != current.generation || nativeID == "" {
+		return
+	}
+	for id, item := range current.pending {
+		if item.request.NativeID == nativeID {
+			current.resolve(id, true)
+			current.touchIdleLocked()
+			return
+		}
+	}
 }
 
 func (current *session) resolve(id string, cancelled bool) {

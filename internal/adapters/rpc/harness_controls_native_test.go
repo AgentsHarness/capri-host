@@ -1,0 +1,111 @@
+package rpc_test
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/runtime"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+func TestNativeHarnessControls(t *testing.T) {
+	driver, dir := nativeRPCDriver(t, "dsh")
+	host := runtime.New(runtime.Config{Dir: t.TempDir(), Preferred: "dsh"}, driver)
+	defer host.Shutdown()
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	create := func() capri.Target {
+		t.Helper()
+		id, err := host.CreateSession(ctx, capri.SessionConfig{Cwd: dir, RuntimeID: "dsh"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return capri.Target{SessionID: id, Cwd: dir}
+	}
+	first, second := create(), create()
+	commands, err := host.SessionCommands(ctx, first.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"goal", "permission", "plan", "compact"} {
+		if !slices.ContainsFunc(commands, func(c protocol.Command) bool { return c.Invocation == "/"+name && c.Source == "runtime" }) {
+			t.Fatal(name, commands)
+		}
+	}
+	if _, err := host.CompactSession(ctx, first.SessionID, ""); err != nil {
+		t.Fatal(err)
+	}
+	actions := make(map[string]protocol.Extension)
+	for _, act := range host.SessionExtensions() {
+		actions[act.Name] = act
+	}
+	invoke := func(target capri.Target, change capri.DSHTeamChange) (capri.DSHTeamState, error) {
+		t.Helper()
+		action := actions["team"]
+		if change.Action != "" {
+			action = actions["team/update"]
+		}
+		body, err := json.Marshal(change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := host.RunSessionExtension(ctx, target, "dsh", action, body)
+		if err != nil {
+			return capri.DSHTeamState{}, err
+		}
+		return result.(capri.DSHTeamState), nil
+	}
+	update := func(change capri.DSHTeamChange) capri.DSHTeamState {
+		t.Helper()
+		result, err := invoke(first, change)
+		if err != nil {
+			t.Fatal(change, err)
+		}
+		return result
+	}
+	if !update(capri.DSHTeamChange{Action: "enable"}).Enabled {
+		t.Fatal("team disabled")
+	}
+	if state, err := invoke(second, capri.DSHTeamChange{}); err != nil || state.Enabled || len(state.Tasks) != 0 {
+		t.Fatal("shared team", state, err)
+	}
+	one := update(capri.DSHTeamChange{Action: "create", Subject: "First", WriteScopes: &[]string{"src"}}).Tasks[0]
+	two := update(capri.DSHTeamChange{Action: "create", Subject: "Second", BlockedBy: &[]string{one.ID}}).Tasks[1]
+	if two.Ready || len(one.WriteScopes) != 1 {
+		t.Fatal(one, two)
+	}
+	claim := capri.DSHTeamChange{Action: "claim", TaskID: two.ID, ExpectedRevision: two.Revision}
+	if _, err := invoke(first, claim); err == nil {
+		t.Fatal("blocked claim")
+	}
+	two = update(capri.DSHTeamChange{Action: "set_dependencies", TaskID: two.ID, ExpectedRevision: two.Revision, BlockedBy: &[]string{}}).Tasks[1]
+	if !two.Ready || len(two.BlockedBy) != 0 {
+		t.Fatal(two)
+	}
+	if _, err := invoke(first, claim); err == nil {
+		t.Fatal("stale revision")
+	}
+	one = update(capri.DSHTeamChange{Action: "edit", TaskID: one.ID, ExpectedRevision: one.Revision, Subject: "Updated", WriteScopes: &[]string{}}).Tasks[0]
+	if len(one.WriteScopes) != 0 || one.Subject != "Updated" {
+		t.Fatal(one)
+	}
+	for _, action := range []string{"claim", "release", "claim", "complete", "reopen"} {
+		one = update(capri.DSHTeamChange{Action: action, TaskID: one.ID, ExpectedRevision: one.Revision}).Tasks[0]
+	}
+	if _, err := host.CloseSession(ctx, first.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.RunSessionExtension(ctx, first, "dsh", actions["skills/list"], nil); err != nil {
+		t.Fatal("cold skills", err)
+	}
+	if state := update(capri.DSHTeamChange{}); !state.Enabled || len(state.Tasks) != 2 || state.Tasks[0].Status != "pending" {
+		t.Fatal("cold team", state)
+	}
+	if state := update(capri.DSHTeamChange{Action: "disable"}); state.Enabled || len(state.Tasks) != 0 {
+		t.Fatal(state)
+	}
+}

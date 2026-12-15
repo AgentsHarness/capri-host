@@ -3,6 +3,8 @@ package rpc
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -36,16 +38,18 @@ func (connection *peer) setOptions(result object) {
 		return
 	}
 	connection.options = options
-	connection.model, connection.effort = "", ""
-	for _, raw := range connection.options {
+	connection.model = stdio.Text(dshConfig(options, "model")["currentValue"])
+	connection.effort, _ = dshEfforts(options)
+}
+
+func dshConfig(options []any, id string) object {
+	for _, raw := range options {
 		entry := stdio.Map(raw)
-		switch entry["id"] {
-		case "model":
-			connection.model = stdio.Text(entry["currentValue"])
-		case "reasoning_effort":
-			connection.effort = stdio.Text(entry["currentValue"])
+		if entry["id"] == id {
+			return entry
 		}
 	}
+	return nil
 }
 
 // ACP select options may be grouped by provider. The value itself is
@@ -56,7 +60,7 @@ func selectOptions(entry object) []object {
 		option := stdio.Map(v)
 		if option["options"] != nil {
 			out = append(out, selectOptions(option)...)
-		} else if stdio.Text(option["value"]) != "" {
+		} else if _, ok := option["value"].(string); ok {
 			out = append(out, option)
 		}
 	}
@@ -67,58 +71,183 @@ func (connection *peer) dshModels() capri.ModelCatalog {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	rows := []capri.CatalogModel{}
-	var levels []string
-	var options []capri.EffortOption
-	for _, raw := range connection.options {
-		entry := stdio.Map(raw)
-		for _, option := range selectOptions(entry) {
-			switch entry["id"] {
-			case "model":
-				rows = append(rows, capri.CatalogModel{ModelID: stdio.Text(option["value"]), Name: stdio.Text(option["name"]), Description: stdio.Text(option["description"])})
-			case "reasoning_effort":
-				levels = append(levels, stdio.Text(option["value"]))
-				options = append(options, capri.EffortOption{Value: stdio.Text(option["value"]), Label: stdio.Text(option["name"])})
-			}
+	for _, option := range selectOptions(dshConfig(connection.options, "model")) {
+		model := stdio.Text(option["value"])
+		if model == "" {
+			continue
 		}
-	}
-	for i := range rows {
-		// ACP only advertises the current selector. Re-read after switching.
-		if rows[i].ModelID == connection.model {
-			rows[i].ReasoningEfforts = levels
-			rows[i].EffortOptions = options
-			rows[i].SupportsReasoning = new(len(levels) > 0)
+		row := capri.CatalogModel{
+			ModelID: model, Name: stdio.Text(option["name"]),
+			Description: stdio.Text(option["description"]), SupportsImages: new(false),
 		}
+		if row.ModelID == connection.model {
+			readDSHEfforts(&row, connection.options)
+		}
+		rows = append(rows, row)
 	}
 	return capri.ModelCatalog{SupportsImages: new(connection.images), AvailableModels: rows, CurrentModelID: connection.model, ReasoningEffort: connection.effort}
 }
 
-func (connection *peer) setDSHModel(ctx context.Context, model, effort string) error {
-	if connection.dshModels().CurrentModelID == model && effort != "" {
-		model = ""
+// The ACP reader also calls dshModels while dispatching notifications.
+// Keep the additional request on the caller side of that reader.
+func (connection *peer) currentDSHModels(ctx context.Context) (capri.ModelCatalog, error) {
+	catalog := connection.dshModels()
+	for i := range catalog.AvailableModels {
+		row := &catalog.AvailableModels[i]
+		if row.ModelID == catalog.CurrentModelID {
+			return catalog, connection.describeDSHModel(ctx, row)
+		}
 	}
-	for _, item := range [][2]string{{"model", model}, {"reasoning_effort", effort}} {
-		if item[1] == "" {
+	catalog.SupportsImages = new(false)
+	return catalog, nil
+}
+
+func (connection *peer) describeDSHModel(ctx context.Context, row *capri.CatalogModel) error {
+	// Unknown routes can still be selected or replaced. Don't admit images
+	// without an exact capability in addition to the ACP handshake.
+	result, err := call(connection.client, ctx, "_capri/modelInfo", object{"sessionId": connection.id})
+	if err != nil {
+		var rejected *stdio.Rejection
+		if errors.As(err, &rejected) {
+			return nil
+		}
+		return err
+	}
+	var info struct {
+		SessionID      string
+		ModelID        string
+		SupportsImages bool
+		ContextWindow  int64
+	}
+	if decodeResult(result, &info) != nil || info.SessionID != connection.id || info.ModelID != row.ModelID || info.ContextWindow < 0 {
+		return protocol.ErrConflict
+	}
+	row.SupportsImages = new(connection.images && info.SupportsImages)
+	row.ContextWindow = info.ContextWindow
+	return nil
+}
+
+type dshEffort struct {
+	native string
+	capri.EffortOption
+}
+
+// ACP advertises an explicit empty string for Provider default. The public
+// protocol reserves empty for an omitted choice. Allocate a distinct value
+// only within this model's selector, retaining the native value for writes.
+func dshEfforts(options []any) (string, []dshEffort) {
+	entry := dshConfig(options, "reasoning_effort")
+	current, hasCurrent := entry["currentValue"].(string)
+	var levels []dshEffort
+	seen := make(map[string]bool)
+	provider := -1
+	for _, option := range selectOptions(entry) {
+		value := stdio.Text(option["value"])
+		if seen[value] {
 			continue
 		}
-		result, err := call(connection.client, ctx, "session/set_config_option", object{"sessionId": connection.id, "configId": item[0], "value": item[1]})
+		seen[value] = true
+		if value == "" {
+			provider = len(levels)
+		}
+		levels = append(levels, dshEffort{
+			native:       value,
+			EffortOption: capri.EffortOption{Value: value, Label: stdio.Text(option["name"])},
+		})
+	}
+	if provider < 0 {
+		return current, levels
+	}
+	alias := "default"
+	if seen[alias] {
+		alias = "provider-default"
+		for n := 2; seen[alias]; n++ {
+			alias = "provider-default-" + strconv.Itoa(n)
+		}
+	}
+	levels[provider].Value = alias
+	levels[provider].Default = true
+	if hasCurrent && current == "" {
+		current = alias
+	}
+	return current, levels
+}
+
+// ACP's reasoning selector describes only the model active in this response.
+func readDSHEfforts(row *capri.CatalogModel, options []any) {
+	_, levels := dshEfforts(options)
+	for _, level := range levels {
+		row.ReasoningEfforts = append(row.ReasoningEfforts, level.Value)
+		row.EffortOptions = append(row.EffortOptions, level.EffortOption)
+		if level.Default {
+			row.DefaultEffort = level.Value
+		}
+	}
+	row.SupportsReasoning = new(len(levels) > 0)
+}
+
+func (connection *peer) dshEffortValue(model, effort string) (string, error) {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	if connection.model == "" || connection.model != model {
+		return "", protocol.ErrConflict
+	}
+	_, levels := dshEfforts(connection.options)
+	for _, level := range levels {
+		if level.Value == effort {
+			return level.native, nil
+		}
+	}
+	return "", protocol.ErrInvalid
+}
+
+func (connection *peer) setDSHModel(ctx context.Context, model, effort string) error {
+	set := func(id, value string) error {
+		result, err := call(connection.client, ctx, "session/set_config_option", object{"sessionId": connection.id, "configId": id, "value": value})
 		if err != nil {
 			return err
 		}
 		connection.setOptions(result)
+		return nil
 	}
-	return nil
+	connection.mu.Lock()
+	current := connection.model
+	connection.mu.Unlock()
+	if model == "" {
+		model = current
+	} else if model != current || effort == "" {
+		if err := set("model", model); err != nil {
+			return err
+		}
+	}
+	if effort == "" {
+		return nil
+	}
+	// Switching the model replaces the selector. Resolve against the reply,
+	// never against the previous model or a cached preview.
+	value, err := connection.dshEffortValue(model, effort)
+	if err != nil {
+		return err
+	}
+	return set("reasoning_effort", value)
 }
 
-func (connection *peer) startDSH(prompt protocol.Prompt) error {
+func (connection *peer) startDSH(ctx context.Context, prompt protocol.Prompt) error {
 	for _, block := range prompt.Blocks {
 		if block["type"] == "image" && !connection.images {
 			return errors.New("DSH 未声明图片输入能力")
 		}
 	}
+	// Write before returning so a cancellation cannot overtake a new prompt.
+	params := object{"sessionId": connection.id, "prompt": prompt.Blocks}
+	wait, err := connection.client.BeginCall(ctx, object{"jsonrpc": "2.0", "method": "session/prompt", "params": params})
+	if err != nil {
+		return err
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		defer cancel()
-		result, err := call(connection.client, ctx, "session/prompt", object{"sessionId": connection.id, "prompt": prompt.Blocks})
+		result, err := wait(ctx)
 		event := protocol.Event{Type: protocol.Done}
 		if err != nil {
 			event = protocol.Event{Type: protocol.Failed, Text: err.Error()}
@@ -132,7 +261,15 @@ func (connection *peer) startDSH(prompt protocol.Prompt) error {
 }
 
 func (connection *peer) dshEvent(method string, params object, id any) bool {
+	if strings.HasPrefix(method, "_capri/activity/") {
+		connection.harnessActivity(method, params)
+		return true
+	}
 	switch method {
+	case "_capri/questions", "_capri/questions/cancelled":
+		connection.harnessQuestions(id, params)
+	case "_capri/usage":
+		connection.harnessUsage(params)
 	case "session/update":
 		update := stdio.Map(params["update"])
 		switch update["sessionUpdate"] {
@@ -165,7 +302,14 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 		req := protocol.Interaction{Kind: protocol.Permission, Title: title}
 		for _, raw := range stdio.List(params["options"]) {
 			item := stdio.Map(raw)
-			req.Options = append(req.Options, protocol.Option{ID: stdio.Text(item["optionId"]), Label: stdio.Text(item["name"])})
+			option := protocol.Option{ID: stdio.Text(item["optionId"]), Label: stdio.Text(item["name"])}
+			switch item["kind"] {
+			case "allow_once":
+				option.Label = "仅允许本次"
+			case "reject_once":
+				option.Label = "拒绝"
+			}
+			req.Options = append(req.Options, option)
 		}
 		connection.ask(id, req, func(answer protocol.Answer) error {
 			outcome := object{"outcome": "cancelled"}

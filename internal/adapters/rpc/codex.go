@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -13,7 +12,10 @@ import (
 
 func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 	method := "thread/start"
-	params := object{"cwd": cwd, "approvalPolicy": "on-request", "sandbox": "workspace-write"}
+	params := object{"cwd": cwd, "approvalPolicy": "on-request", "sandbox": connection.permission}
+	if connection.permission == "danger-full-access" {
+		params["approvalPolicy"] = "never"
+	}
 	if connection.id != "" {
 		method = "thread/resume"
 		params["threadId"] = connection.id
@@ -35,6 +37,7 @@ func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 
 func (connection *peer) codexModels(ctx context.Context) (capri.ModelCatalog, error) {
 	rows := []capri.CatalogModel{}
+	var defaultModel string
 	params := object{}
 	seen := map[string]bool{}
 	for {
@@ -53,6 +56,9 @@ func (connection *peer) codexModels(ctx context.Context) (capri.ModelCatalog, er
 			}
 			if row.ModelID == "" {
 				row.ModelID = stdio.Text(model["id"])
+			}
+			if model["isDefault"] == true {
+				defaultModel = row.ModelID
 			}
 			if n, ok := model["contextWindow"].(float64); ok {
 				row.ContextWindow = int64(n)
@@ -83,7 +89,11 @@ func (connection *peer) codexModels(ctx context.Context) (capri.ModelCatalog, er
 	}
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
-	return capri.ModelCatalog{CurrentModelID: connection.model, AvailableModels: rows, ReasoningEffort: connection.effort}, nil
+	current := connection.model
+	if current == "" {
+		current = defaultModel
+	}
+	return capri.ModelCatalog{CurrentModelID: current, AvailableModels: rows, ReasoningEffort: connection.effort}, nil
 }
 
 func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) error {
@@ -100,6 +110,7 @@ func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) 
 	}
 	params := object{"threadId": connection.id, "input": input}
 	connection.mu.Lock()
+	codexTurnPolicy(params, connection.permission)
 	if connection.model != "" {
 		params["model"] = connection.model
 	}
@@ -125,6 +136,16 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 			connection.model, connection.effort = model, ""
 			connection.mu.Unlock()
 			connection.sink.Emit(protocol.Event{Type: protocol.Model, Model: model})
+		}
+	case "thread/tokenUsage/updated":
+		var usage struct {
+			Last               struct{ TotalTokens *int64 }
+			ModelContextWindow int64
+		}
+		if decodeResult(stdio.Map(params["tokenUsage"]), &usage) == nil && usage.Last.TotalTokens != nil && *usage.Last.TotalTokens >= 0 {
+			// The total is cumulative. Only the last model call describes current context.
+			window := &capri.ContextUsage{Used: usage.Last.TotalTokens, Size: max(0, usage.ModelContextWindow)}
+			connection.sink.Emit(protocol.Event{Type: protocol.Usage, Context: window})
 		}
 	case "item/agentMessage/delta":
 		connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: stdio.Text(params["delta"])})
@@ -166,38 +187,13 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 		}
 		connection.sink.Emit(event)
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-		title := strings.TrimSpace(stdio.Text(params["command"]) + "\n" + stdio.Text(params["reason"]))
-		if title == "" {
-			title = "Codex 请求修改工作区文件"
-		}
-		req := protocol.Interaction{Kind: protocol.Permission, Title: title, Options: []protocol.Option{{ID: "accept", Label: "仅允许本次"}, {ID: "decline", Label: "拒绝"}}}
-		connection.ask(id, req, func(answer protocol.Answer) error {
-			decision := "decline"
-			if !answer.Cancelled && answer.OptionID == "accept" {
-				decision = "accept"
-			}
-			return connection.reply(id, object{"decision": decision})
-		})
+		connection.codexApproval(id, method, params)
 	case "item/permissions/requestApproval":
-		_ = connection.reply(id, object{"permissions": object{}, "scope": "turn"})
+		connection.codexPermissions(id, params)
 	case "item/tool/requestUserInput":
-		questions := stdio.List(params["questions"])
-		if len(questions) != 1 {
-			return false
-		}
-		question := stdio.Map(questions[0])
-		req := protocol.Interaction{Kind: protocol.Question, Title: stdio.Text(question["question"]), AllowInput: true}
-		for _, option := range stdio.List(question["options"]) {
-			label := stdio.Text(stdio.Map(option)["label"])
-			req.Options = append(req.Options, protocol.Option{ID: label, Label: label})
-		}
-		connection.ask(id, req, func(answer protocol.Answer) error {
-			answers := object{}
-			if !answer.Cancelled {
-				answers[stdio.Text(question["id"])] = object{"answers": []string{answer.Value}}
-			}
-			return connection.reply(id, object{"answers": answers})
-		})
+		connection.codexQuestions(id, params)
+	case "serverRequest/resolved":
+		connection.withdrawInteraction(params["requestId"])
 	default:
 		return false
 	}

@@ -44,6 +44,8 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+capri.EventsPath, s.handleSSE)
 	mux.HandleFunc("GET "+capri.StatusPath, s.handleStatus)
 	mux.HandleFunc("POST "+capri.RuntimeModelsPath, s.handleRuntimeModels)
+	mux.HandleFunc("POST "+capri.RuntimeModesPath, s.handleRuntimeModes)
+	mux.HandleFunc("POST "+capri.SetRuntimeModePath, s.handleSetRuntimeMode)
 	mux.HandleFunc("GET "+capri.RuntimesPath, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.deviceSnapshot().RuntimeCatalog)
 	})

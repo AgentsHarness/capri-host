@@ -23,6 +23,7 @@ type OpenOptions struct {
 	ID, Cwd, NativeID, File string
 	RequireFile             bool
 	Model, Effort           string
+	Permission              string
 	// Optional session seeds for agents that support native session creation.
 	AdditionalDirectories []string
 	MCPServers            []map[string]any
@@ -122,16 +123,36 @@ type InteractionKind string
 const (
 	Permission InteractionKind = "permission"
 	Question   InteractionKind = "select"
+	Questions  InteractionKind = "questions"
 	Input      InteractionKind = "input"
 )
 
-type Option struct{ ID, Label string }
+type Option struct{ ID, Label, Description string }
+
+// QuestionItem retains the provider ID. The browser keys answers by the
+// displayed question text, including for single-item questionnaires.
+type QuestionItem struct {
+	ID          string
+	Title       string `json:"question"`
+	Header      string
+	Detail      string
+	Options     []Option
+	MultiSelect bool
+}
+
+type QuestionAnswer struct {
+	ID       string   `json:"id"`
+	Selected []string `json:"selected"`
+	Custom   string   `json:"custom,omitempty"`
+}
+
 type Interaction struct {
 	// NativeID, when present, is unique for this peer's lifetime.
 	NativeID             string
 	Kind                 InteractionKind
 	Title                string
 	Options              []Option
+	Questions            []QuestionItem
 	AllowInput           bool
 	Multiline            bool
 	Prefill, Placeholder string
@@ -141,6 +162,7 @@ type Interaction struct {
 type Answer struct {
 	OptionID, Value string
 	Cancelled       bool
+	Answers         []QuestionAnswer
 }
 
 // InteractionResponder binds a browser response to the pending request's
@@ -154,6 +176,8 @@ type InteractionResponder interface {
 type Sink struct {
 	Emit func(Event)
 	Ask  func(Interaction, func(Answer) error)
+	// WithdrawInteraction closes a request already resolved by the native peer.
+	WithdrawInteraction func(nativeID string)
 }
 
 // Metrics holds the current branch's metadata and the full session's consumption.

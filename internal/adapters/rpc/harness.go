@@ -1,0 +1,141 @@
+package rpc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
+)
+
+func (driver *Driver) harnessPeer(source protocol.HistorySource) (*peer, error) {
+	driver.mu.RLock()
+	defer driver.mu.RUnlock()
+	connection := driver.peers[source.NativeID]
+	if driver.Kind != "dsh" || source.NativeID == "" || connection == nil || connection.id != source.NativeID || connection.publicID != source.ID || source.Cwd != connection.cwd {
+		return nil, protocol.ErrNotFound
+	}
+	return connection, nil
+}
+
+func (driver *Driver) SessionExtensions() []protocol.Extension {
+	if driver.Kind != "dsh" {
+		return nil
+	}
+	return []protocol.Extension{
+		{Name: "skills/list", Capability: capri.DSHSkills, Live: true, Run: driver.skills},
+		{Name: "team", Capability: capri.DSHTeam, Live: true, Run: driver.team},
+		{Name: "team/update", Capability: capri.DSHTeamManage, Live: true, Idle: true, Run: driver.updateTeam},
+	}
+}
+
+func (driver *Driver) harnessRead(ctx context.Context, source protocol.HistorySource, method string, change *capri.DSHTeamChange) (object, error) {
+	connection, err := driver.harnessPeer(source)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	params := object{"sessionId": connection.id}
+	if change != nil {
+		params["change"] = change
+	}
+	return call(connection.client, ctx, method, params)
+}
+
+func (driver *Driver) skills(ctx context.Context, source protocol.HistorySource, _ json.RawMessage) (any, error) {
+	result, err := driver.harnessRead(ctx, source, "_capri/skills", nil)
+	if err != nil {
+		return nil, err
+	}
+	return result["items"], nil
+}
+
+func (driver *Driver) team(ctx context.Context, source protocol.HistorySource, _ json.RawMessage) (any, error) {
+	return driver.teamState(ctx, source, nil)
+}
+
+func (driver *Driver) updateTeam(ctx context.Context, source protocol.HistorySource, raw json.RawMessage) (any, error) {
+	var change capri.DSHTeamChange
+	if json.Unmarshal(raw, &change) != nil {
+		return nil, protocol.ErrInvalid
+	}
+	switch change.Action {
+	case "enable", "disable":
+	case "create", "edit":
+		change.Subject = strings.TrimSpace(change.Subject)
+		if change.Subject == "" || change.Action == "edit" && (change.TaskID == "" || change.ExpectedRevision < 1) {
+			return nil, protocol.ErrInvalid
+		}
+	case "claim", "release", "complete", "reopen", "set_dependencies":
+		if change.TaskID == "" || change.ExpectedRevision < 1 || change.Action == "set_dependencies" && change.BlockedBy == nil {
+			return nil, protocol.ErrInvalid
+		}
+	default:
+		return nil, protocol.ErrInvalid
+	}
+	return driver.teamState(ctx, source, &change)
+}
+
+func (driver *Driver) teamState(ctx context.Context, source protocol.HistorySource, change *capri.DSHTeamChange) (any, error) {
+	result, err := driver.harnessRead(ctx, source, "_capri/team", change)
+	if err != nil {
+		return nil, err
+	}
+	var state capri.DSHTeamState
+	if decodeResult(result, &state) != nil || state.Tasks == nil {
+		return nil, protocol.ErrConflict
+	}
+	return state, nil
+}
+
+func (connection *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
+	if connection.driver.Kind != "dsh" {
+		return nil, protocol.ErrUnsupported
+	}
+	result, err := call(connection.client, ctx, "_capri/commands", object{"sessionId": connection.id})
+	if err != nil {
+		return nil, err
+	}
+	var data struct{ Items []protocol.Command }
+	if err := decodeResult(result, &data); err != nil {
+		return nil, err
+	}
+	return data.Items, nil
+}
+
+func (connection *peer) Compact(ctx context.Context, instructions string) (object, error) {
+	if connection.driver.Kind != "dsh" {
+		return nil, protocol.ErrUnsupported
+	}
+	if strings.TrimSpace(instructions) != "" {
+		return nil, errors.New("DeepSeek Harness 的 /compact 不接受额外指令")
+	}
+	result, err := call(connection.client, ctx, "_capri/compact", object{"sessionId": connection.id})
+	if err != nil && ctx.Err() != nil {
+		_ = connection.Cancel(context.Background())
+	}
+	return result, err
+}
+
+func (connection *peer) harnessUsage(params object) {
+	var usage struct{ InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens, ReasoningTokens, TotalTokens int64 }
+	if decodeResult(stdio.Map(params["usage"]), &usage) != nil {
+		return
+	}
+	input := usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+	if usage.TotalTokens <= 0 {
+		usage.TotalTokens = input + usage.OutputTokens
+	}
+	if usage.TotalTokens <= 0 || input < 0 || usage.OutputTokens < 0 {
+		return
+	}
+	connection.sink.Emit(protocol.Event{Type: protocol.Usage, Usage: &protocol.UsageDelta{Tokens: capri.Tokens{
+		ModelCalls: 1, InputTokens: input, OutputTokens: usage.OutputTokens, TotalTokens: usage.TotalTokens,
+		CachedReadTokens: usage.CacheReadTokens, CacheCreationTokens: usage.CacheWriteTokens, ReasoningTokens: usage.ReasoningTokens,
+	}}})
+}

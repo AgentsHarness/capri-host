@@ -25,31 +25,50 @@ type Driver struct {
 	client *stdio.Client
 	peers  map[string]*peer
 	images bool
+
+	previewMu    sync.Mutex
+	previewAt    time.Time
+	preview      capri.ModelCatalog
+	previewModes capri.RuntimeModes
 }
 
 type peer struct {
-	driver  *Driver
-	client  *stdio.Client
-	sink    protocol.Sink
-	id      string
-	mu      sync.Mutex
-	model   string
-	effort  string
-	turn    string
-	options []any
-	images  bool
+	driver        *Driver
+	client        *stdio.Client
+	sink          protocol.Sink
+	id            string
+	publicID, cwd string
+	mu            sync.Mutex
+	model         string
+	effort        string
+	turn          string
+	permission    string
+	options       []any
+	images        bool
 }
 
 func (driver *Driver) Info() capri.RuntimeInfo {
-	codex := driver.Kind == "codex"
-	name := "DeepSeek Harness"
-	if codex {
-		name = "Codex"
+	caps := map[string]bool{
+		capri.ModelPreview: true, capri.ModelPreference: true, capri.SessionModes: true,
+		capri.ModelCatalogCap: true, capri.ClientResponseCap: true, capri.FileReferences: true,
+		capri.SessionInfo: true, capri.SessionStats: true, capri.ModelSwitch: true,
+		capri.ReasoningEffort: true, capri.Permissions: true, capri.Images: true,
+		capri.ContextUsageCap: true, capri.InteractiveQuestions: true,
+		capri.FollowUp: true, capri.HostQueue: true, capri.QueueEdit: true,
+		capri.QueueClear: true, capri.QueueReorder: true, capri.QueueRemove: true,
 	}
-	return capri.RuntimeInfo{ID: driver.Kind, Name: name, Available: driver.Bin != "", Capabilities: map[string]bool{
-		capri.ModelCatalogCap: true, capri.ClientResponseCap: true, capri.FileReferences: true, capri.SessionInfo: true, capri.SessionStats: true,
-		capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.Permissions: true, capri.Images: true, capri.ImageHandshake: !codex, capri.ContextUsageCap: !codex, capri.InteractiveQuestions: codex,
-	}}
+	name := "Codex"
+	if driver.Kind == "dsh" {
+		name = "DeepSeek Harness"
+		for _, key := range []string{
+			capri.ImageHandshake, capri.SessionUsage, capri.Compact, capri.Commands, capri.NativeGoalCommand,
+			capri.TaskList, capri.TaskOutput, capri.TaskKill, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage,
+			capri.LiteralSlashPadding, capri.DSHSkills, capri.DSHTeam, capri.DSHTeamManage,
+		} {
+			caps[key] = true
+		}
+	}
+	return capri.RuntimeInfo{ID: driver.Kind, Name: name, Available: driver.Bin != "", Capabilities: caps}
 }
 
 func call(client *stdio.Client, ctx context.Context, method string, params object) (object, error) {
@@ -69,7 +88,29 @@ func (driver *Driver) connect(ctx context.Context) (*stdio.Client, error) {
 			return driver.client, nil
 		}
 	}
-	args := []string{"--profile", "acp"}
+	var args []string
+	if driver.Kind == "dsh" {
+		patch, cleanup, err := harnessPatch()
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		args = append(args, "--patch", patch)
+	}
+	client, images, err := driver.spawn(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	driver.mu.Lock()
+	driver.client = client
+	driver.images = images
+	driver.peers = map[string]*peer{}
+	driver.mu.Unlock()
+	return client, nil
+}
+
+func (driver *Driver) spawn(ctx context.Context, extra ...string) (*stdio.Client, bool, error) {
+	args := append([]string{"--profile", "acp"}, extra...)
 	initialize := object{"protocolVersion": 1, "clientCapabilities": object{}}
 	if driver.Kind == "codex" {
 		args = []string{"app-server"}
@@ -77,11 +118,11 @@ func (driver *Driver) connect(ctx context.Context) (*stdio.Client, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	client, err := stdio.Spawn(driver.Bin, home, driver.Env, args, driver.receive)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	reply, err := call(client, ctx, "initialize", initialize)
 	if err == nil && driver.Kind == "codex" {
@@ -92,14 +133,10 @@ func (driver *Driver) connect(ctx context.Context) (*stdio.Client, error) {
 	}
 	if err != nil {
 		client.Close()
-		return nil, err
+		return nil, false, err
 	}
-	driver.mu.Lock()
-	driver.client = client
-	driver.images = stdio.Map(stdio.Map(reply["agentCapabilities"])["promptCapabilities"])["image"] == true
-	driver.peers = map[string]*peer{}
-	driver.mu.Unlock()
-	return client, nil
+	images := stdio.Map(stdio.Map(reply["agentCapabilities"])["promptCapabilities"])["image"] == true
+	return client, images, nil
 }
 
 func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -109,9 +146,14 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 	if err != nil {
 		return nil, protocol.OpenResult{}, err
 	}
-	connection := &peer{driver: driver, client: client, sink: sink, id: record.NativeID, model: record.Model, effort: record.Effort, images: driver.images}
+	connection := &peer{publicID: record.ID, cwd: record.Cwd, permission: "workspace-write", driver: driver, client: client, sink: sink, id: record.NativeID, model: record.Model, effort: record.Effort, images: driver.images}
 	if driver.Kind == "codex" {
-		err = connection.openCodex(ctx, record.Cwd)
+		if record.Permission != "" {
+			_, err = connection.Modes(ctx, capri.ModePatch{Permission: record.Permission})
+		}
+		if err == nil {
+			err = connection.openCodex(ctx, record.Cwd)
+		}
 	} else {
 		err = connection.openDSH(ctx, record.Cwd)
 	}
@@ -204,7 +246,7 @@ func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error
 	if connection.driver.Kind == "codex" {
 		return connection.startCodex(ctx, prompt)
 	}
-	return connection.startDSH(prompt)
+	return connection.startDSH(ctx, prompt)
 }
 
 func (connection *peer) Cancel(ctx context.Context) error {
@@ -225,7 +267,7 @@ func (connection *peer) Models(ctx context.Context) (capri.ModelCatalog, error) 
 	if connection.driver.Kind == "codex" {
 		return connection.codexModels(ctx)
 	}
-	return connection.dshModels(), nil
+	return connection.dshCatalog(ctx)
 }
 
 func (connection *peer) SetModel(ctx context.Context, model, effort string) error {

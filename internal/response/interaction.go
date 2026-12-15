@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -14,6 +15,12 @@ import (
 
 // Valid checks whether the current client can represent this interaction.
 func Valid(req protocol.Interaction) bool {
+	if req.Kind == protocol.Questions {
+		return validQuestions(req)
+	}
+	if len(req.Questions) > 0 {
+		return false
+	}
 	switch req.Kind {
 	case protocol.Permission:
 		if req.AllowInput || len(req.Options) == 0 {
@@ -40,15 +47,56 @@ func Valid(req protocol.Interaction) bool {
 	return true
 }
 
-func Pending(sessionID, id string, req protocol.Interaction, now time.Time) capri.PendingReq {
-	options := make([]any, 0, len(req.Options))
-	for _, option := range req.Options {
-		options = append(options, map[string]any{"id": option.ID, "label": option.Label, "description": ""})
+func validQuestions(req protocol.Interaction) bool {
+	if len(req.Questions) == 0 || len(req.Options) != 0 || req.Multiline {
+		return false
 	}
-	question := map[string]any{"question": req.Title, "options": options, "multiSelect": false}
-	deadline := now.Add(req.Timeout).UnixMilli()
-	params := map[string]any{"questions": []any{question}, "allowInput": req.AllowInput}
+	ids, titles := map[string]bool{}, map[string]bool{}
+	for _, q := range req.Questions {
+		if q.ID == "" || ids[q.ID] || strings.TrimSpace(q.Title) == "" || titles[q.Title] || len(q.Options) == 0 && !req.AllowInput {
+			return false
+		}
+		ids[q.ID], titles[q.Title] = true, true
+		labels := map[string]bool{}
+		for _, opt := range q.Options {
+			if strings.TrimSpace(opt.Label) == "" || labels[opt.Label] {
+				return false
+			}
+			labels[opt.Label] = true
+		}
+	}
+	return true
+}
+
+func Pending(sessionID, id string, req protocol.Interaction, now time.Time) capri.PendingReq {
+	items := req.Questions
 	kind := string(req.Kind)
+	if req.Kind != protocol.Questions {
+		items = []protocol.QuestionItem{{Title: req.Title, Options: req.Options}}
+	} else if len(items) == 1 {
+		kind = "question"
+	}
+	questions := make([]any, 0, len(items))
+	for _, item := range items {
+		options := make([]any, 0, len(item.Options))
+		for _, opt := range item.Options {
+			option := map[string]any{"id": opt.ID, "label": opt.Label, "description": opt.Description}
+			if item.Detail != "" {
+				option["preview"] = item.Detail
+			}
+			options = append(options, option)
+		}
+		question := map[string]any{"question": item.Title, "options": options, "multiSelect": item.MultiSelect}
+		if item.ID != "" {
+			question["id"] = item.ID
+		}
+		if item.Header != "" {
+			question["header"] = item.Header
+		}
+		questions = append(questions, question)
+	}
+	deadline := now.Add(req.Timeout).UnixMilli()
+	params := map[string]any{"questions": questions, "allowInput": req.AllowInput}
 	if req.AllowInput {
 		if req.Multiline {
 			kind = "editor"
@@ -107,6 +155,13 @@ func Decode(req protocol.Interaction, body capri.ClientResponse) (protocol.Answe
 	if body.Error != "" || result["outcome"] == "cancelled" && len(result) == 1 {
 		return protocol.Answer{Cancelled: true}, nil
 	}
+	if req.Kind == protocol.Questions {
+		answers, ok := decodeQuestions(req, result)
+		if !ok {
+			return protocol.Answer{}, invalid
+		}
+		return protocol.Answer{Answers: answers}, nil
+	}
 	if result["outcome"] != "accepted" || len(result) != 2 {
 		return protocol.Answer{}, invalid
 	}
@@ -119,4 +174,53 @@ func Decode(req protocol.Interaction, body capri.ClientResponse) (protocol.Answe
 		return protocol.Answer{}, invalid
 	}
 	return protocol.Answer{OptionID: id, Value: req.Options[index].Label}, nil
+}
+
+// QuestionModal appends "Other" and a notes annotation for free text. Keep
+// it separate even if the text matches a real option such as a plan approval.
+func decodeQuestions(req protocol.Interaction, result map[string]any) ([]protocol.QuestionAnswer, bool) {
+	if result["outcome"] != "accepted" || result["answers"] == nil || len(result) != 2 && !(len(result) == 3 && result["annotations"] != nil) {
+		return nil, false
+	}
+	var payload struct {
+		Answers     map[string][]string
+		Annotations map[string]map[string]string
+	}
+	data, err := json.Marshal(result)
+	if err != nil || json.Unmarshal(data, &payload) != nil || len(payload.Answers) != len(req.Questions) {
+		return nil, false
+	}
+	answers := make([]protocol.QuestionAnswer, 0, len(req.Questions))
+	for _, q := range req.Questions {
+		labels := payload.Answers[q.Title]
+		if len(labels) == 0 || !q.MultiSelect && len(labels) != 1 {
+			return nil, false
+		}
+		answer := protocol.QuestionAnswer{ID: q.ID}
+		if annotation, ok := payload.Annotations[q.Title]; ok {
+			if len(annotation) != 1 {
+				return nil, false
+			}
+			if notes, ok := annotation["notes"]; ok {
+				if !req.AllowInput || strings.TrimSpace(notes) == "" || labels[len(labels)-1] != "Other" {
+					return nil, false
+				}
+				answer.Custom = notes
+				labels = labels[:len(labels)-1]
+			} else if q.Detail == "" || q.MultiSelect || annotation["preview"] != q.Detail {
+				return nil, false
+			}
+			delete(payload.Annotations, q.Title)
+		}
+		seen := map[string]bool{}
+		for _, label := range labels {
+			if seen[label] || !slices.ContainsFunc(q.Options, func(opt protocol.Option) bool { return opt.Label == label }) {
+				return nil, false
+			}
+			seen[label] = true
+		}
+		answer.Selected = labels
+		answers = append(answers, answer)
+	}
+	return answers, len(payload.Annotations) == 0
 }

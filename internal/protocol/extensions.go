@@ -18,6 +18,7 @@ type Extension struct {
 	Name       string // Relative action, e.g. "memory/list".
 	Capability string // Qualified key, e.g. "example.notes".
 	Idle       bool
+	Live       bool // Resolve a cold session before accessing attached native services.
 	Run        func(context.Context, HistorySource, json.RawMessage) (any, error)
 }
 

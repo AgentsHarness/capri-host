@@ -111,6 +111,7 @@ func (current *session) open(ctx context.Context) error {
 		Ask: func(req protocol.Interaction, reply func(protocol.Answer) error) {
 			current.request(generation, req, reply)
 		},
+		WithdrawInteraction: func(nativeID string) { current.withdrawInteraction(generation, nativeID) },
 	}
 	peer, result, err := driver.Open(deadline, record.options(), sink)
 	if err == nil && peer == nil {

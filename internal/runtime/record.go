@@ -17,6 +17,7 @@ type Record struct {
 	Created      int64               `json:"created"`
 	Updated      int64               `json:"updated"`
 	Model        string              `json:"model,omitempty"`
+	Permission   string              `json:"permission,omitempty"`
 	Effort       string              `json:"effort,omitempty"`
 	Context      *capri.ContextUsage `json:"context,omitempty"`
 	API          string              `json:"api,omitempty"`
@@ -38,7 +39,7 @@ func (r *Record) applyNative(title string, updated, size int64) {
 
 func (r Record) options() protocol.OpenOptions {
 	return protocol.OpenOptions{ID: r.ID, Cwd: r.Cwd, NativeID: r.NativeID, File: r.File,
-		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort}
+		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort, Permission: r.Permission}
 }
 
 func (r *Record) attach(result protocol.OpenResult) {

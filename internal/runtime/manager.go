@@ -229,6 +229,8 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 		capabilities[capri.ContextUsageCap] = details && capabilities[capri.ContextUsageCap]
 	}
 	info.CapabilityVersion = capri.CapabilityVersion
+	_, modes := driver.(protocol.ModePreviewer)
+	capabilities[capri.SessionModes] = modes && capabilities[capri.Permissions] && capabilities[capri.SessionModes]
 	_, preview := driver.(protocol.ModelPreviewer)
 	capabilities[capri.ModelCatalogCap] = modelAccess(info)
 	capabilities[capri.ModelPreview] = info.Available && preview && capabilities[capri.ModelPreview]
@@ -280,6 +282,17 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 		return "", result, unsupported
 	}
 	choice := capri.SetModelRequest{RuntimeID: kind, ModelID: cfg.RuntimeModel, ReasoningEffort: cfg.RuntimeEffort, ContextWindow: cfg.RuntimeContextWindow}
+	if cfg.RuntimeMode != nil {
+		if cfg.RuntimeMode.Permission == "" && cfg.RuntimeMode.Plan == nil {
+			return "", result, protocol.ErrInvalid
+		}
+		if !manager.runtimeInfo(driver).Capabilities[capri.SessionModes] {
+			return "", result, unsupported
+		}
+		if _, store := driver.(protocol.SessionStore); store {
+			return "", result, unsupported
+		}
+	}
 	if err := checkSeeds(driver, cfg.MCPServers, cfg.Meta); err != nil {
 		return "", result, err
 	}
@@ -317,6 +330,15 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	defer current.endOp()
 	if err := current.open(ctx); err != nil {
 		return "", result, err
+	}
+	if cfg.RuntimeMode != nil {
+		current.mu.Lock()
+		peer := current.peer
+		current.mu.Unlock()
+		if _, err := current.applyModes(ctx, peer, *cfg.RuntimeMode, false); err != nil {
+			current.stop()
+			return "", result, err
+		}
 	}
 	if choice.ModelID != "" {
 		choice.SessionID = record.ID
