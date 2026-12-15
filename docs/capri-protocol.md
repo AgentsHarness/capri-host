@@ -11,7 +11,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
-`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 11，设备工作区和中继帧各自独立版本化。在该目录执行 `go run ./gen` 可更新相邻前端仓库的 `src/api/types/session.generated.ts`，执行 `go run ./gen -check` 核对标准路径、扩展路径、能力版本、依赖和工作区字段。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
+`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 11，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts` 和 `session.payloads.generated.ts`。前者包含设备、会话、扩展及工作区路径和能力依赖，后者根据 Go 的 JSON 标签、嵌入字段和 `//capri:enum` 常量组生成请求、响应及枚举。`go run ./gen -check` 核对两份文件。状态快照含自定义序列化，事件流另有独立契约。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
 
 ## 从一个最小会话开始
 

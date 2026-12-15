@@ -81,75 +81,80 @@ func (manager *Manager) historyOwner(id, runtimeID, cwd string, write bool) (pro
 	return driver, current.record.source(0), current.op.Unlock, nil
 }
 
-func (manager *Manager) BranchSession(ctx context.Context, id, action, entryID string) (map[string]any, error) {
-	return manager.Branch(ctx, capri.BranchRequest{Target: capri.Target{SessionID: id}, Action: action, EntryID: entryID})
-}
-
-func (manager *Manager) Branch(ctx context.Context, req capri.BranchRequest) (map[string]any, error) {
-	key := map[string]string{"list": capri.Fork, "tree": capri.BranchTree, "clone": capri.Clone, "fork": capri.Fork}[req.Action]
-	if key == "" || (req.Action == "fork") != (req.EntryID != "") || req.Action == "fork" && strings.TrimSpace(req.EntryID) == "" {
-		return nil, protocol.ErrInvalid
+func (manager *Manager) Branch(ctx context.Context, req capri.BranchRequest) (capri.BranchResult, error) {
+	var empty capri.BranchResult
+	key := map[capri.BranchAction]string{
+		capri.BranchActionList:  capri.Fork,
+		capri.BranchActionTree:  capri.BranchTree,
+		capri.BranchActionClone: capri.Clone,
+		capri.BranchActionFork:  capri.Fork,
+	}[req.Action]
+	fork := req.Action == capri.BranchActionFork
+	if key == "" || fork != (req.EntryID != "") || fork && strings.TrimSpace(req.EntryID) == "" {
+		return empty, protocol.ErrInvalid
 	}
-	write := req.Action == "fork" || req.Action == "clone"
+	write := fork || req.Action == capri.BranchActionClone
 	driver, source, release, err := manager.historyOwner(req.SessionID, req.RuntimeID, req.Cwd, write)
 	if err != nil {
-		return nil, err
+		return empty, err
 	}
 	defer release()
 	brancher, ok := driver.(protocol.Brancher)
 	info := driver.Info()
 	if !ok || !info.Capabilities[key] {
-		return nil, unsupported
+		return empty, unsupported
 	}
 	deadline, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	result, err := brancher.Branch(deadline, source, req.Action, req.EntryID)
 	if err != nil {
-		return nil, err
+		return empty, err
 	}
 	if !write {
-		if req.Action == "tree" && result.Data != nil {
-			result.Data["canFork"] = info.Capabilities[capri.Fork]
+		if req.Action == capri.BranchActionTree && !info.Capabilities[capri.Fork] {
+			for i := range result.Data.Tree {
+				result.Data.Tree[i].Forkable = false
+			}
 		}
 		return result.Data, nil
 	}
 	child := result.Session
 	if child == nil || child.ID == "" || child.ID == source.ID || child.NativeID == "" || child.NativeID == source.NativeID || child.Cwd != source.Cwd {
-		return nil, protocol.ErrConflict
+		return empty, protocol.ErrConflict
 	}
-	data := map[string]any{"sessionId": child.ID, "cwd": child.Cwd, "runtimeId": info.ID}
-	if req.Action == "fork" {
-		data["includesTurn"] = info.Capabilities[capri.ForkIncludesTurn]
-		if !info.Capabilities[capri.ForkIncludesTurn] {
-			data["text"], _ = result.Data["text"].(string)
-			if data["text"] == "" {
-				data["warning"] = "新会话已创建，未收到提问原文"
+	data := capri.BranchResult{SessionID: child.ID, Cwd: child.Cwd, RuntimeID: info.ID, Warning: result.Data.Warning}
+	if fork {
+		data.IncludesTurn = new(info.Capabilities[capri.ForkIncludesTurn])
+		if !*data.IncludesTurn {
+			data.Text = result.Data.Text
+			if data.Text == nil {
+				data.Text = new("")
+			}
+			if *data.Text == "" && data.Warning == "" {
+				data.Warning = "新会话已创建，未收到提问原文"
 			}
 		}
 	}
-	if warning, ok := result.Data["warning"].(string); ok && warning != "" {
-		data["warning"] = warning
-	}
 	if _, store := driver.(protocol.SessionStore); store {
 		if resolved, err := manager.owner(child.ID, true); err != nil || resolved.driver.Info().ID != info.ID {
-			return nil, protocol.ErrConflict
+			return empty, protocol.ErrConflict
 		}
 		return data, nil
 	}
 	if !strings.HasPrefix(child.ID, info.ID+"_") || filepath.Base(child.ID) != child.ID || strings.ContainsAny(child.ID, `/\`) || child.File == source.File || !filepath.IsAbs(child.File) || child.Limit <= 0 {
-		return nil, protocol.ErrConflict
+		return empty, protocol.ErrConflict
 	}
 	stat, err := os.Lstat(child.File)
 	if err != nil || !stat.Mode().IsRegular() || stat.Size() != child.Limit {
-		return nil, protocol.ErrConflict
+		return empty, protocol.ErrConflict
 	}
 	if parent, err := os.Stat(source.File); err == nil && os.SameFile(stat, parent) {
-		return nil, protocol.ErrConflict
+		return empty, protocol.ErrConflict
 	}
 	if metadata, ok := driver.(protocol.NativeMetadata); ok {
 		found, err := metadata.Describe(child.HistorySource)
 		if err != nil || found.ID != child.ID || found.NativeID != child.NativeID || found.File != child.File {
-			return nil, fmt.Errorf("%w，子会话 %s 的原生归属无法核实，请检查 %s", protocol.ErrConflict, child.ID, child.File)
+			return empty, fmt.Errorf("%w，子会话 %s 的原生归属无法核实，请检查 %s", protocol.ErrConflict, child.ID, child.File)
 		}
 		child.Title = found.Title
 	} else if child.Title == "" {
@@ -162,21 +167,21 @@ func (manager *Manager) Branch(ctx context.Context, req capri.BranchRequest) (ma
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	if manager.closed || manager.sessions[child.ID] != nil || manager.storeClaims(child.ID) {
-		return nil, fmt.Errorf("%w，无法登记子会话 %s，请核对名册和 %s", protocol.ErrConflict, child.ID, child.File)
+		return empty, fmt.Errorf("%w，无法登记子会话 %s，请核对名册和 %s", protocol.ErrConflict, child.ID, child.File)
 	}
 	for _, suffix := range []string{".hidden", ".json", ".jsonl"} {
 		if _, err := os.Lstat(branch.path(suffix)); err == nil {
-			return nil, fmt.Errorf("%w，子会话 %s 的索引已存在，请核对 %s", protocol.ErrConflict, child.ID, child.File)
+			return empty, fmt.Errorf("%w，子会话 %s 的索引已存在，请核对 %s", protocol.ErrConflict, child.ID, child.File)
 		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return nil, fmt.Errorf("子会话 %s 已创建，检查索引失败，请核对 %s：%w", child.ID, child.File, err)
+			return empty, fmt.Errorf("子会话 %s 已创建，检查索引失败，请核对 %s：%w", child.ID, child.File, err)
 		}
 	}
 	// The independent native file is already durable. Keep the validated row
 	// usable and let a subsequent save repair the index without forking again.
 	branch.indexPending = true
 	if err := branch.save(); err != nil {
-		data["warning"] = fmt.Sprintf("子会话已创建，索引写入失败。可从原生文件 %s 恢复：%v", child.File, err)
-		data["canReopen"] = true
+		data.Warning = fmt.Sprintf("子会话已创建，索引写入失败。可从原生文件 %s 恢复：%v", child.File, err)
+		data.CanReopen = true
 	}
 	manager.sessions[child.ID] = branch
 	branch.changed()
@@ -195,7 +200,7 @@ func (manager *Manager) Rewind(ctx context.Context, req capri.RewindRequest) (ca
 	if !ok || !(caps[capri.RewindConversation] || caps[capri.RewindFiles] || caps[capri.RewindAll]) {
 		return empty, unsupported
 	}
-	if req.Action != "list" {
+	if req.Action != capri.RewindActionList {
 		key := map[string]string{capri.ConversationOnly: capri.RewindConversation, capri.FilesOnly: capri.RewindFiles, capri.ConversationAndFiles: capri.RewindAll}[req.Mode]
 		if key == "" {
 			return empty, protocol.ErrInvalid
@@ -206,7 +211,7 @@ func (manager *Manager) Rewind(ctx context.Context, req capri.RewindRequest) (ca
 	}
 	req.Cwd = source.Cwd
 	result, err := controller.Rewind(ctx, req)
-	if err != nil || req.Action != "execute" {
+	if err != nil || req.Action != capri.RewindActionExecute {
 		return result, err
 	}
 	if result.Mode != req.Mode || result.TargetPromptIndex == nil || *result.TargetPromptIndex < 0 {

@@ -125,7 +125,7 @@ func (m *Manager) SessionActivity(ctx context.Context, req capri.ActivityRequest
 // Keep each source independently bounded, including file scans that cannot
 // interrupt a blocking syscall. Never echo native errors or task output.
 func activitySource[T any](enabled bool, timeout time.Duration, read func(context.Context) (protocol.ActivityRows[T], error)) capri.ActivitySource[T] {
-	result := capri.ActivitySource[T]{State: "unsupported", Items: []T{}, At: time.Now().UnixMilli()}
+	result := capri.ActivitySource[T]{State: capri.ActivityUnsupported, Items: []T{}, At: time.Now().UnixMilli()}
 	if !enabled {
 		return result
 	}
@@ -140,15 +140,15 @@ func activitySource[T any](enabled bool, timeout time.Duration, read func(contex
 		switch {
 		case errors.Is(err, protocol.ErrUnsupported):
 		case errors.Is(err, context.DeadlineExceeded):
-			result.State, result.Reason = "failed", "timeout"
+			result.State, result.Reason = capri.ActivityFailed, "timeout"
 		case err != nil:
-			result.State, result.Reason = "failed", "unavailable"
+			result.State, result.Reason = capri.ActivityFailed, "unavailable"
 		default:
-			result.State, result.Complete = "ok", !rows.Partial
+			result.State, result.Complete = capri.ActivityOK, !rows.Partial
 			result.Items = append(result.Items, rows.Items...)
 		}
 	case <-ctx.Done():
-		result.State, result.Reason = "failed", "timeout"
+		result.State, result.Reason = capri.ActivityFailed, "timeout"
 	}
 	result.At = time.Now().UnixMilli()
 	return result

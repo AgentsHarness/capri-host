@@ -18,12 +18,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // registerLocalFSRoutes 注册本域路由（路由与实现同址）。
 func (s *Server) registerLocalFSRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/local/dirs", s.handleLocalDirs)
-	mux.HandleFunc("POST /api/local/mkdir", s.handleLocalMkdir)
+	mux.HandleFunc("POST "+capri.LocalDirsPath, s.handleLocalDirs)
+	mux.HandleFunc("POST "+capri.LocalMkdirPath, s.handleLocalMkdir)
 }
 
 type localDirsBody struct {

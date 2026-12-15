@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/procattr"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // hostProc supervises the Capri-host child process.
@@ -201,7 +202,7 @@ func (h *hostProc) restart(wait time.Duration) error {
 func requestQuit(baseURL, token string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/api/host/quit", strings.NewReader("{}"))
+	req, err := http.NewRequestWithContext(ctx, "POST", baseURL+capri.HostQuitPath, strings.NewReader("{}"))
 	if err != nil {
 		return
 	}

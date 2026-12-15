@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"errors"
+	"strings"
 
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -51,7 +52,7 @@ type Compaction struct {
 // Branch must not switch or write to the source session. Only clone/fork
 // return a new, independently resumable native session for the host to index.
 type Brancher interface {
-	Branch(ctx context.Context, source HistorySource, action, entryID string) (BranchResult, error)
+	Branch(ctx context.Context, source HistorySource, action capri.BranchAction, entryID string) (BranchResult, error)
 }
 
 // Rewinder acts on the source. Providers must validate the locator again at
@@ -65,6 +66,12 @@ type WorktreeResumer interface {
 }
 
 type BranchResult struct {
-	Data    map[string]any
+	Data    capri.BranchResult
 	Session *DiscoveredSession
+}
+
+// BranchPreview bounds picker text and labels. Fork returns the full prompt.
+func BranchPreview(text string) string {
+	preview := []rune(strings.TrimSpace(text))
+	return string(preview[:min(len(preview), 180)])
 }

@@ -86,7 +86,7 @@ func (s *Server) registerGitRoutes(mux *http.ServeMux) {
 			repo := gitWorkspace{ctx: ctx, root: root}
 			var result gitResult
 			repo.prefix, err = worktreePrefix(ctx, root.Name())
-			if path == "/api/git/init" {
+			if path == capri.GitInitPath {
 				if !canInitWorkspace(root.Name(), err) {
 					err = protocol.ErrConflict
 				} else {
@@ -95,7 +95,8 @@ func (s *Server) registerGitRoutes(mux *http.ServeMux) {
 			} else if err == nil {
 				// Operations affecting the entire index, refs or checkout require an
 				// explicit worktree root. Path operations stay relative to the cwd.
-				scoped := path == capri.WorkspaceGitPath+"stage" || path == capri.WorkspaceGitPath+"unstage" || path == capri.WorkspaceGitPath+"discard" || path == capri.WorkspaceGitPath+"stage-hunk"
+				scoped := path == capri.WorkspaceGitStagePath || path == capri.WorkspaceGitUnstagePath ||
+					path == capri.WorkspaceGitDiscardPath || path == capri.WorkspaceGitStageHunkPath
 				if write && repo.prefix != "" && !scoped {
 					err = protocol.ErrInvalid
 				} else {
@@ -108,7 +109,7 @@ func (s *Server) registerGitRoutes(mux *http.ServeMux) {
 					switch path {
 					case capri.GitLogPath:
 						failure["commits"] = []capri.GitLogEntry{}
-					case "/api/git/stash/list":
+					case capri.GitStashListPath:
 						failure["stashes"] = []gitResult{}
 					}
 					writeJSON(w, 200, failure)
@@ -122,24 +123,34 @@ func (s *Server) registerGitRoutes(mux *http.ServeMux) {
 			writeJSON(w, 200, result)
 		})
 	}
-	register("/api/git/init", true, false, nil)
+	register(capri.GitInitPath, true, false, nil)
 	register(capri.GitLogPath, false, false, gitWorkspace.log)
-	register("/api/git/state", false, false, gitWorkspace.state)
-	register("/api/git/stash/list", false, false, gitWorkspace.stashes)
-	for _, op := range []string{"fetch", "pull", "push"} {
-		register("/api/git/"+op, true, true, func(g gitWorkspace, b gitRequest) (gitResult, error) { return g.sync(op, b) })
+	register(capri.GitStatePath, false, false, gitWorkspace.state)
+	register(capri.GitStashListPath, false, false, gitWorkspace.stashes)
+	registerSync := func(path, op string) {
+		register(path, true, true, func(g gitWorkspace, b gitRequest) (gitResult, error) { return g.sync(op, b) })
 	}
-	for _, op := range []string{"stash/pop", "stash/drop", "branch/create", "branch/delete"} {
-		register("/api/git/"+op, true, false, func(g gitWorkspace, b gitRequest) (gitResult, error) { return g.mutate(op, b) })
+	registerSync(capri.GitFetchPath, "fetch")
+	registerSync(capri.GitPullPath, "pull")
+	registerSync(capri.GitPushPath, "push")
+	registerMutation := func(path, op string) {
+		register(path, true, false, func(g gitWorkspace, b gitRequest) (gitResult, error) { return g.mutate(op, b) })
 	}
-	for _, op := range []string{"stage", "unstage", "discard", "commit", "checkout", "stash"} {
-		register(capri.WorkspaceGitPath+op, true, false, func(g gitWorkspace, b gitRequest) (gitResult, error) { return g.mutate(op, b) })
-	}
-	register(capri.WorkspaceGitPath+"stage-hunk", true, false, gitWorkspace.stageHunk)
-	register(capri.WorkspaceGitPath+"branches", false, false, gitWorkspace.branches)
-	register(capri.WorkspaceGitPath+"diffs", false, false, gitWorkspace.compare)
-	register(capri.WorkspaceGitPath+"files", false, false, gitWorkspace.files)
-	register(capri.WorkspaceGitPath+"worktree/create", true, false, gitWorkspace.createWorktree)
+	registerMutation(capri.GitStashPopPath, "stash/pop")
+	registerMutation(capri.GitStashDropPath, "stash/drop")
+	registerMutation(capri.GitBranchCreatePath, "branch/create")
+	registerMutation(capri.GitBranchDeletePath, "branch/delete")
+	registerMutation(capri.WorkspaceGitStagePath, "stage")
+	registerMutation(capri.WorkspaceGitUnstagePath, "unstage")
+	registerMutation(capri.WorkspaceGitDiscardPath, "discard")
+	registerMutation(capri.WorkspaceGitCommitPath, "commit")
+	registerMutation(capri.WorkspaceGitCheckoutPath, "checkout")
+	registerMutation(capri.WorkspaceGitStashPath, "stash")
+	register(capri.WorkspaceGitStageHunkPath, true, false, gitWorkspace.stageHunk)
+	register(capri.WorkspaceGitBranchesPath, false, false, gitWorkspace.branches)
+	register(capri.WorkspaceGitDiffsPath, false, false, gitWorkspace.compare)
+	register(capri.WorkspaceGitFilesPath, false, false, gitWorkspace.files)
+	register(capri.WorkspaceGitWorktreeCreatePath, true, false, gitWorkspace.createWorktree)
 }
 
 func worktreePrefix(ctx context.Context, cwd string) (string, error) {

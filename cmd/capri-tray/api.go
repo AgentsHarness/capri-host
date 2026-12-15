@@ -16,21 +16,18 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/hubstate"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // This file is the tray's entire view of the host: an HTTP client.
 //
-// Nothing here reaches into the host's packages, and nothing in the host
-// knows the tray exists. The two contracts that do cross the boundary are
-// imported rather than re-declared, because both are pure data with no
-// platform or transport dependencies:
+// The tray shares these contracts with the host:
 //
 //   - config.File — the on-disk settings shape, which Capri.app, the host and
 //     the user's text editor all share.
 //   - hubstate.State — the link snapshot the host serves and every client
 //     renders.
-//
-// Re-declaring either here would put the two sides one silent drift apart.
+//   - wire/session — the HTTP paths exposed by the host.
 
 // baseURL is where this host listens. The tray talks to the loopback address
 // on purpose: a host bound to 0.0.0.0 is still reachable locally, and going
@@ -110,7 +107,7 @@ func (a *apiClient) do(ctx context.Context, method, path string, body any) (enve
 }
 
 func (a *apiClient) hubState(ctx context.Context) (hubstate.State, error) {
-	env, err := a.do(ctx, "GET", "/api/hub/state", nil)
+	env, err := a.do(ctx, "GET", capri.HubStatePath, nil)
 	if err != nil {
 		return hubstate.State{}, err
 	}
@@ -124,7 +121,7 @@ func (a *apiClient) hubState(ctx context.Context) (hubstate.State, error) {
 // version actually listening rather than the tray's — they are two binaries
 // and can legitimately be one upgrade apart.
 func (a *apiClient) hostVersion(ctx context.Context) string {
-	env, err := a.do(ctx, "GET", "/api/probe", nil)
+	env, err := a.do(ctx, "GET", capri.ProbePath, nil)
 	if err != nil {
 		return ""
 	}
@@ -135,7 +132,7 @@ func (a *apiClient) hostVersion(ctx context.Context) string {
 // /api/hosts because that is the one endpoint the host never gates: the probe
 // has to work before any token exists.
 func (a *apiClient) alive(ctx context.Context) bool {
-	req, err := http.NewRequestWithContext(ctx, "GET", a.base+"/api/hosts", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", a.base+capri.HostsPath, nil)
 	if err != nil {
 		return false
 	}

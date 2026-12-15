@@ -176,6 +176,10 @@ exec /usr/bin/env -i PATH="$PI_TEST_BIN_DIR:/usr/bin:/bin" HOME="$PI_TEST_HOME" 
 }
 
 // Explicit opt-in: use the real RPC binary but no real user settings or LLM.
+func piBranchRequest(id, action, entry string) capri.BranchRequest {
+	return capri.BranchRequest{Target: capri.Target{SessionID: id}, RuntimeID: "pi", Action: action, EntryID: entry}
+}
+
 func TestPiNativeSessionOperations(t *testing.T) {
 	bin := os.Getenv("CAPRI_TEST_PI_BIN")
 	if bin == "" {
@@ -236,9 +240,9 @@ func TestPiNativeSessionOperations(t *testing.T) {
 	if host.SessionStateOf(id).Title != "Native Title" || !bytes.Contains(before, []byte(`"name":"Native Title"`)) {
 		t.Fatal("native title not persisted")
 	}
-	branch := func(action, entry string) map[string]any {
+	branch := func(action, entry string) capri.BranchResult {
 		t.Helper()
-		result, err := host.BranchSession(ctx, id, action, entry)
+		result, err := host.Branch(ctx, piBranchRequest(id, action, entry))
 		if err != nil {
 			t.Fatalf("%s %s: %v", action, entry, err)
 		}
@@ -247,17 +251,17 @@ func TestPiNativeSessionOperations(t *testing.T) {
 		}
 		return result
 	}
-	list := branch("list", "")["messages"].([]any)
-	if len(list) != 2 || list[1].(map[string]any)["entryId"] != "u2" {
+	list := branch("list", "").Messages
+	if len(list) != 2 || list[1].EntryID != "u2" {
 		t.Fatal(list)
 	}
-	if tree := branch("tree", ""); len(tree["tree"].([]any)) != 1 || tree["leafId"] == nil {
+	if tree := branch("tree", ""); len(tree.Tree) < 5 || tree.Tree[0].EntryID != "settings" || tree.LeafID == nil || !tree.Tree[len(tree.Tree)-1].Leaf {
 		t.Fatal(tree)
 	}
-	clone := branch("clone", "")["sessionId"].(string)
+	clone := branch("clone", "").SessionID
 	fork := branch("fork", "u2")
 	first := branch("fork", "u1")
-	if fork["text"] != "next question" || first["text"] != "first question" || len(host.AgentProcesses()) != 1 {
+	if fork.Text == nil || *fork.Text != "next question" || first.Text == nil || *first.Text != "first question" || len(host.AgentProcesses()) != 1 {
 		t.Fatal(fork, first, host.AgentProcesses())
 	}
 	for _, discovered := range driver.Discover() {
@@ -272,7 +276,7 @@ func TestPiNativeSessionOperations(t *testing.T) {
 			}
 		}
 	}
-	if _, err := host.BranchSession(ctx, id, "fork", "missing"); !errors.Is(err, protocol.ErrInvalid) || !bytes.Equal(before, read(path)) {
+	if _, err := host.Branch(ctx, piBranchRequest(id, "fork", "missing")); !errors.Is(err, protocol.ErrInvalid) || !bytes.Equal(before, read(path)) {
 		t.Fatal("invalid fork changed the source")
 	}
 	if stats, err := host.SessionStats(ctx, dir, id); err != nil || stats.Context == nil || stats.Context.Used == nil || *stats.Context.Used == 0 {
@@ -329,7 +333,7 @@ func TestPiNativeSessionOperations(t *testing.T) {
 	children := []struct {
 		id    string
 		turns int
-	}{{clone, 2}, {fork["sessionId"].(string), 1}, {first["sessionId"].(string), 0}}
+	}{{clone, 2}, {fork.SessionID, 1}, {first.SessionID, 0}}
 	for _, child := range children {
 		page, err := restored.SessionUpdates(ctx, child.id, dir)
 		if err != nil || len(page.PromptPreviews) != child.turns {
@@ -396,7 +400,7 @@ func TestPiNativeSessionOperations(t *testing.T) {
 	if _, err := restored.RenameSession(ctx, draft, "draft"); err != nil {
 		t.Fatal(err)
 	}
-	for _, sid := range []string{clone, first["sessionId"].(string)} {
+	for _, sid := range []string{clone, first.SessionID} {
 		if _, err := restored.ResumeSession(ctx, sid, dir); err != nil {
 			t.Fatal(err)
 		}
@@ -478,16 +482,16 @@ func TestPiNativeBranchBoundaries(t *testing.T) {
 		t.Fatal(page, err)
 	}
 	for _, entry := range []string{"", "a2", "missing", "compact"} {
-		if _, err := host.BranchSession(ctx, id, "fork", entry); err == nil {
+		if _, err := host.Branch(ctx, piBranchRequest(id, "fork", entry)); err == nil {
 			t.Fatal(entry)
 		}
 	}
-	tree, err := host.BranchSession(ctx, id, "tree", "")
-	if err != nil || tree["leafId"] != "a3" {
+	tree, err := host.Branch(ctx, piBranchRequest(id, "tree", ""))
+	if err != nil || tree.LeafID == nil || *tree.LeafID != "a3" {
 		t.Fatal(tree, err)
 	}
-	list, err := host.BranchSession(ctx, id, "list", "")
-	if err != nil || len(list["messages"].([]any)) != 3 {
+	list, err := host.Branch(ctx, piBranchRequest(id, "list", ""))
+	if err != nil || len(list.Messages) != 3 {
 		t.Fatal(list, err)
 	}
 	expected := map[string]int{id: 6}
@@ -496,11 +500,11 @@ func TestPiNativeBranchBoundaries(t *testing.T) {
 		if entry == "" {
 			action = "clone"
 		}
-		child, err := host.BranchSession(ctx, id, action, entry)
-		if err != nil || child["warning"] != nil || i < 3 && child["text"] != texts[i*2] || i == 3 && child["text"] != nil {
+		child, err := host.Branch(ctx, piBranchRequest(id, action, entry))
+		if err != nil || child.Warning != "" || i < 3 && (child.Text == nil || *child.Text != texts[i*2]) || i == 3 && child.Text != nil {
 			t.Fatal(entry, child, err)
 		}
-		expected[child["sessionId"].(string)] = i * 2
+		expected[child.SessionID] = i * 2
 		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, raw.Bytes()) {
 			t.Fatal("source changed", err)
 		}

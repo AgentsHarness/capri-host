@@ -157,21 +157,23 @@ func (view *normalizedHistory) conversationDigest(turns int) [32]byte {
 	return [32]byte(digest.Sum(nil))
 }
 
-func (b *Bridge) Branch(ctx context.Context, source protocol.HistorySource, action, entryID string) (protocol.BranchResult, error) {
+func (b *Bridge) Branch(ctx context.Context, source protocol.HistorySource, action capri.BranchAction, entryID string) (protocol.BranchResult, error) {
 	var out protocol.BranchResult
-	if action == "list" {
+	if action == capri.BranchActionList {
 		view, err := b.nativeTimeline(source)
 		if err != nil {
 			return out, err
 		}
-		messages := make([]any, 0, len(view.promptStarts))
+		out.Data.Messages = make([]capri.BranchMessage, len(view.promptStarts))
 		for i := range view.promptStarts {
-			messages = append(messages, map[string]any{"entryId": view.branchEntryID(source.ID, source.Cwd, i), "text": view.promptPreviews[i]})
+			out.Data.Messages[i] = capri.BranchMessage{
+				EntryID: view.branchEntryID(source.ID, source.Cwd, i),
+				Text:    protocol.BranchPreview(view.promptPreviews[i]),
+			}
 		}
-		out.Data = map[string]any{"messages": messages}
 		return out, nil
 	}
-	if action != "clone" && action != "fork" {
+	if action != capri.BranchActionClone && action != capri.BranchActionFork {
 		return out, protocol.ErrUnsupported
 	}
 	current, release, err := b.reserveHistory(source.ID, source.Cwd)
@@ -185,7 +187,7 @@ func (b *Bridge) Branch(ctx context.Context, source protocol.HistorySource, acti
 	}
 	expected := len(view.promptStarts)
 	var target *int
-	if action == "fork" {
+	if action == capri.BranchActionFork {
 		index, err := view.locate(current, entryID)
 		if err != nil {
 			return out, err
@@ -201,12 +203,12 @@ func (b *Bridge) Branch(ctx context.Context, source protocol.HistorySource, acti
 	child := protocol.HistorySource{ID: id, NativeID: id, Cwd: current.Cwd}
 	out.Session = &protocol.DiscoveredSession{HistorySource: child}
 	if res["warning"] != nil {
-		out.Data = map[string]any{"warning": res["warning"]}
+		out.Data.Warning, _ = res["warning"].(string)
 		return out, nil
 	}
 	actual, err := b.nativeTimeline(child)
 	if err != nil || len(actual.promptStarts) != expected || actual.conversationDigest(expected) != view.conversationDigest(expected) {
-		out.Data = map[string]any{"warning": "子会话已创建，原生历史边界尚未核实，请从历史列表检查"}
+		out.Data.Warning = "子会话已创建，原生历史边界尚未核实，请从历史列表检查"
 	}
 	return out, nil
 }

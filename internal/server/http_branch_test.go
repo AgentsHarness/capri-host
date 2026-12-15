@@ -23,6 +23,7 @@ type branchDriver struct {
 	peer   *branchPeer
 	caps   map[string]bool
 	writes atomic.Int32
+	empty  bool
 }
 
 type branchPeer struct {
@@ -66,21 +67,24 @@ func (p *branchPeer) Compact(_ context.Context, instructions string) (map[string
 }
 
 func (d *branchDriver) Branch(_ context.Context, source protocol.HistorySource, action, entryID string) (protocol.BranchResult, error) {
-	type row = map[string]any
 	var result protocol.BranchResult
+	if d.empty {
+		return result, nil
+	}
+	message := capri.BranchMessage{EntryID: "u", Text: "hello"}
 	switch action {
 	case "list":
-		result.Data = row{"messages": []any{row{"entryId": "u", "text": "hello"}}}
+		result.Data.Messages = []capri.BranchMessage{message}
 	case "tree":
-		message := row{"role": "user", "content": []any{row{"type": "text", "text": "hello"}, row{"type": "image", "data": "secret"}}}
-		result.Data = row{"tree": []any{row{"entry": row{"id": "u", "message": message}}}, "leafId": "u"}
+		result.Data.Tree = []capri.BranchNode{{BranchMessage: message, Role: "user", Leaf: true, Forkable: true}}
+		result.Data.LeafID = new("u")
 	case "fork", "clone":
 		d.writes.Add(1)
 		if action == "fork" {
 			if entryID != "u" {
 				return result, protocol.ErrInvalid
 			}
-			result.Data = row{"text": "hello"}
+			result.Data.Text = new("hello")
 		}
 		file := filepath.Join(source.Cwd, action+".jsonl")
 		if err := os.WriteFile(file, []byte("{}\n"), 0600); err != nil {
@@ -93,11 +97,29 @@ func (d *branchDriver) Branch(_ context.Context, source protocol.HistorySource, 
 	return result, nil
 }
 
+func TestEmptyBranchResults(t *testing.T) {
+	dir := t.TempDir()
+	host := runtime.New(runtime.Config{Dir: dir}, &branchDriver{empty: true})
+	defer host.Shutdown()
+	s := New(config.Config{}, host)
+	id := createActiveSessionIn(t, s, dir, "branches")
+	for action, want := range map[string]map[string]any{
+		"list": {"messages": []any{}},
+		"tree": {"tree": []any{}, "leafId": ""},
+	} {
+		body := fmt.Sprintf(`{"sessionId":%q,"action":%q}`, id, action)
+		rec := postJSON(t, s, capri.BranchPath, body)
+		if rec.Code != 200 || !reflect.DeepEqual(decodeBody(t, rec)["result"], want) {
+			t.Fatalf("%s: %d %s", action, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestIndependentBranchCapabilities(t *testing.T) {
 	for _, capability := range []string{capri.Fork, capri.BranchTree} {
 		t.Run(capability, func(t *testing.T) {
 			dir := t.TempDir()
-			driver := &branchDriver{caps: map[string]bool{capability: true, capri.Clone: false, capri.WorktreeResume: true, capri.RewindFiles: true}}
+			driver := &branchDriver{caps: map[string]bool{capability: true, capri.ForkIncludesTurn: true, capri.Clone: false, capri.WorktreeResume: true, capri.RewindFiles: true}}
 			host := runtime.New(runtime.Config{Dir: dir}, driver)
 			defer host.Shutdown()
 			s := New(config.Config{}, host)
@@ -130,6 +152,12 @@ func TestIndependentBranchCapabilities(t *testing.T) {
 				allowed := capability == capri.BranchTree && action == "tree" || capability == capri.Fork && (action == "fork" || action == "list")
 				if allowed && rec.Code != 200 || !allowed && rec.Code != 422 {
 					t.Fatalf("%s: %d %s", action, rec.Code, rec.Body)
+				}
+				if allowed && action == "fork" {
+					child := decodeBody(t, rec)["result"].(map[string]any)
+					if child["includesTurn"] != true || child["text"] != nil {
+						t.Fatal(child)
+					}
 				}
 				if allowed && action == "tree" {
 					row := decodeBody(t, rec)["result"].(map[string]any)["tree"].([]any)[0].(map[string]any)
@@ -354,7 +382,9 @@ func TestNativeBranchAndCompactRoutes(t *testing.T) {
 	}
 	fork := post(branch, prefix+`"action":"fork","entryId":"u"}`, 200)
 	clone := post(branch, prefix+`"action":"clone"}`, 200)
-	if fork["text"] != "hello" || fork["sessionId"] != "branches_fork" || clone["sessionId"] != "branches_clone" || host.SessionStateOf("branches_fork") == nil || host.SessionStateOf("branches_clone").Title != "source name" || driver.peer != peer {
+	if fork["includesTurn"] != false || clone["includesTurn"] != nil || fork["text"] != "hello" ||
+		fork["sessionId"] != "branches_fork" || clone["sessionId"] != "branches_clone" ||
+		host.SessionStateOf("branches_fork") == nil || host.SessionStateOf("branches_clone").Title != "source name" || driver.peer != peer {
 		t.Fatal(fork, clone)
 	}
 	if _, _, err := host.PromptWithOpts(t.Context(), id, []capri.ContentBlock{{"type": "text", "text": "busy"}}, capri.PromptOpts{}); err != nil {

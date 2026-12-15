@@ -23,22 +23,21 @@ func TestBranchLocatorSurvivesOnlyOnItsNativePath(t *testing.T) {
 		histEnvelope(source.ID, 3, 0, msgUserChunk("same")),
 		histEnvelope(source.ID, 4, 0, msgAgentChunk("second")),
 	}
-	list := func() []any {
+	list := func() []capri.BranchMessage {
 		writeSessionFile(t, home, source.Cwd, source.ID, lines)
 		result, err := b.Branch(t.Context(), source, "list", "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result.Data["messages"].([]any)
+		return result.Data.Messages
 	}
 	old := list()
 	lines = append(lines, histEnvelope(source.ID, 5, 0, msgRewindMarker(1)), lines[2], lines[3])
 	latest := list()
-	entry := func(rows []any, i int) string { return rows[i].(map[string]any)["entryId"].(string) }
-	if len(latest) != 2 || entry(old, 0) != entry(latest, 0) || entry(old, 1) == entry(latest, 1) {
+	if len(latest) != 2 || old[0].EntryID != latest[0].EntryID || old[1].EntryID == latest[1].EntryID {
 		t.Fatal(old, latest)
 	}
-	for _, id := range []string{"", entry(old, 1), "missing"} {
+	for _, id := range []string{"", old[1].EntryID, "missing"} {
 		if _, err := b.Branch(t.Context(), source, "fork", id); err == nil {
 			t.Fatal("accepted stale entry", id)
 		}
@@ -173,7 +172,7 @@ func TestBranchAnchorRequiresAnUnambiguousNativeOrder(t *testing.T) {
 			}
 		}
 		list, err := b.Branch(t.Context(), source, "list", "")
-		if err != nil || len(list.Data["messages"].([]any)) != 2 {
+		if err != nil || len(list.Data.Messages) != 2 {
 			t.Fatal(list, err)
 		}
 	}

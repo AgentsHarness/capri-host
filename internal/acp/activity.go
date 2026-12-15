@@ -194,7 +194,7 @@ func (b *Bridge) KillActivityTask(ctx context.Context, src protocol.HistorySourc
 	if rows.Partial {
 		return capri.TaskKillResult{}, protocol.ErrConflict
 	}
-	return capri.TaskKillResult{TaskID: id, Outcome: "not_found"}, nil
+	return capri.TaskKillResult{TaskID: id, Outcome: capri.TaskNotFound}, nil
 }
 
 func (b *Bridge) CancelActivitySubagent(ctx context.Context, src protocol.HistorySource, id string) (map[string]any, error) {

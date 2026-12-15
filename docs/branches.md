@@ -53,8 +53,8 @@
 
 | `action` | 能力 | 请求与 `result` |
 | --- | --- | --- |
-| `list` | `fork` | `messages[]` 含 `entryId`、`text`。预览最多 180 个 Unicode 字符 |
-| `tree` | `branchTree` | `leafId` 和扁平 `tree[]`，每项为 `entryId`、`role`、`text`、`label`、`depth`、`leaf`、`forkable`。只保留短预览和节点关系，工具仅显示名称 |
+| `list` | `fork` | `messages[]` 含 `entryId`、`text` 和可选展示序号 `index`。预览最多 180 个 Unicode 字符 |
+| `tree` | `branchTree` | `leafId` 和扁平 `tree[]`，每项含 `entryId`、`role`、`text`、`depth`、`leaf`、`forkable`，可附 `label` 和展示序号 `index`。只保留短预览和节点关系，工具仅显示名称 |
 | `clone` | `clone` | 返回新 `sessionId`、`cwd`、`runtimeId` |
 | `fork` | `fork` | 仅此动作携带 `entryId`，取自列表、可选树节点或历史信封 `branchEntryId`。除新会话字段外返回 `includesTurn`。为 `false` 时另给完整 `text` 回填草稿 |
 
@@ -94,7 +94,7 @@
 
 历史兼容由驱动处理。Pi 和 Grok 按各自的原生记录恢复历史，Host 依据索引、名册或 `protocol.SessionIDMatcher` 解析归属。离线历史没有明确归属时，至多一个 `protocol.OpaqueSessionStore` 可以接管。多个驱动同时认领同一 ID 时返回 409。
 
-普通驱动沿用 `Driver` 和 `Peer`，按需实现 `protocol.Brancher` 并声明各动作。查询通过 `BranchResult.Data` 提供 `messages` 或带 `entry`、`children` 的树和 `leafId`。创建操作须保护源文件和当前选中会话，返回可独立恢复的 `DiscoveredSession`，含按现有索引规则生成的公开 ID、独立 `NativeID`、相同 `Cwd`、独立的绝对路径 `File` 及实际正字节数 `Limit`。可用 `NativeHistory`、`NativeMetadata` 提供原生回放和校验。使用非文件存储的普通驱动需要先扩展 Host 索引和恢复契约。实现 `protocol.SessionStore` 的驱动自行管理名册、原生标识和生命周期，派生后 Host 核对子会话仍归同一驱动。原地回退和带历史工作树分别实现 `Rewinder`、`WorktreeResumer`，在提供者内部重新核实定位、权限范围、变更结果和恢复边界。
+普通驱动沿用 `Driver` 和 `Peer`，按需实现 `protocol.Brancher` 并声明各动作。驱动将原生查询结果投影为 `wire/session.BranchResult`，通过 `protocol.BranchResult.Data` 返回。`list` 提供 `BranchMessage` 预览列表，`tree` 提供扁平的 `BranchNode` 列表和 `leafId`。两种查询在没有记录时均返回空数组。创建操作须保护源文件和当前选中会话，返回可独立恢复的 `DiscoveredSession`，含按现有索引规则生成的公开 ID、独立 `NativeID`、相同 `Cwd`、独立的绝对路径 `File` 及实际正字节数 `Limit`。可用 `NativeHistory`、`NativeMetadata` 提供原生回放和校验。使用非文件存储的普通驱动需要先扩展 Host 索引和恢复契约。实现 `protocol.SessionStore` 的驱动自行管理名册、原生标识和生命周期，派生后 Host 核对子会话仍归同一驱动。原地回退和带历史工作树分别实现 `Rewinder`、`WorktreeResumer`，在提供者内部重新核实定位、权限范围、变更结果和恢复边界。
 
 ## 复现验证
 

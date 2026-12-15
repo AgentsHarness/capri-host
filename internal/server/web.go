@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // webDist 是 capri-fe 的生产构建产物（index.html + 内容哈希的 assets），
@@ -61,8 +63,8 @@ func serveEmbedded(w http.ResponseWriter, r *http.Request, name string) bool {
 func isAPIOrLivePath(p string) bool {
 	return strings.HasPrefix(p, "/api/") ||
 		p == "/api" ||
-		p == "/events" ||
-		strings.HasPrefix(p, "/events/")
+		p == capri.EventsPath ||
+		strings.HasPrefix(p, capri.EventsPath+"/")
 }
 
 // handleWeb 服务嵌入的 capri-fe SPA：

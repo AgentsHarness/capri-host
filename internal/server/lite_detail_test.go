@@ -246,3 +246,24 @@ func mustMarshalLite(t *testing.T, v any) string {
 	}
 	return string(raw)
 }
+
+func TestSessionUpdatesDetailEmptyPage(t *testing.T) {
+	home, sid := liteDetailSession(t)
+	for _, detail := range []string{"full", "lite", "meta"} {
+		body := `{"sessionId":"` + sid + `","cwd":"/ws","offset":100,"detail":"` + detail + `"}`
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(liteDetailBody(t, home, sid, body), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if detail == "meta" {
+			if _, ok := fields["updates"]; ok {
+				t.Error("metadata-only response included updates")
+			}
+		} else if string(fields["updates"]) != "[]" {
+			t.Errorf("%s must return an empty array, got %s", detail, fields["updates"])
+		}
+		if detail != "full" && string(fields["omittedBytes"]) != "0" {
+			t.Errorf("%s must report zero omitted bytes, got %s", detail, fields["omittedBytes"])
+		}
+	}
+}

@@ -15,7 +15,7 @@ func TestPiBranchEmptySession(t *testing.T) {
 	driver := Driver{Bin: filepath.Join(t.TempDir(), "must-not-start")}
 	for _, action := range []string{"list", "tree"} {
 		result, err := driver.Branch(t.Context(), protocol.HistorySource{}, action, "")
-		if err != nil || result.Session != nil || result.Data == nil {
+		if err != nil || result.Session != nil || action == "list" && result.Data.Messages == nil || action == "tree" && result.Data.Tree == nil {
 			t.Fatal(action, result, err)
 		}
 	}

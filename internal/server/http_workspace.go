@@ -80,8 +80,8 @@ func (s *Server) registerWorkspaceRoutes(mux *http.ServeMux) {
 	}
 	register("POST "+capri.WorkspaceContentPath, 5*time.Second, searchContent)
 	register("POST "+capri.WorkspaceSearchPath, 1500*time.Millisecond, searchWorkspace)
-	register("POST /api/workspace/git/status", 4*time.Second, workspaceGitStatus)
-	register("POST /api/workspace/git/diff", 4*time.Second, workspaceGitDiff)
+	register("POST "+capri.WorkspaceGitStatusPath, 4*time.Second, workspaceGitStatus)
+	register("POST "+capri.WorkspaceGitDiffPath, 4*time.Second, workspaceGitDiff)
 }
 
 func (s *Server) openWorkspace(body workspaceRequest) (*os.Root, error) {

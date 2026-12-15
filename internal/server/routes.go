@@ -50,23 +50,23 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	})
 	// Hub link: read the pairing/connection state, and pair at runtime with
 	// a code read off the hub. See http_hub.go.
-	mux.HandleFunc("GET /api/hub/state", s.handleHubState)
-	mux.HandleFunc("POST /api/hub/pair", s.handleHubPair)
+	mux.HandleFunc("GET "+capri.HubStatePath, s.handleHubState)
+	mux.HandleFunc("POST "+capri.HubPairPath, s.handleHubPair)
 	// Use a hub this host has already paired with, no code needed.
-	mux.HandleFunc("POST /api/hub/reuse", s.handleHubReuse)
+	mux.HandleFunc("POST "+capri.HubReusePath, s.handleHubReuse)
 	// Disconnect from the hub, switching back to local mode.
-	mux.HandleFunc("POST /api/hub/disconnect", s.handleHubDisconnect)
+	mux.HandleFunc("POST "+capri.HubDisconnectPath, s.handleHubDisconnect)
 	// Host identity: the display name lives in the bridge and the hub
 	// registry, so only this process can change it. See http_hub.go.
-	mux.HandleFunc("POST /api/host/rename", s.handleHostRename)
+	mux.HandleFunc("POST "+capri.HostRenamePath, s.handleHostRename)
 	// Host configuration read and update.
-	mux.HandleFunc("GET /api/host/performance", s.handleHostPerformance)
+	mux.HandleFunc("GET "+capri.HostPerformancePath, s.handleHostPerformance)
 	mux.HandleFunc("GET "+capri.HostConfigPath, s.handleGetHostConfig)
 	mux.HandleFunc("POST "+capri.HostConfigPath, s.handlePostHostConfig)
 	mux.HandleFunc("POST "+capri.DetectRuntimePath, s.handleDetectRuntime)
 	// Graceful stop, for the supervisor process that spawned this host.
-	mux.HandleFunc("POST /api/host/quit", s.handleHostQuit)
-	mux.HandleFunc("GET /api/probe", s.handleProbe)
+	mux.HandleFunc("POST "+capri.HostQuitPath, s.handleHostQuit)
+	mux.HandleFunc("GET "+capri.ProbePath, s.handleProbe)
 	mux.HandleFunc("POST "+capri.PromptPath, s.handlePrompt)
 	mux.HandleFunc("POST "+capri.CancelPath, s.handleCancel)
 	mux.HandleFunc("POST "+capri.RespondPath, s.handleClientResponse)
@@ -86,8 +86,8 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.RenamePath, s.handleSessionRename)
 	mux.HandleFunc("POST "+capri.InfoPath, s.handleSessionInfo)
 	mux.HandleFunc("POST "+capri.DeletePath, s.handleSessionDelete)
-	mux.HandleFunc("POST /api/shell", s.handleShell)
-	mux.HandleFunc("GET /api/hosts", s.handleHosts)
+	mux.HandleFunc("POST "+capri.ShellPath, s.handleShell)
+	mux.HandleFunc("GET "+capri.HostsPath, s.handleHosts)
 	mux.HandleFunc("POST "+capri.ResumePath, s.handleSessionResume)
 	mux.HandleFunc("POST "+capri.ClosePath, s.handleSessionClose)
 	mux.HandleFunc("POST "+capri.WorkspacesPath, s.handleSessionSummariesWorkspaceList)

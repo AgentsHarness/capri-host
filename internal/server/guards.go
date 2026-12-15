@@ -1,7 +1,6 @@
 package server
 
 import (
-	"github.com/AgentsHarness/capri-host/internal/config"
 	"net"
 	"net/http"
 	"net/url"
@@ -9,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/config"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── Host and browser-origin guards ────────────────────────────────────
@@ -236,9 +238,9 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 // this browser holds also open this host" with its 200/401.
 func authRequiredForPath(path string) bool {
 	if strings.HasPrefix(path, "/api/") {
-		return path != "/api/hosts"
+		return path != capri.HostsPath
 	}
-	return path == "/events"
+	return path == capri.EventsPath
 }
 
 // authAttemptLimiter throttles failed inbound token attempts per client IP.

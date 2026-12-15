@@ -243,12 +243,12 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$TEST_DIR" GROK_HOME="$TEST_DIR/.g
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := list.Data["messages"].([]any)
+	rows := list.Data.Messages
 	if len(rows) != 3 {
 		t.Fatal(rows)
 	}
 	tail, err := b.localUpdatesPage(id, cwd, SessionUpdatesOpts{TurnIndex: new(1)})
-	if err != nil || tail.Updates[0].(map[string]any)["branchEntryId"] != rows[2].(map[string]any)["entryId"] {
+	if err != nil || tail.Updates[0].(map[string]any)["branchEntryId"] != rows[2].EntryID {
 		t.Fatal(tail, err)
 	}
 	ids := []string{id}
@@ -256,10 +256,10 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$TEST_DIR" GROK_HOME="$TEST_DIR/.g
 		action, entry := "clone", ""
 		if i < 3 {
 			action = "fork"
-			entry = rows[i].(map[string]any)["entryId"].(string)
+			entry = rows[i].EntryID
 		}
 		child, err := b.Branch(ctx, source, action, entry)
-		if err != nil || child.Data["warning"] != nil || child.Session == nil {
+		if err != nil || child.Data.Warning != "" || child.Session == nil {
 			t.Fatal(i, child, err)
 		}
 		ids = append(ids, child.Session.ID)

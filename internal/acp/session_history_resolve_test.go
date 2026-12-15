@@ -39,7 +39,7 @@ func TestSessionUpdatesReplacedFileInvalidatesPreviewsAndAnchors(t *testing.T) {
 		t.Fatal(err)
 	}
 	anchor := page.Updates[0].(map[string]any)["branchEntryId"]
-	if anchor == first.Updates[0].(map[string]any)["branchEntryId"] || anchor != list.Data["messages"].([]any)[0].(map[string]any)["entryId"] {
+	if anchor == first.Updates[0].(map[string]any)["branchEntryId"] || anchor != list.Data.Messages[0].EntryID {
 		t.Fatal("branch locator does not match native prompt", anchor, list.Data)
 	}
 }

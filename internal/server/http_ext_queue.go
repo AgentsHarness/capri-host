@@ -57,10 +57,7 @@ func (s *Server) queueNotify(w http.ResponseWriter, r *http.Request, action stri
 }
 
 func (s *Server) handleInterject(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		capri.QueueRequest
-		Text string `json:"text"`
-	}
+	var body capri.InterjectRequest
 	if !readBody(w, r, &body) {
 		return
 	}

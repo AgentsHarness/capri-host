@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"os"
-	"slices"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -86,34 +85,4 @@ func (path branchPath) history(leaf string) [][32]byte {
 		leaf = entry.parent
 	}
 	return chain
-}
-
-func (path branchPath) project(result object, action string) {
-	if action == "list" {
-		result["messages"] = slices.DeleteFunc(stdio.List(result["messages"]), func(raw any) bool {
-			row := stdio.Map(raw)
-			return !path.entries[stdio.Text(row["entryId"])].user || stdio.Text(row["text"]) == ""
-		})
-		return
-	}
-	result["leafId"] = path.leaf
-	pending := []object{result}
-	for len(pending) > 0 {
-		parent := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		key := "children"
-		if parent["tree"] != nil {
-			key = "tree"
-		}
-		parent[key] = slices.DeleteFunc(stdio.List(parent[key]), func(raw any) bool {
-			node := stdio.Map(raw)
-			id := stdio.Text(stdio.Map(node["entry"])["id"])
-			if _, found := path.entries[id]; !found {
-				return true
-			}
-			node["forkable"] = path.entries[id].user
-			pending = append(pending, node)
-			return false
-		})
-	}
 }

@@ -14,7 +14,7 @@ type sessionCompactor interface {
 }
 
 type sessionBrancher interface {
-	Branch(context.Context, capri.BranchRequest) (map[string]any, error)
+	Branch(context.Context, capri.BranchRequest) (capri.BranchResult, error)
 }
 
 func (s *Server) registerBranchRoutes(mux *http.ServeMux) {
@@ -25,15 +25,8 @@ func (s *Server) registerBranchRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SessionID    string `json:"sessionId"`
-		Instructions string `json:"customInstructions"`
-	}
-	if readJSON(r, &body) != nil {
-		writeProtocolError(w, protocol.ErrInvalid)
-		return
-	}
-	if strings.TrimSpace(body.SessionID) == "" {
+	var body capri.CompactRequest
+	if readJSON(r, &body) != nil || strings.TrimSpace(body.SessionID) == "" {
 		writeProtocolError(w, protocol.ErrInvalid)
 		return
 	}
@@ -42,7 +35,7 @@ func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
 		writeProtocolError(w, protocol.ErrUnsupported)
 		return
 	}
-	result, err := controller.CompactSession(context.WithoutCancel(r.Context()), body.SessionID, body.Instructions)
+	result, err := controller.CompactSession(context.WithoutCancel(r.Context()), body.SessionID, body.CustomInstructions)
 	if err != nil {
 		writeAgentError(w, "session/compact", err)
 		return
@@ -62,7 +55,7 @@ func (s *Server) handleSessionBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if body.Action == "clone" || body.Action == "fork" {
+	if body.Action == capri.BranchActionClone || body.Action == capri.BranchActionFork {
 		ctx = context.WithoutCancel(ctx)
 	}
 	result, err := controller.Branch(ctx, body)
@@ -71,23 +64,17 @@ func (s *Server) handleSessionBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch body.Action {
-	case "tree":
-		nodes, _ := result["tree"].([]any)
-		leaf, _ := result["leafId"].(string)
-		rows := branchTreeRows(nodes, leaf, result["canFork"] == true)
-		result = map[string]any{"tree": rows, "leafId": leaf}
-	case "list":
-		raw, _ := result["messages"].([]any)
-		messages := make([]capri.BranchMessage, 0, len(raw))
-		for _, v := range raw {
-			row, _ := v.(map[string]any)
-			id, _ := row["entryId"].(string)
-			text, _ := row["text"].(string)
-			if id != "" {
-				messages = append(messages, capri.BranchMessage{EntryID: id, Text: branchPreview(text)})
-			}
+	case capri.BranchActionList:
+		if result.Messages == nil {
+			result.Messages = []capri.BranchMessage{}
 		}
-		result = map[string]any{"messages": messages}
+	case capri.BranchActionTree:
+		if result.Tree == nil {
+			result.Tree = []capri.BranchNode{}
+		}
+		if result.LeafID == nil {
+			result.LeafID = new("")
+		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "result": result})
 }
@@ -99,10 +86,12 @@ func (s *Server) handleSessionRewind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "list":
-	case "preview", "execute":
+	case capri.RewindActionList:
+	case capri.RewindActionPreview, capri.RewindActionExecute:
 		files := req.Mode == capri.FilesOnly || req.Mode == capri.ConversationAndFiles
-		if req.EntryID == "" || !files && req.Mode != capri.ConversationOnly || req.Action == "preview" && !files || req.Action == "execute" && (!req.Confirmed || files && req.PreviewID == "") {
+		if req.EntryID == "" || !files && req.Mode != capri.ConversationOnly ||
+			req.Action == capri.RewindActionPreview && !files ||
+			req.Action == capri.RewindActionExecute && (!req.Confirmed || files && req.PreviewID == "") {
 			writeProtocolError(w, protocol.ErrInvalid)
 			return
 		}
@@ -119,7 +108,7 @@ func (s *Server) handleSessionRewind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if req.Action == "execute" {
+	if req.Action == capri.RewindActionExecute {
 		ctx = context.WithoutCancel(ctx)
 	}
 	result, err := controller.Rewind(ctx, req)
@@ -127,9 +116,8 @@ func (s *Server) handleSessionRewind(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, "session/rewind", err)
 		return
 	}
-	if req.Action == "list" && len(result.Points) == 0 {
-		writeJSON(w, 200, map[string]any{"ok": true, "result": map[string]any{"points": []any{}}})
-		return
+	if req.Action == capri.RewindActionList && result.Points == nil {
+		result.Points = []capri.RewindPoint{}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "result": result})
 }

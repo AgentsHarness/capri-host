@@ -107,49 +107,22 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, "session/updates", err)
 		return
 	}
-	out := map[string]any{
-		"ok":         true,
-		"sessionId":  body.SessionID,
-		"totalCount": page.TotalCount,
-		"hasMore":    page.HasMore,
+	out := capri.UpdatesResponse{
+		OK: true, SessionID: body.SessionID, UpdatesPage: page,
+		Projected: page.Projected, Streamed: body.Stream,
 	}
-	// Include an explicit null when the session has no current goal.
-	out["goal"] = nil
 	if engine, err := s.goals(body.Target, "", false, false); err == nil {
 		if goal, err := engine.GoalStatus(body.SessionID); err == nil {
-			out["goal"] = goal
+			out.Goal = goal
 		}
 	}
-	// Meta pages omit updates, distinguishing them from empty histories.
-	if page.Projected != capri.DetailMeta {
-		out["updates"] = page.Updates
+	if page.Projected == capri.DetailMeta {
+		out.Updates = nil
+	} else if out.Updates == nil {
+		out.Updates = []any{}
 	}
 	if page.Projected != "" {
-		out["projected"] = page.Projected
-		out["omittedBytes"] = page.OmittedBytes
-	}
-	// promptStarts: pass through so FE can page history one user-turn at a
-	// time (see chat.ts previousTurnWindow). Omit when empty — older agents
-	// and pure offset/limit pages never set it.
-	if len(page.PromptStarts) > 0 {
-		out["promptStarts"] = page.PromptStarts
-	}
-	// promptPreviews：与 promptStarts 平行的轮次首行预览（用户消息目录用，
-	// 本地归一化路径才有）。
-	if len(page.PromptPreviews) > 0 {
-		out["promptPreviews"] = page.PromptPreviews
-	}
-	// btw：/btw 侧问回放记录（本地归一化路径才有；见 SessionBtw）。
-	if len(page.Btw) > 0 {
-		out["btw"] = page.Btw
-	}
-	if body.Stream {
-		// stream=true: the agent does not return the updates in this
-		// response — the real data arrives as session_updates_chunk SSE
-		// notifications. Mark the response so the FE knows this is the
-		// stream ack (updates is empty by design); totalCount/hasMore are
-		// still meaningful from the stream start.
-		out["streamed"] = true
+		out.OmittedBytes = &page.OmittedBytes
 	}
 	writeJSON(w, 200, out)
 }

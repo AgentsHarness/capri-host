@@ -84,7 +84,7 @@ func (b *Bridge) Rewind(ctx context.Context, req capri.RewindRequest) (capri.Rew
 	if err != nil {
 		return out, err
 	}
-	if req.Action == "list" {
+	if req.Action == capri.RewindActionList {
 		out.Points = points
 		return out, nil
 	}
@@ -117,7 +117,9 @@ func (b *Bridge) rewindRPC(ctx context.Context, id string, index int, mode strin
 func (b *Bridge) applyRewind(ctx context.Context, source protocol.HistorySource, point capri.RewindPoint, req capri.RewindRequest) (capri.RewindResult, error) {
 	var out capri.RewindResult
 	files := req.Mode == capri.FilesOnly || req.Mode == capri.ConversationAndFiles
-	if req.Action != "execute" && req.Action != "preview" || req.Action == "execute" && !req.Confirmed || !files && (req.Mode != capri.ConversationOnly || req.Action == "preview") {
+	if req.Action != capri.RewindActionExecute && req.Action != capri.RewindActionPreview ||
+		req.Action == capri.RewindActionExecute && !req.Confirmed ||
+		!files && (req.Mode != capri.ConversationOnly || req.Action == capri.RewindActionPreview) {
 		return out, protocol.ErrInvalid
 	}
 	out.Mode, out.TargetPromptIndex = req.Mode, &point.Index
@@ -143,7 +145,7 @@ func (b *Bridge) applyRewind(ctx context.Context, source protocol.HistorySource,
 		if err := plan.preview(preview, point.EntryID, &out); err != nil {
 			return out, err
 		}
-		if req.Action == "preview" {
+		if req.Action == capri.RewindActionPreview {
 			return out, nil
 		}
 		if req.PreviewID != out.PreviewID || len(out.Conflicts) > 0 && !req.ConfirmConflicts {

@@ -4,7 +4,7 @@
 
 在「设置 → 高级 → 高级功能」打开当前运行时支持的代理、人格、记忆和目标。`host.goal` 可独立提供会话目标。`/agents`、`/personas`、`/memory`、`/dream`、`/flush`、`/remember`、`/goal` 在默认 `/` 列表和 `/help` 中收起。输入部分命令名可搜索，完整命令可直接执行。驱动已声明但拒绝的操作保留命令名及别名。其他驱动可以发布自己的同名原生命令。运行中的目标和待答卡仍在会话中显示。
 
-前端的 `store/chat/runtimeFeatures.ts` 定义可选功能，`store/chat/providers/grok.ts` 绑定权限键和具体操作。专属命令位于 `commands/grok`，专属请求通过 `transport.providers.grok` 发送。打开面板和执行命令时均核对当前设备、运行时及会话权限。
+前端的 `store/chat/runtimeFeatures.ts` 定义可选功能，`store/chat/providers/grok.ts` 绑定权限键和具体操作。专属命令位于 `commands/grok`，专属请求通过 `transport.providers.grok` 发送。面板和通用操作通过 `store/chat/extensions.ts` 的 `feature` 查询可用功能，读取、管理、MCP 认证、调用与资源访问分别核权。跨异步步骤的操作用 `currentFeature` 再次核对设备、运行时、会话和权限。
 
 | 归属 | 声明与依赖 | 使用位置和行为 |
 | --- | --- | --- |

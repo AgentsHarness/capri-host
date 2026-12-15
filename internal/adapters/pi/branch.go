@@ -15,21 +15,22 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // Even opening a Pi session can migrate entries or append missing settings.
 // Run branch operations on a private snapshot, never the live peer or file.
-func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, action, entryID string) (protocol.BranchResult, error) {
+func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, action capri.BranchAction, entryID string) (protocol.BranchResult, error) {
 	var out protocol.BranchResult
 	command := object{}
 	switch action {
-	case "list":
+	case capri.BranchActionList:
 		command["type"] = "get_fork_messages"
-	case "tree":
+	case capri.BranchActionTree:
 		command["type"] = "get_tree"
-	case "clone":
+	case capri.BranchActionClone:
 		command["type"] = "clone"
-	case "fork":
+	case capri.BranchActionFork:
 		command["type"], command["entryId"] = "fork", entryID
 	default:
 		return out, protocol.ErrInvalid
@@ -44,10 +45,11 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 	}
 	if source.Limit == 0 {
 		switch action {
-		case "list":
-			out.Data = object{"messages": []any{}}
-		case "tree":
-			out.Data = object{"tree": []any{}, "leafId": nil}
+		case capri.BranchActionList:
+			out.Data.Messages = []capri.BranchMessage{}
+		case capri.BranchActionTree:
+			out.Data.Tree = []capri.BranchNode{}
+			out.Data.LeafID = new("")
 		default:
 			return out, fmt.Errorf("%w，请先保存一轮对话", protocol.ErrConflict)
 		}
@@ -66,11 +68,11 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 	if err != nil {
 		return out, err
 	}
-	if path.legacy && action != "clone" {
+	if path.legacy && action != capri.BranchActionClone {
 		return out, fmt.Errorf("%w，旧版 Pi 历史缺少稳定的节点 ID，请先完整复制后再选择分叉点", protocol.ErrConflict)
 	}
 	leaf := path.leaf
-	if action == "fork" {
+	if action == capri.BranchActionFork {
 		node := path.entries[entryID]
 		if !node.user {
 			return out, protocol.ErrInvalid
@@ -100,20 +102,24 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 	}
 	result, err := client.Call(ctx, command)
 	if err != nil {
-		if action == "fork" && strings.Contains(err.Error(), "Invalid entry ID for forking") {
+		if action == capri.BranchActionFork && strings.Contains(err.Error(), "Invalid entry ID for forking") {
 			return out, fmt.Errorf("%w，分支起点不是有效的用户消息", protocol.ErrInvalid)
 		}
 		return out, err
 	}
-	if action == "list" || action == "tree" {
-		path.project(result, action)
-		out.Data = result
+	switch action {
+	case capri.BranchActionList:
+		out.Data.Messages = path.branchMessages(stdio.List(result["messages"]))
+		return out, nil
+	case capri.BranchActionTree:
+		out.Data.Tree = path.branchTreeRows(stdio.List(result["tree"]))
+		out.Data.LeafID = new(path.leaf)
 		return out, nil
 	}
 	if result["cancelled"] != false {
 		return out, fmt.Errorf("%w，Pi 已取消分支操作", protocol.ErrConflict)
 	}
-	if action == "fork" && stdio.Text(result["text"]) == "" {
+	if action == capri.BranchActionFork && stdio.Text(result["text"]) == "" {
 		return out, protocol.ErrInvalid
 	}
 	state, err = client.Call(ctx, object{"type": "get_state"})
@@ -153,8 +159,8 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 	// Discovery hashes the native header; the host keeps its original workspace alias.
 	child.Cwd = source.Cwd
 	out.Session = &child
-	if action == "fork" {
-		out.Data = object{"text": stdio.Text(result["text"])}
+	if action == capri.BranchActionFork {
+		out.Data.Text = new(stdio.Text(result["text"]))
 	}
 	return out, nil
 }
