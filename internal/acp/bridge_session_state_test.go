@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -248,13 +249,17 @@ func TestCurrentModeUpdateSnakeCaseAndModeState(t *testing.T) {
 	}
 }
 
-func TestAvailableCommandsUpdateForwardsAvailableCommands(t *testing.T) {
+func TestAvailableCommandsUpdatePublishesPublicCommands(t *testing.T) {
 	b, _ := metaReadyBridge(t)
 	ch, unsub := b.Subscribe()
 	defer unsub()
 
-	cmds := []any{map[string]any{"name": "deploy", "description": "deploy", "input": map[string]any{"hint": "env"},
-		"_meta": map[string]any{"qualifiedName": "user:deploy", "path": "/private", "body": "private"}}}
+	cmds := []any{
+		map[string]any{"name": "deploy", "description": "deploy", "input": map[string]any{"hint": "env"},
+			"aliases": []any{"ship", "/private/path"}, "_meta": map[string]any{"qualifiedName": "user:deploy", "scope": "user", "path": "/private", "body": "private"}},
+		map[string]any{"name": "daily", "input": "time", "_meta": map[string]any{"workflowPath": "/private/workflow"}},
+		map[string]any{"name": "bad --arg"},
+	}
 	b.handleSessionUpdate(map[string]any{
 		kSessionID: "s1",
 		kUpdate: map[string]any{
@@ -266,13 +271,13 @@ func TestAvailableCommandsUpdateForwardsAvailableCommands(t *testing.T) {
 	if ev[kType] != "commands_update" {
 		t.Fatalf("type = %v, want commands_update", ev[kType])
 	}
-	got, _ := ev[kCommands].([]any)
-	if len(got) != 1 {
-		t.Fatalf("commands = %v, want [{name:deploy}]", ev[kCommands])
+	want := []protocol.Command{
+		{Name: "deploy", Description: "deploy", Source: "skill", ID: "skill:user:deploy", Aliases: []string{"ship"},
+			ArgHint: "env", Invocation: "/deploy", QualifiedName: "user:deploy", Scope: "user"},
+		{Name: "daily", Source: "workflow", ID: "workflow:daily", ArgHint: "time", Invocation: "/daily"},
 	}
-	row, _ := got[0].(map[string]any)
-	if row["name"] != "deploy" || row["qualifiedName"] != "user:deploy" || row["source"] != "skill" || row["_meta"] != nil || row["input"].(map[string]any)["hint"] != "env" {
-		t.Errorf("unexpected command projection: %v", row)
+	if !reflect.DeepEqual(ev[kCommands], want) {
+		t.Errorf("unexpected command projection: %#v", ev[kCommands])
 	}
 }
 

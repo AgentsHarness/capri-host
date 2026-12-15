@@ -45,8 +45,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+capri.StatusPath, s.handleStatus)
 	mux.HandleFunc("POST "+capri.RuntimeModelsPath, s.handleRuntimeModels)
 	mux.HandleFunc("GET "+capri.RuntimesPath, func(w http.ResponseWriter, r *http.Request) {
-		status := s.bridge.Snapshot()
-		writeJSON(w, 200, map[string]any{"capabilityVersion": capri.CapabilityVersion, "workspace": s.workspaceCapabilities(), "runtimes": status.Runtimes, "defaultRuntimeId": status.DefaultRuntimeID})
+		writeJSON(w, http.StatusOK, s.deviceSnapshot().RuntimeCatalog)
 	})
 	// Hub link: read the pairing/connection state, and pair at runtime with
 	// a code read off the hub. See http_hub.go.

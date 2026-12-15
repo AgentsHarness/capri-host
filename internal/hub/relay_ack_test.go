@@ -11,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
-
 	"github.com/AgentsHarness/capri-hub/wire"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // relayAckFrame builds an hb carrying the hub's relay ack table.
@@ -252,7 +251,7 @@ func TestRelayLaneKeepsControlResponsive(t *testing.T) {
 
 	// While the chunk is parked, a status change must still reach the hub on
 	// the control plane.
-	bridge.setStatus(acp.Status{Ready: true, Busy: true})
+	bridge.setStatus(capri.Status{HostSnapshot: capri.HostSnapshot{Ready: true, Busy: true}})
 	c.notifyStatus()
 	deadline := time.Now().Add(2 * time.Second)
 	for {

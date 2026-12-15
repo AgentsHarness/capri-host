@@ -141,6 +141,70 @@ func cloneAny(v any) any {
 	}
 }
 
+// Normalize native preferences here so shared status consumers only see
+// the driver-independent version and display flag.
+func agentDisplay(info, auth map[string]any) *session.AgentDisplay {
+	meta, _ := info["_meta"].(map[string]any)
+	version, _ := meta["agentVersion"].(string)
+	show, ok := auth["show_resolved_model"].(bool)
+	if !ok {
+		show, ok = auth["showResolvedModel"].(bool)
+	}
+	if version == "" && !ok {
+		return nil
+	}
+	display := &session.AgentDisplay{Version: version}
+	if ok {
+		display.ShowResolvedModel = &show
+	}
+	return display
+}
+
+// The session selection wins, including an explicitly empty catalog. Only the
+// model fields of the process-wide initialize response can fill a missing one.
+func initialModels(info map[string]any) any {
+	meta, _ := info[kMeta].(map[string]any)
+	for _, candidate := range []any{meta["modelState"], info["modelState"], info["models"], info} {
+		m, _ := candidate.(map[string]any)
+		current := modelText(m, "currentModelId", "current_model_id", "current", "modelId", "modelName", "model")
+		rows, ok := m["availableModels"].([]any)
+		if !ok {
+			rows, ok = m["available_models"].([]any)
+		}
+		if current == "" && !ok {
+			continue
+		}
+		out := map[string]any{}
+		if current != "" {
+			out["currentModelId"] = current
+		}
+		if ok {
+			out["availableModels"] = cloneAny(rows)
+		}
+		if effort := modelText(m, "reasoningEffort", "reasoning_effort", "currentReasoningEffort"); effort != "" {
+			out["reasoningEffort"] = effort
+		}
+		return out
+	}
+	return nil
+}
+
+// Copy the mutable session state before releasing b.mu. All activation paths
+// and the HTTP snapshot use this same view, including a boot with no session.
+func (b *Bridge) readySnapshotLocked(row *SessionState) session.ReadySnapshot {
+	out := session.ReadySnapshot{HostID: b.hostID, HostName: b.hostName, AgentDisplay: agentDisplay(b.agentInfo, b.authMeta)}
+	if row != nil {
+		out.SessionID, out.Cwd = row.SessionID, row.Cwd
+		out.Models = cloneAny(row.models)
+		out.Modes = cloneAny(row.modes)
+		out.ConfigOptions = cloneAny(row.configOpts)
+	}
+	if out.Models == nil {
+		out.Models = initialModels(b.agentInfo)
+	}
+	return out
+}
+
 func (b *Bridge) Snapshot() Status {
 	b.clientReqMu.Lock()
 	defer b.clientReqMu.Unlock()
@@ -157,10 +221,10 @@ func (b *Bridge) Snapshot() Status {
 		pending = append(pending, cr.pending(key.(string)))
 		return true
 	})
-	roster := make([]session.SessionState, 0, len(b.sessions))
+	roster := make([]session.SessionSnapshot, 0, len(b.sessions))
 	busy := false
 	for _, s := range b.sessions {
-		roster = append(roster, s.public())
+		roster = append(roster, s.public().Snapshot())
 		if s.Busy {
 			busy = true
 		}
@@ -173,14 +237,8 @@ func (b *Bridge) Snapshot() Status {
 		return roster[i].CreatedAt > roster[j].CreatedAt
 	})
 	act := b.activeSessionLocked()
-	var sid, cwd string
-	var modes, configOpts, models, sessionMeta any
+	var sessionMeta any
 	if act != nil {
-		sid = act.SessionID
-		cwd = act.Cwd
-		modes = cloneAny(act.modes)
-		configOpts = cloneAny(act.configOpts)
-		models = cloneAny(act.models)
 		sessionMeta = cloneAny(act.sessionMeta)
 	}
 	// AuthMeta/SessionMeta 是 any 字段：有类型的 nil map 装进 any 后
@@ -190,32 +248,26 @@ func (b *Bridge) Snapshot() Status {
 		authMeta = b.authMeta
 	}
 	return Status{
-		// ready 对外的含义是「agent 可用」，与 idle_unload 的判据一致。
-		// b.ready 只在会话建立/加载后置位，boot 完成但一台会话都没有时
-		// 恒为 false——只报它会让空机在客户端一直停在「连接中/启动中」。
-		Ready:             b.ready || b.bootOK,
-		Busy:              busy,
-		Booting:           b.booting,
-		SessionID:         sid,
-		Cwd:               cwd,
-		HostID:            b.hostID,
-		HostName:          b.hostName,
-		HomeDir:           b.homeDir,
-		AgentInfo:         b.agentInfo,
-		AgentCapabilities: b.initAgentCapabilities,
-		AuthMeta:          authMeta,
-		Modes:             modes,
-		ConfigOptions:     configOpts,
-		SessionMeta:       sessionMeta,
-		Models:            models,
-		BootError:         b.bootError,
-		PendingRequests:   pending,
-		Capabilities:      DefaultClientCaps(),
-		Roster:            roster,
-		AgentStartedAt:    b.agentStartedAt,
-		// b.mu is already held (Snapshot locks at entry) — read the field
-		// directly, never via PermissionMode() (it would self-deadlock).
-		PermissionMode: b.permMode,
+		AuthMeta:    authMeta,
+		SessionMeta: sessionMeta,
+		HostSnapshot: session.HostSnapshot{
+			// ready 对外的含义是「agent 可用」，与 idle_unload 的判据一致。
+			// b.ready 只在会话建立/加载后置位，boot 完成但一台会话都没有时
+			// 恒为 false——只报它会让空机在客户端一直停在「连接中/启动中」。
+			Ready:           b.ready || b.bootOK,
+			Busy:            busy,
+			Booting:         b.booting,
+			ReadySnapshot:   b.readySnapshotLocked(act),
+			HomeDir:         b.homeDir,
+			BootError:       b.bootError,
+			PendingRequests: pending,
+			Capabilities:    DefaultClientCaps(),
+			Roster:          roster,
+			AgentStartedAt:  b.agentStartedAt,
+			// b.mu is already held (Snapshot locks at entry) — read the field
+			// directly, never via PermissionMode() (it would self-deadlock).
+			PermissionMode: b.permMode,
+		},
 	}
 }
 
@@ -320,6 +372,8 @@ func (b *Bridge) resetProcessRoster(reason string, expected *exec.Cmd) (string, 
 	b.stdin = nil
 	b.ready = false
 	b.bootOK = false
+	b.agentInfo = nil
+	b.authMeta = nil
 	for _, s := range b.sessions {
 		if s.compact != nil && !s.compact.started.IsZero() {
 			b.publishCompact(s.SessionID, protocol.CompactFailed, map[string]any{"error": reason})

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -114,6 +115,8 @@ func TestNativeCommandAnnouncementOrder(t *testing.T) {
 			native := &grok.Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{Bin: os.Args[0], GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json")}, bus)}
 			host := runtime.New(runtime.Config{Dir: dir, Bus: bus}, native)
 			defer host.Shutdown()
+			ch, unsubscribe := host.Subscribe()
+			defer unsubscribe()
 			s := New(config.Config{}, host)
 			createActiveSessionIn(t, s, dir, "grok")
 			rec := postJSON(t, s, capri.CommandsPath, `{"sessionId":"sess-new"}`)
@@ -145,8 +148,20 @@ func TestNativeCommandAnnouncementOrder(t *testing.T) {
 				if first["name"] != "from-list" {
 					t.Fatal(first)
 				}
-			} else if first["invocation"] != "/check" || first["qualifiedName"] != "team:check" || first["argHint"] != "path" {
+				return
+			}
+			if first["invocation"] != "/check" || first["qualifiedName"] != "team:check" || first["argHint"] != "path" {
 				t.Fatal(first)
+			}
+			// Live and RPC rows must serialize identically. Only the full read adds the disabled skill.
+			ev := waitEvent(t, ch, func(ev capri.Event) bool { return ev["type"] == "commands_update" })
+			raw, err := json.Marshal(ev["commands"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var announced []any
+			if json.Unmarshal(raw, &announced) != nil || ev["sessionId"] != "sess-new" || !reflect.DeepEqual(announced, items[:1]) {
+				t.Fatalf("announcement %s does not match active commands %v", raw, items[:1])
 			}
 		})
 	}

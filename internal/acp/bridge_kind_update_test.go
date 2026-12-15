@@ -13,11 +13,21 @@ import (
 // session_notification（FE 已适配 typed 消费；generic 仅保留给未建模
 // kind 作前向兼容，见 TestUnmodeledKindGenericOnly）。
 func TestSessionUpdateKindTypedOnly(t *testing.T) {
+	// Keep an independent regression fixture for the original pass-through
+	// contract. Losing a catalog flag must not turn a typed update generic.
 	kinds := []string{
-		"diff_review", "subagent_spawned", "image_dropped", "retry_state",
-		"memory_files", "hook_execution", "workflow_updated",
-		"session_summary_generated", "auto_compact_completed", "goal_updated",
-		"last_turn_summary",
+		"diff_review", "retry_state", "auto_compact_started",
+		"auto_compact_completed", "auto_compact_failed", "auto_compact_cancelled",
+		"auto_continue_completed", "memory_flush_started", "memory_flush_completed",
+		"memory_dream_completed", "memory_session_saved", "memory_files",
+		"feedback_request", "relay_sync_status", "auto_recovery_started",
+		"auto_recovery_exhausted", "hook_annotation", "hook_execution",
+		"hook_run_started", "hooks_changed", "plugins_changed", "plugin_updates_installed",
+		"session_status", "session_summary_generated", "session_recap", "session_recap_unavailable",
+		"last_turn_summary", "subagent_spawned", "subagent_progress", "subagent_finished",
+		"scheduled_task_fired", "tool_call_delta_chunk", "image_compressed",
+		"image_dropped", "workflow_updated", "goal_updated",
+		"pending_interaction", "interaction_resolved", "response_started", "reasoning_completed",
 	}
 	for _, kind := range kinds {
 		t.Run(kind, func(t *testing.T) {
@@ -26,6 +36,9 @@ func TestSessionUpdateKindTypedOnly(t *testing.T) {
 			defer unsub()
 			update := map[string]any{"sessionUpdate": kind, "some": "payload"}
 			b.handleSessionUpdate(map[string]any{"sessionId": "s1", "update": update})
+			if count := b.LastSeq(); count != 1 {
+				t.Fatalf("published %d events, want exactly one typed update", count)
+			}
 			ev := <-ch
 			if ev["type"] != kind {
 				t.Fatalf("event type = %v, want %s", ev["type"], kind)
@@ -38,12 +51,6 @@ func TestSessionUpdateKindTypedOnly(t *testing.T) {
 			}
 			if _, ok := ev["meta"]; ok {
 				t.Errorf("typed event must not carry meta without params._meta: %v", ev)
-			}
-			// 单发：无 generic，不得再有第二个事件。
-			select {
-			case extra := <-ch:
-				t.Fatalf("unexpected extra event: %v", extra)
-			case <-time.After(50 * time.Millisecond):
 			}
 		})
 	}

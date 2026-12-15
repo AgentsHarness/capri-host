@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"sync"
@@ -195,10 +196,23 @@ func readActivity(d protocol.Driver, caps map[string]bool, source protocol.Histo
 		agents = append(agents, a)
 	}
 	out.Subagents.Items = agents
+	seen := map[string]bool{}
+	processes := out.Probe.Items[:0]
+	for _, p := range out.Probe.Items {
+		if p.TaskID == "" {
+			out.Probe.Complete = false
+			continue
+		}
+		if !seen[p.TaskID] {
+			seen[p.TaskID] = true
+			processes = append(processes, p)
+		}
+	}
+	out.Probe.Items = processes
 	if out.Probe.Complete && out.Tasks.Complete {
 		detached := []capri.ActivityProcess{}
 		for _, p := range out.Probe.Items {
-			if p.TaskID != "" && !owned[p.TaskID] {
+			if !owned[p.TaskID] {
 				detached = append(detached, p)
 			}
 		}
@@ -208,7 +222,8 @@ func readActivity(d protocol.Driver, caps map[string]bool, source protocol.Histo
 }
 
 func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest, action string) (any, error) {
-	if (action == capri.TaskOutput || action == capri.TaskKill) && req.TaskID == "" {
+	if (action == capri.TaskOutput || action == capri.TaskKill) && req.TaskID == "" ||
+		action == capri.SubagentCancel && req.SubagentID == "" || action == capri.TerminalBackground && req.TerminalID == "" {
 		return nil, protocol.ErrInvalid
 	}
 	if action == capri.SubagentMessage && (req.AgentAddress == "" || len(req.Content) == 0) {
@@ -254,32 +269,38 @@ func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest,
 // Background work may outlive a prompt. Use the attachment generation and
 // publish on the existing task carriers, even between turns.
 func (current *session) activityEvent(event protocol.Event) {
-	update := map[string]any{"sessionUpdate": string(event.Type)}
+	// Use the public activity rows for both the live update and its replay.
+	// Native drivers that own their history retain their own format.
+	var payload any
 	switch event.Type {
 	case protocol.TaskBackgrounded, protocol.TaskCompleted:
 		task := event.Task
 		if task == nil || task.TaskID == "" || task.SessionID != "" && task.SessionID != current.record.ID {
 			return
 		}
-		fields := map[string]any{"task_id": task.TaskID, "command": task.Command, "description": task.Description}
-		if event.Type == protocol.TaskCompleted {
-			if task.Failed {
-				fields["failed"] = true
-			}
-			update["task_snapshot"] = fields
-		} else {
-			maps.Copy(update, fields)
-		}
+		row := *task
+		row.SessionID = current.record.ID
+		row.Running = event.Type == protocol.TaskBackgrounded
+		payload = row
 	case protocol.SubagentSpawned, protocol.SubagentFinished:
 		agent := event.Subagent
 		if agent == nil || agent.SubagentID == "" || agent.ParentSessionID != "" && agent.ParentSessionID != current.record.ID || agent.ChildSessionID == current.record.ID {
 			return
 		}
-		update["subagent_id"], update["child_session_id"] = agent.SubagentID, agent.ChildSessionID
-		update["description"], update["subagent_type"] = agent.Description, agent.SubagentType
-		if event.Type == protocol.SubagentFinished {
-			update["status"] = event.SubagentStatus
-		}
+		row := *agent
+		row.ParentSessionID = current.record.ID
+		payload = row
+	default:
+		return
+	}
+	raw, err := json.Marshal(payload)
+	var update map[string]any
+	if err != nil || json.Unmarshal(raw, &update) != nil {
+		return
+	}
+	update["sessionUpdate"] = string(event.Type)
+	if event.Type == protocol.SubagentFinished {
+		update["status"] = event.SubagentStatus
 	}
 	current.flush()
 	current.appendUpdate(update, time.Now().UnixMilli())

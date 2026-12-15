@@ -77,3 +77,15 @@ func TestStatusRosterOrdering(t *testing.T) {
 		t.Error("Busy should be true when any session is busy")
 	}
 }
+
+func TestAgentDisplayNormalizesPreferences(t *testing.T) {
+	if agentDisplay(nil, nil) != nil {
+		t.Fatal("unexpected empty display")
+	}
+	for _, key := range []string{"show_resolved_model", "showResolvedModel"} {
+		display := agentDisplay(map[string]any{"_meta": map[string]any{"agentVersion": "1.2.3"}}, map[string]any{key: false})
+		if display == nil || display.Version != "1.2.3" || display.ShowResolvedModel == nil || *display.ShowResolvedModel {
+			t.Fatal(display)
+		}
+	}
+}

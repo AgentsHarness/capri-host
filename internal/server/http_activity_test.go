@@ -85,12 +85,32 @@ func TestActivityTaskOnlyDriver(t *testing.T) {
 	}
 	ch, unsub := manager.Subscribe()
 	defer unsub()
+	// A provider action ID and a task ID may coincide, and neither is a child session ID.
+	driver.emit(protocol.Event{Type: protocol.TaskBackgrounded, Task: &capri.ActivityTask{TaskID: "foreign", SessionID: first}})
+	driver.emit(protocol.Event{Type: protocol.SubagentSpawned, Subagent: &capri.ActivitySubagent{SubagentID: "foreign", ParentSessionID: first}})
 	driver.emit(protocol.Event{Type: protocol.TaskBackgrounded, Task: &capri.ActivityTask{TaskID: "same", Command: "work"}})
-	driver.emit(protocol.Event{Type: protocol.TaskCompleted, Task: &capri.ActivityTask{TaskID: "same"}})
-	for _, kind := range []string{"task_backgrounded", "task_completed"} {
+	driver.emit(protocol.Event{Type: protocol.TaskCompleted, Task: &capri.ActivityTask{TaskID: "same", Failed: true}})
+	turns := 3
+	agent := &capri.ActivitySubagent{SubagentID: "same", ChildSessionID: "child", TurnCount: &turns}
+	driver.emit(protocol.Event{Type: protocol.SubagentSpawned, Subagent: agent})
+	driver.emit(protocol.Event{Type: protocol.SubagentFinished, Subagent: agent, SubagentStatus: "cancelled"})
+	page, err := manager.SessionUpdates(t.Context(), second, dir)
+	if err != nil || len(page.Updates) != 4 || agent.ParentSessionID != "" {
+		t.Fatal(page, err, agent)
+	}
+	for i, kind := range []string{"task_backgrounded", "task_completed", "subagent_spawned", "subagent_finished"} {
 		e := waitEvent(t, ch, func(ev capri.Event) bool { return ev["type"] == kind })
-		if e["sessionId"] != second {
-			t.Fatal(e)
+		update := e["update"].(map[string]any)
+		params := page.Updates[i].(map[string]any)["params"].(map[string]any)
+		if e["sessionId"] != second || !reflect.DeepEqual(update, params["update"]) {
+			t.Fatal(e, params)
+		}
+		if i < 2 {
+			if update["taskId"] != "same" || update["sessionId"] != second || update["running"] != (i == 0) || i == 1 && update["failed"] != true {
+				t.Fatal(update)
+			}
+		} else if update["subagentId"] != "same" || update["childSessionId"] != "child" || update["parentSessionId"] != second || update["turnCount"] != 3.0 || i == 3 && update["status"] != "cancelled" {
+			t.Fatal(update)
 		}
 	}
 }

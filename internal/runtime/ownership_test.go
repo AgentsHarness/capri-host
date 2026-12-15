@@ -40,7 +40,9 @@ func (s *ownedStore) SessionStateOf(id string) *capri.SessionState {
 	return &capri.SessionState{SessionID: id, Cwd: s.cwd}
 }
 func (s *ownedStore) Snapshot() capri.Status {
-	return capri.Status{Ready: true, SessionID: s.id, Roster: []capri.SessionState{*s.SessionStateOf(s.id)}}
+	return capri.Status{HostSnapshot: capri.HostSnapshot{
+		Ready: true, ReadySnapshot: capri.ReadySnapshot{SessionID: s.id}, Roster: []capri.SessionSnapshot{s.SessionStateOf(s.id).Snapshot()},
+	}}
 }
 func (s *ownedStore) ListSessions(_ context.Context, options ...capri.ListSessionsOpts) ([]any, string, map[string]any, error) {
 	s.cursor = options[0].Cursor

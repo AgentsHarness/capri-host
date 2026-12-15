@@ -21,11 +21,16 @@ func (s *Server) deployment() (mode, hubURL string) {
 	return "local", ""
 }
 
-func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+func (s *Server) deviceSnapshot() capri.Status {
 	snap := s.bridge.Snapshot()
 	snap.CapabilityVersion = capri.CapabilityVersion
-	snap.Mode, snap.HubURL = s.deployment()
 	snap.Workspace = s.workspaceCapabilities()
+	return snap
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	snap := s.deviceSnapshot()
+	snap.Mode, snap.HubURL = s.deployment()
 	writeJSON(w, http.StatusOK, snap)
 }
 

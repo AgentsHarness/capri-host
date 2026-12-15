@@ -35,7 +35,7 @@ type Manager struct {
 	opaque        protocol.OpaqueSessionStore
 	extensions    map[string]extensionSet
 	mu            sync.RWMutex
-	identity      capri.Status
+	identity      capri.HostSnapshot
 	closed        bool
 	stopDrivers   context.CancelFunc
 	driverTasks   sync.WaitGroup
@@ -53,7 +53,7 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 	}
 	home, _ := os.UserHomeDir()
 	manager := &Manager{bus: cfg.Bus, dir: filepath.Join(cfg.Dir, "sessions"),
-		identity: capri.Status{HostID: cfg.HostID, HostName: cfg.HostName, HomeDir: home, PermissionMode: "ask"},
+		identity: capri.HostSnapshot{ReadySnapshot: capri.ReadySnapshot{HostID: cfg.HostID, HostName: cfg.HostName}, HomeDir: home, PermissionMode: "ask"},
 		drivers:  make(map[string]protocol.Driver), sessions: make(map[string]*session),
 		idleChanged: make(chan struct{}, 1), extensions: make(map[string]extensionSet)}
 	for _, driver := range drivers {
@@ -119,7 +119,7 @@ func (manager *Manager) SetHostName(name string) {
 	}
 }
 
-func (manager *Manager) hostStatus() capri.Status {
+func (manager *Manager) hostStatus() capri.HostSnapshot {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
 	return manager.identity
@@ -160,9 +160,9 @@ func (manager *Manager) AgentProcesses() map[int]string {
 
 func (manager *Manager) Snapshot() capri.Status {
 	host := manager.hostStatus()
-	status := host
+	status := capri.Status{HostSnapshot: host}
 	counts := map[string]int{}
-	var roster []capri.SessionState
+	var roster []capri.SessionSnapshot
 	var pending []capri.PendingReq
 	var ready, busy bool
 	for _, store := range manager.stores {
@@ -176,7 +176,7 @@ func (manager *Manager) Snapshot() capri.Status {
 		pending = append(pending, snapshot.PendingRequests...)
 		for _, row := range snapshot.Roster {
 			row.RuntimeID = kind
-			roster = append(roster, row)
+			roster = append(roster, row.SessionState.Snapshot())
 			counts[kind]++
 		}
 	}
@@ -196,7 +196,7 @@ func (manager *Manager) Snapshot() capri.Status {
 		}
 		counts[row.RuntimeID]++
 		status.Busy = status.Busy || row.Busy
-		status.Roster = append(status.Roster, row)
+		status.Roster = append(status.Roster, row.Snapshot())
 	}
 	status.Runtimes = make([]capri.RuntimeInfo, 0, len(manager.drivers))
 	for _, driver := range manager.drivers {

@@ -90,7 +90,7 @@
 
 ## 能力、兼容与驱动接入
 
-会话协议 v11 按驱动显式声明的能力和已实现的接口逐项开放操作。`forkIncludesTurn` 表示分叉包含所选轮，`forkCommandClones` 表示裸 `/fork` 沿用整段复制。`rewindConversation`、`rewindFiles`、`rewindAll` 分别授权三种回退。Codex、DSH 当前未声明这些操作。握手未完成、设备目录过期、访客或会话忙碌、待审批、压缩期间禁止写入。缺少能力声明时关闭对应操作。
+会话协议 v12 按驱动显式声明的能力和已实现的接口逐项开放操作。`forkIncludesTurn` 表示分叉包含所选轮，`forkCommandClones` 表示裸 `/fork` 沿用整段复制。`rewindConversation`、`rewindFiles`、`rewindAll` 分别授权三种回退。Codex、DSH 当前未声明这些操作。握手未完成、设备目录过期、访客或会话忙碌、待审批、压缩期间禁止写入。缺少能力声明时关闭对应操作。
 
 历史兼容由驱动处理。Pi 和 Grok 按各自的原生记录恢复历史，Host 依据索引、名册或 `protocol.SessionIDMatcher` 解析归属。离线历史没有明确归属时，至多一个 `protocol.OpaqueSessionStore` 可以接管。多个驱动同时认领同一 ID 时返回 409。
 

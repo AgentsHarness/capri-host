@@ -92,3 +92,35 @@ func TestActivitySourceState(t *testing.T) {
 		}
 	}
 }
+
+type probeDriver struct {
+	testDriver
+	probe []capri.ActivityProcess
+}
+
+func (d *probeDriver) ActivityProbe(context.Context, protocol.HistorySource) (protocol.ActivityRows[capri.ActivityProcess], error) {
+	return protocol.ActivityRows[capri.ActivityProcess]{Items: d.probe}, nil
+}
+
+func (d *probeDriver) ActivityTasks(context.Context, protocol.HistorySource) (protocol.ActivityRows[capri.ActivityTask], error) {
+	return protocol.ActivityRows[capri.ActivityTask]{Items: []capri.ActivityTask{{TaskID: "owned"}}}, nil
+}
+
+func TestActivityProbeAuthority(t *testing.T) {
+	driver := &probeDriver{testDriver: testDriver{kind: "worker"}}
+	read := func(probe ...capri.ActivityProcess) capri.Activity {
+		driver.probe = probe
+		return readActivity(driver, map[string]bool{capri.TaskList: true, capri.TaskProbe: true}, protocol.HistorySource{ID: "parent"})
+	}
+	owned := capri.ActivityProcess{TaskID: "owned"}
+	other := capri.ActivityProcess{TaskID: "other"}
+	if got := read(owned, other, other); !got.Probe.Complete || len(got.Probe.Items) != 2 || got.Detached == nil || len(*got.Detached) != 1 || (*got.Detached)[0] != other {
+		t.Fatalf("invalid process set: %+v", got)
+	}
+	if got := read(capri.ActivityProcess{}, other); got.Probe.Complete || len(got.Probe.Items) != 1 || got.Detached != nil {
+		t.Fatalf("invalid probe asserted absence: %+v", got)
+	}
+	if got := read(); !got.Probe.Complete || got.Detached == nil || len(*got.Detached) != 0 {
+		t.Fatalf("empty probe failed to clear hint: %+v", got)
+	}
+}

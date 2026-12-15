@@ -1,6 +1,10 @@
 package acp
 
-import "github.com/AgentsHarness/capri-hub/wire/session"
+import (
+	"encoding/json"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
+)
 
 // Event is pushed to browsers via SSE (and later Hub).
 type Event = session.Event
@@ -44,8 +48,7 @@ type SessionState struct {
 	models     any
 
 	// sessionMeta: the `_meta` from the latest session/new | session/load |
-	// session/resume response (agent → host), surfaced on the ready event
-	// and in Status.SessionMeta; not serialized on roster rows.
+	// session/resume response, exposed only through Status.SessionMeta.
 	sessionMeta any
 
 	// Latest context usage (session/update _meta.totalTokens / usage_update)
@@ -108,7 +111,7 @@ func (s SessionState) public() session.SessionState {
 }
 
 func (s SessionState) State() string                { return s.public().State() }
-func (s SessionState) MarshalJSON() ([]byte, error) { return s.public().MarshalJSON() }
+func (s SessionState) MarshalJSON() ([]byte, error) { return json.Marshal(s.public().Snapshot()) }
 
 // ClientCaps — intentionally no fs/terminal execution surface.
 type ClientCaps = session.ClientCaps

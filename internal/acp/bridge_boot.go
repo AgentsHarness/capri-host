@@ -144,7 +144,6 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 
 	b.mu.Lock()
 	b.agentInfo = initRes
-	b.initAgentCapabilities = initRes["agentCapabilities"]
 	b.mu.Unlock()
 
 	// protocolVersion is informational for the host: a mismatch (the agent
@@ -169,26 +168,14 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 	// on "启动中…" forever. A session-level ready (with sessionId) follows
 	// from createSession / LoadSession when one becomes active.
 	b.mu.Lock()
-	noSession := len(b.sessions) == 0
-	agentInfo := b.agentInfo
-	authMeta := b.authMeta
-	hostID := b.hostID
-	hostName := b.hostName
 	b.bootOK = true
+	var ready Event
+	if len(b.sessions) == 0 {
+		ready = b.readySnapshotLocked(nil).Event()
+	}
 	b.mu.Unlock()
-	if noSession {
-		ev := Event{
-			kType:       "ready",
-			"agentInfo": agentInfo,
-			"hostId":    hostID,
-			"hostName":  hostName,
-		}
-		// authenticate 响应 `_meta`（AuthMeta）与 agentInfo 并列透传，
-		// 仅非空才带（absent key ≠ off）。
-		if authMeta != nil {
-			ev["authMeta"] = authMeta
-		}
-		b.Broadcast(ev)
+	if ready != nil {
+		b.Broadcast(ready)
 	}
 	return nil
 }

@@ -99,12 +99,9 @@ type Bridge struct {
 	// authMeta: the `_meta` from the authenticate response (AuthMeta:
 	// email/auth_mode/team_id/team_name/is_zdr/team_role/
 	// coding_data_retention_opt_out/show_resolved_model/gate/
-	// subscription_tier), surfaced in Status and ready events. Nil when
+	// subscription_tier), surfaced in the owner Status response. Nil when
 	// the agent returned no `_meta` (absent key ≠ off).
 	authMeta map[string]any
-	// initAgentCapabilities is the `agentCapabilities` object from the
-	// agent's initialize response, surfaced in Status/Snapshot.
-	initAgentCapabilities any
 	// genRate 是 per-session 的生成输出速率（字符/s）估算器（见
 	// genrate.go）：chunk 到达时观察、tool_call / 回合终态收尾、
 	// user_message_chunk 复位；节流后广播 gen_rate 事件。

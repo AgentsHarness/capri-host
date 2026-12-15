@@ -2,6 +2,8 @@ package acp
 
 import (
 	"strings"
+
+	"github.com/AgentsHarness/capri-hub/wire/events"
 )
 
 // dispatchSessionUpdateKind routes one sessionUpdate `update` to its typed
@@ -323,40 +325,18 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		}
 		b.Broadcast(tag(ev))
 		return true
-	case "compaction_checkpoint", "rewind_marker", "unknown":
-		// 仅持久化、不发 typed UI（grokbuild-acp-protocol.md §13：
-		// compaction checkpoint / rewind marker 不上 live 通道）；unknown
-		// 前向兼容忽略。未建模 → 由调用方发 generic（保持不变）。
-		return false
-	case "diff_review", "retry_state", "auto_compact_started",
-		"auto_compact_completed", "auto_compact_failed", "auto_compact_cancelled",
-		"auto_continue_completed", "memory_flush_started", "memory_flush_completed",
-		"memory_dream_completed", "memory_session_saved", "memory_files",
-		"feedback_request", "relay_sync_status", "auto_recovery_started",
-		"auto_recovery_exhausted", "hook_annotation", "hook_execution",
-		"hook_run_started", "hooks_changed", "plugins_changed", "plugin_updates_installed",
-		"session_status", "session_summary_generated", "session_recap", "session_recap_unavailable",
-		"last_turn_summary", "subagent_spawned", "subagent_progress",
-		"subagent_finished",
-		"scheduled_task_fired", "tool_call_delta_chunk", "image_compressed",
-		"image_dropped", "workflow_updated", "goal_updated",
-		"pending_interaction", "interaction_resolved", "response_started",
-		"reasoning_completed":
-		// 单发 typed 事件：{type: <kind>, update: <原始 update>, sessionId,
-		// meta?}（sessionId 空则省略，withSid 约定；params._meta 非空时带
-		// meta），字段原样透传不归一化。载荷形状以 grok 源码
-		// extensions/notification.rs 的 SessionUpdate 枚举（tag =
-		// "sessionUpdate"，snake_case）为准。modeled → 无 generic。
+	default:
+		// Only explicitly registered SessionUpdates may become typed events.
+		// Unknown kinds and names shared with control events stay generic.
+		if !events.Trait(kind).ForwardUpdate {
+			return false
+		}
 		ev := Event{kType: kind, kUpdate: update}
 		if kindMeta != nil {
 			ev[kMetaOut] = kindMeta
 		}
 		b.Broadcast(tag(ev))
 		return true
-	default:
-		// 未建模的 kind（未来任何新 kind）：generic session_notification
-		// 由调用方发出（前向兼容，不新增 typed 事件）。
-		return false
 	}
 }
 

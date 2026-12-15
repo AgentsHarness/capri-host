@@ -13,7 +13,7 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 打开 `http://127.0.0.1:18765`，新建 Pi 对话。按 Ctrl+C 退出。单独的 `CAPRI_HOME` 隔离 Capri 的配对、偏好与历史索引，Pi 依然使用当前用户的原生配置、凭据和会话目录。若从源码运行，扩展路径改用 `"$PWD/extensions/pi-approval.ts"`，可执行命令改用 `go run ./cmd/capri-host`。
 
-接入已有 Hub 时，沿用原有配对流程。保持同一设备只有一个正在连接该 Hub 的 Host，每台设备使用不同的 `HOST_ID`。Host 和 Hub 使用 wire v3，Hub 要求 Host 声明会话协议 v11 或更高版本。升级时同步更新 Hub、Host 和独立部署的 Web 前端。不要将未配置访问令牌的 Host 直接暴露在公网。
+接入已有 Hub 时，沿用原有配对流程。保持同一设备只有一个正在连接该 Hub 的 Host，每台设备使用不同的 `HOST_ID`。Host 和 Hub 使用 wire v3，Hub 要求 Host 声明会话协议 v12 或更高版本。升级时同步更新 Hub、Host 和独立部署的 Web 前端。不要将未配置访问令牌的 Host 直接暴露在公网。
 
 ## 配置与选择
 

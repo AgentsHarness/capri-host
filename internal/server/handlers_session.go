@@ -43,7 +43,7 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "会话不在线（未在本进程创建/加载）"})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "session": st})
+	writeJSON(w, 200, capri.SessionStateResponse{OK: true, Session: st.Snapshot()})
 }
 
 // handleSessionLoad switches the active session to a historical one

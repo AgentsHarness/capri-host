@@ -393,9 +393,17 @@ func nextEvent(t *testing.T, sub chan Event, typ string) Event {
 	}
 }
 
-// The session/new response `_meta` must be stored and passed through: the
-// ready event carries `sessionMeta` and Status exposes it too; without a
-// response `_meta` neither appears (absent key ≠ off).
+// The owner can inspect native metadata over HTTP. Activation events expose
+// only the same public session view used on reconnect.
+func checkPublicReady(t *testing.T, ev Event) {
+	t.Helper()
+	for _, key := range []string{"sessionMeta", "authMeta", "agentInfo", "agentCapabilities"} {
+		if _, found := ev[key]; found {
+			t.Errorf("ready leaked %q", key)
+		}
+	}
+}
+
 func TestCreateSessionResponseMetaPassthrough(t *testing.T) {
 	b, w := metaReadyBridge(t)
 	ctx := context.Background()
@@ -410,9 +418,7 @@ func TestCreateSessionResponseMetaPassthrough(t *testing.T) {
 	})
 
 	ev := nextEvent(t, sub, "ready")
-	if !reflect.DeepEqual(ev["sessionMeta"], map[string]any{"turn_count": float64(3), "kind": "fresh"}) {
-		t.Errorf("ready sessionMeta = %v, want {turn_count:3 kind:fresh}", ev["sessionMeta"])
-	}
+	checkPublicReady(t, ev)
 	snap := b.Snapshot()
 	if !reflect.DeepEqual(snap.SessionMeta, map[string]any{"turn_count": float64(3), "kind": "fresh"}) {
 		t.Errorf("Status.SessionMeta = %v, want {turn_count:3 kind:fresh}", snap.SessionMeta)
@@ -438,8 +444,7 @@ func TestCreateSessionReadyOmitsMetaWhenAbsent(t *testing.T) {
 	}
 }
 
-// The session/load response `_meta` is stored and passed through on the
-// cold-load ready event.
+// A cold session/load keeps its response metadata in the owner view.
 func TestLoadSessionResponseMetaPassthrough(t *testing.T) {
 	b, w := metaReadyBridge(t)
 	ctx := context.Background()
@@ -455,17 +460,14 @@ func TestLoadSessionResponseMetaPassthrough(t *testing.T) {
 	})
 
 	ev := nextEvent(t, sub, "ready")
-	if !reflect.DeepEqual(ev["sessionMeta"], map[string]any{"kind": "restored"}) {
-		t.Errorf("ready sessionMeta = %v, want {kind:restored}", ev["sessionMeta"])
-	}
+	checkPublicReady(t, ev)
 	if snap := b.Snapshot(); !reflect.DeepEqual(snap.SessionMeta, map[string]any{"kind": "restored"}) {
 		t.Errorf("Status.SessionMeta = %v, want {kind:restored}", snap.SessionMeta)
 	}
 }
 
-// The busy focus-only path re-announces the session's STORED response meta
-// (no agent call happens, so nothing new to fetch).
-func TestLoadSessionFocusOnlyCarriesStoredMeta(t *testing.T) {
+// The busy focus-only path also keeps stored metadata in the owner view.
+func TestLoadSessionFocusOnlyKeepsStoredMetaPrivate(t *testing.T) {
 	b, _ := metaReadyBridge(t)
 	ctx := context.Background()
 	sub, unsub := b.Subscribe()
@@ -480,13 +482,13 @@ func TestLoadSessionFocusOnlyCarriesStoredMeta(t *testing.T) {
 		t.Fatalf("LoadSession: %v", err)
 	}
 	ev := nextEvent(t, sub, "ready")
-	if !reflect.DeepEqual(ev["sessionMeta"], map[string]any{"kind": "restored"}) {
-		t.Errorf("ready sessionMeta = %v, want {kind:restored}", ev["sessionMeta"])
+	checkPublicReady(t, ev)
+	if !reflect.DeepEqual(b.Snapshot().SessionMeta, map[string]any{"kind": "restored"}) {
+		t.Fatal("lost stored session metadata")
 	}
 }
 
-// The session/resume response `_meta` is stored and passed through on the
-// cold-resume ready event.
+// A cold session/resume keeps its response metadata in the owner view.
 func TestResumeSessionResponseMetaPassthrough(t *testing.T) {
 	b, w := metaReadyBridge(t)
 	ctx := context.Background()
@@ -502,9 +504,7 @@ func TestResumeSessionResponseMetaPassthrough(t *testing.T) {
 	})
 
 	ev := nextEvent(t, sub, "ready")
-	if !reflect.DeepEqual(ev["sessionMeta"], map[string]any{"kind": "resumed"}) {
-		t.Errorf("ready sessionMeta = %v, want {kind:resumed}", ev["sessionMeta"])
-	}
+	checkPublicReady(t, ev)
 	if snap := b.Snapshot(); !reflect.DeepEqual(snap.SessionMeta, map[string]any{"kind": "resumed"}) {
 		t.Errorf("Status.SessionMeta = %v, want {kind:resumed}", snap.SessionMeta)
 	}
@@ -513,7 +513,7 @@ func TestResumeSessionResponseMetaPassthrough(t *testing.T) {
 // ── authenticate 响应 `_meta`（AuthMeta）─────────────────────────────
 
 // The authenticate response `_meta` is stored on the bridge and exposed
-// via Status.AuthMeta; ready events carry it next to agentInfo.
+// via Status.AuthMeta.
 func TestAuthenticateStoresAuthMeta(t *testing.T) {
 	b, w := readyBridge()
 	ctx := context.Background()
@@ -553,16 +553,17 @@ func TestAuthenticateAuthMetaNilWhenAbsent(t *testing.T) {
 	}
 }
 
-// The session-ready event carries authMeta (next to agentInfo) when the
-// authenticate response had one.
-func TestReadyEventCarriesAuthMeta(t *testing.T) {
+func TestReadyEventProjectsAgentDisplayAndInitialModels(t *testing.T) {
 	b, w := metaReadyBridge(t)
 	ctx := context.Background()
 	sub, unsub := b.Subscribe()
 	defer unsub()
 
 	b.mu.Lock()
-	b.authMeta = map[string]any{"email": "a@b.c"}
+	b.authMeta = map[string]any{"email": "a@b.c", "show_resolved_model": false}
+	b.agentInfo = map[string]any{"_meta": map[string]any{"agentVersion": "0.5", "modelState": map[string]any{
+		"current": "device", "available_models": []any{}, "currentReasoningEffort": "high", "secret": true,
+	}}}
 	b.mu.Unlock()
 
 	runResolved(t, b, w, map[string]any{"sessionId": "s2"}, func() error {
@@ -570,8 +571,20 @@ func TestReadyEventCarriesAuthMeta(t *testing.T) {
 	})
 
 	ev := nextEvent(t, sub, "ready")
-	if !reflect.DeepEqual(ev["authMeta"], map[string]any{"email": "a@b.c"}) {
-		t.Errorf("ready authMeta = %v, want {email:a@b.c}", ev["authMeta"])
+	checkPublicReady(t, ev)
+	snap := b.Snapshot()
+	if !reflect.DeepEqual(ev["agentDisplay"], snap.AgentDisplay) || snap.AgentDisplay == nil || snap.AgentDisplay.Version != "0.5" || snap.AgentDisplay.ShowResolvedModel == nil || *snap.AgentDisplay.ShowResolvedModel {
+		t.Fatal(ev)
+	}
+	want := map[string]any{"currentModelId": "device", "availableModels": []any{}, "reasoningEffort": "high"}
+	if !reflect.DeepEqual(ev["models"], want) || !reflect.DeepEqual(snap.Models, want) {
+		t.Fatal(ev, snap.Models)
+	}
+	b.mu.Lock()
+	b.sessions["s2"].models = map[string]any{"currentModelId": "local"}
+	b.mu.Unlock()
+	if !reflect.DeepEqual(b.Snapshot().Models, map[string]any{"currentModelId": "local"}) {
+		t.Fatal("initial catalog replaced session models")
 	}
 }
 

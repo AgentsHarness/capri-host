@@ -84,26 +84,16 @@ func (c *Client) viewingFiltered(sessionID string) bool {
 // hub's guest whitelist; the table is a bounded FIFO because a long-lived host
 // spawns without limit. Evicting the oldest relation is safe: the child is
 // merely trimmed until the hub re-supplies it.
-func (c *Client) noteViewingChild(childSessionID, subagentID, parentSessionID string) {
+func (c *Client) noteViewingChild(childSessionID, parentSessionID string) {
 	if childSessionID == "" || parentSessionID == "" || childSessionID == parentSessionID {
 		return
 	}
 	c.audMu.Lock()
 	defer c.audMu.Unlock()
-	c.setViewChildLocked(childSessionID, parentSessionID)
-	if subagentID != "" {
-		c.setViewChildLocked(subagentID, parentSessionID)
-	}
-}
-
-// setViewChildLocked inserts key without letting viewChildren exceed
-// viewingChildCap, evicting oldest-first. Caller holds audMu.
-func (c *Client) setViewChildLocked(key, parentSessionID string) {
 	if c.viewChildren == nil {
 		c.viewChildren = make(map[string]string, 16)
 	}
-	if _, ok := c.viewChildren[key]; ok {
-		c.viewChildren[key] = parentSessionID
+	if _, ok := c.viewChildren[childSessionID]; ok {
 		return
 	}
 	for len(c.viewChildren) >= viewingChildCap {
@@ -111,8 +101,8 @@ func (c *Client) setViewChildLocked(key, parentSessionID string) {
 		c.viewChildOrder = c.viewChildOrder[1:]
 		delete(c.viewChildren, old)
 	}
-	c.viewChildren[key] = parentSessionID
-	c.viewChildOrder = append(c.viewChildOrder, key)
+	c.viewChildren[childSessionID] = parentSessionID
+	c.viewChildOrder = append(c.viewChildOrder, childSessionID)
 }
 
 // viewingChildCap bounds the parent/child table (FIFO eviction above).
@@ -164,9 +154,21 @@ func (c *Client) noteSpawnEvent(ev capri.Event) {
 	if up == nil {
 		return
 	}
-	child, _ := up["child_session_id"].(string)
-	subID, _ := up["subagent_id"].(string)
-	c.noteViewingChild(child, subID, parent)
+	// Only a child session can follow its parent. An operation ID may name an
+	// unrelated session. A native history fork can retain the original parent.
+	for _, key := range []string{"parentSessionId", "parent_session_id"} {
+		if owner, _ := up[key].(string); owner != "" && owner != parent {
+			return
+		}
+	}
+	child, _ := up["childSessionId"].(string)
+	if native, _ := up["child_session_id"].(string); native != "" {
+		if child != "" && child != native {
+			return
+		}
+		child = native
+	}
+	c.noteViewingChild(child, parent)
 }
 
 // eventSessionID reads an event's session id, preferring the top-level

@@ -97,7 +97,7 @@ func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any
 		if !ok {
 			for _, row := range store.Snapshot().Roster {
 				row.RuntimeID = store.Info().ID
-				rows = append(rows, row)
+				rows = append(rows, row.SessionState)
 			}
 			continue
 		}

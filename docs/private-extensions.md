@@ -20,7 +20,7 @@
 
 ### 版本和隔离
 
-会话协议 v11 的版本、扩展能力和内置路径分别定义在 `acp-hub/wire/session` 的 `runtime.go`、`extensions.go` 和 `provider.go` 中。直连 `hello`、`GET /api/status`、`GET /api/runtimes` 在顶层和各运行时条目中给出 `capabilityVersion`。客户端要求两处版本均达到 11。Hub 选中设备后读取该设备的状态。Host 与 Hub 使用 wire v3。
+会话协议 v12 的版本、扩展能力和内置路径分别定义在 `acp-hub/wire/session` 的 `runtime.go`、`extensions.go` 和 `provider.go` 中。直连 `hello`、`GET /api/status`、`GET /api/runtimes` 在顶层和各运行时条目中给出 `capabilityVersion`。客户端要求两处版本均达到 11。Hub 选中设备后读取该设备的状态。Host 与 Hub 使用 wire v3。
 
 - 运行时必须显式声明能力。`.manage` 依赖对应基础键，`grok.mcp.call`、`grok.mcp.auth` 依赖 `grok.mcp`。`internal/runtime/extensions.go` 核对驱动命名空间、已绑定的操作及依赖授权。启动时只挂载可用驱动的操作，请求时重新读取可用状态和授权。
 - Host 根据公开 `sessionId` 查找会话所属驱动。`runtimeId` 和目录用于核对目标。多个驱动同时认领同一 ID 时 Host 拒绝分派。代理、人格、MCP、模式等设备或项目设置可省略 `sessionId`，传入时同样核对归属。

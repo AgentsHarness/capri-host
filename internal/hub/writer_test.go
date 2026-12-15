@@ -9,9 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
-
 	"github.com/AgentsHarness/capri-hub/wire"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // incompressibleString builds a JSON-friendly payload deflate cannot fold into
@@ -95,7 +94,7 @@ func TestLargeFrameSplitsAndInterleavesHeartbeat(t *testing.T) {
 
 	entered, release := blockFirstFragment(h.tr)
 	body := incompressibleString(t, 96<<10)
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": body})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": body})
 
 	select {
 	case <-entered:
@@ -105,7 +104,7 @@ func TestLargeFrameSplitsAndInterleavesHeartbeat(t *testing.T) {
 
 	// A status change makes the session loop post an hb while the writer is
 	// still parked on the first unit.
-	bridge.setStatus(acp.Status{Ready: true, Busy: true})
+	bridge.setStatus(capri.Status{HostSnapshot: capri.HostSnapshot{Ready: true, Busy: true}})
 	c.notifyStatus()
 	waitUntil(t, "a heartbeat queued behind the open frame", func() bool {
 		s := c.currentSession()
@@ -146,7 +145,7 @@ func TestWriterDoesNotBlockSessionLoop(t *testing.T) {
 	runForwardLoop(t, c, bridge)
 
 	entered, release := blockFirstFragment(h.tr)
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": incompressibleString(t, 96<<10)})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": incompressibleString(t, 96<<10)})
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
@@ -173,7 +172,7 @@ func TestAckDeadlineDeferredWhileWriterBusy(t *testing.T) {
 	runForwardLoop(t, c, bridge)
 
 	entered, release := blockFirstFragment(h.tr)
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": incompressibleString(t, 96<<10)})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": incompressibleString(t, 96<<10)})
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
@@ -214,7 +213,7 @@ func TestAckStallKeepsUnackedBatchesForResume(t *testing.T) {
 	// under the outbox soft cap so nothing is elided.
 	body := strings.Repeat("q", 555)
 	for i := 0; i < 2; i++ {
-		bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": body})
+		bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": body})
 	}
 	sent := map[uint64]bool{}
 	deadline := time.Now().Add(3 * time.Second)
@@ -244,7 +243,7 @@ func TestAckStallKeepsUnackedBatchesForResume(t *testing.T) {
 func TestBusyHostHeartbeatsAtBusyCadence(t *testing.T) {
 	c := newSessionClient(t)
 	bridge := newTestBridge()
-	bridge.setStatus(acp.Status{Ready: true, Busy: true})
+	bridge.setStatus(capri.Status{HostSnapshot: capri.HostSnapshot{Ready: true, Busy: true}})
 	h := newSessionHarness(t, c, bridge)
 	start := time.Now()
 	h.handshake(helloAckFrameLiveness(c.epoch, 0, 0, watchingAudience(1), 5, 60))

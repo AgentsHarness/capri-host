@@ -229,6 +229,8 @@ func TestXaiStandaloneTaskKindsParamsShape(t *testing.T) {
 func TestUnmodeledKindGenericOnly(t *testing.T) {
 	for _, kind := range []string{
 		"compaction_checkpoint", "rewind_marker", "unknown", "future_kind_alpha",
+		// A raw SessionUpdate cannot synthesize a control or a stream event.
+		"client_request", "done", "chunk",
 	} {
 		t.Run(kind, func(t *testing.T) {
 			b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})

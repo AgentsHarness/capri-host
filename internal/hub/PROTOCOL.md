@@ -27,7 +27,7 @@
 
 1. 拨号并完成传输层认证（WS 请求头 bearer token / QUIC 证书固定）。
 2. 写 `hello`，在 `caps` 中提供 `deflate`、`transportUnits`、`relayAck` 和
-   `capabilityVersion: 11`。Hub 在认证后检查会话协议版本，缺失或低于 11 时
+   `capabilityVersion: 12`。Hub 在认证后检查会话协议版本，缺失或低于 12 时
    按 `protocol` 关闭。Host 等待 `hello_ack` 超时按 `liveness` 关闭。
 3. 采纳 `ackUp`/`ackDown`、`liveness`、`limits`、`audience`、`hubBoot`，
    `resume.down` 只作为本端声明，权威值是 hub 的 `ackDown`。`hello_ack.caps`

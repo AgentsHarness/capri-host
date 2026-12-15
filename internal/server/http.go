@@ -135,51 +135,12 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
-	snap := s.bridge.Snapshot()
-	// hello 的 busy 只反映被 announce 的会话（snap.SessionID）本身，而非
-	// 所有会话的 OR 聚合（聚合版保留在 Status.Busy，供 /api/status）：
-	// 另一个会话在后台跑回合时页面刷新，前台视图不应被永久置 busy ——
-	// 后台会话的 done 事件会被客户端按 sessionId 过滤掉，永远清不掉。
-	// 与 handleSessionLoad 返回 per-session busy 的语义一致。
-	helloBusy := false
-	if st := s.bridge.SessionStateOf(snap.SessionID); st != nil {
-		helloBusy = st.Busy
+	hello := s.deviceSnapshot().Hello()
+	data, err := json.Marshal(hello)
+	if err != nil {
+		http.Error(w, "invalid device snapshot", http.StatusInternalServerError)
+		return
 	}
-	hello := map[string]any{
-		"type":              "hello",
-		"ready":             snap.Ready,
-		"busy":              helloBusy,
-		"sessionId":         snap.SessionID,
-		"cwd":               snap.Cwd,
-		"error":             snap.BootError,
-		"agentInfo":         snap.AgentInfo,
-		"modes":             snap.Modes,
-		"configOptions":     snap.ConfigOptions,
-		"models":            snap.Models,
-		"pendingRequests":   snap.PendingRequests,
-		"hostId":            snap.HostID,
-		"hostName":          snap.HostName,
-		"homeDir":           snap.HomeDir,
-		"capabilityVersion": capri.CapabilityVersion,
-		"capabilities":      snap.Capabilities,
-		"agentCapabilities": snap.AgentCapabilities,
-		"workspace":         s.workspaceCapabilities(),
-		"runtimes":          snap.Runtimes,
-		"defaultRuntimeId":  snap.DefaultRuntimeID,
-		"roster":            snap.Roster,
-		"agentStartedAt":    snap.AgentStartedAt,
-		"permissionMode":    snap.PermissionMode,
-	}
-	// Session summaries only need the display preference from authentication.
-	if meta, ok := snap.AuthMeta.(map[string]any); ok {
-		for _, key := range []string{"show_resolved_model", "showResolvedModel"} {
-			if show, ok := meta[key].(bool); ok {
-				hello["authMeta"] = map[string]bool{"show_resolved_model": show}
-				break
-			}
-		}
-	}
-	data, _ := json.Marshal(hello)
 	rc := http.NewResponseController(w)
 	if !writeSSEFrame(w, flusher, rc, data) {
 		return // client gone before the hello even landed
@@ -219,7 +180,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 				out[k] = v
 			}
 			delete(out, "fullUpdate")
-			out["hostId"] = snap.HostID
+			out["hostId"] = hello.HostID
 			b, err := json.Marshal(out)
 			if err != nil {
 				continue

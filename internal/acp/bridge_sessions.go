@@ -77,42 +77,17 @@ func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) (string, e
 	s.modes = sessRes["modes"]
 	s.configOpts = sessRes[kConfigOptions]
 	s.models = sessRes["models"]
-	// session/new 响应 `_meta`（agent 下发）原样存下，ready 事件 / Status
+	// session/new 响应 `_meta`（agent 下发）原样存下，所有者 Status
 	// 透传；缺省为 nil（absent key ≠ off）。
 	s.sessionMeta = sessRes[kMeta]
 	b.activeSessionID = sid
 	b.rememberSessionLocked(sid, cwd)
 	b.ready = true
 	b.bootError = ""
-	modes := s.modes
-	configOpts := s.configOpts
-	models := s.models
-	sessionMeta := s.sessionMeta
-	agentInfo := b.agentInfo
-	authMeta := b.authMeta
-	hostID := b.hostID
-	hostName := b.hostName
-	sessCwd := s.Cwd
+	ready := b.readySnapshotLocked(s)
 	b.mu.Unlock()
 
-	ev := Event{
-		kType:          "ready",
-		kSessionID:     sid,
-		"cwd":          sessCwd,
-		"agentInfo":    agentInfo,
-		"modes":        modes,
-		kConfigOptions: configOpts,
-		"models":       models,
-		"hostId":       hostID,
-		"hostName":     hostName,
-	}
-	if sessionMeta != nil {
-		ev["sessionMeta"] = sessionMeta
-	}
-	if authMeta != nil {
-		ev["authMeta"] = authMeta
-	}
-	b.Broadcast(ev)
+	b.Broadcast(ready.Event())
 	b.broadcastRosterChange()
 	return sid, nil
 }
@@ -179,7 +154,7 @@ func (b *Bridge) authenticate(ctx context.Context, init map[string]any) error {
 	}
 	// AuthMeta: 响应 `_meta`（email/auth_mode/team_id/team_name/is_zdr/
 	// team_role/coding_data_retention_opt_out/show_resolved_model/gate/
-	// subscription_tier）原样存下，Status / ready 事件透传；缺省为 nil
+	// subscription_tier）原样存下，所有者 Status 透传；缺省为 nil
 	// （absent key ≠ off）。显式归 nil：类型断言的失败值是有类型的 nil
 	// map，直接存入 any 字段会让 omitempty 失效。
 	b.mu.Lock()
@@ -272,37 +247,10 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 		if s.configOpts != nil {
 			sessRes[kConfigOptions] = s.configOpts
 		}
-		agentInfo := b.agentInfo
-		modes := s.modes
-		configOpts := s.configOpts
-		models := s.models
-		sessionMeta := s.sessionMeta
-		authMeta := b.authMeta
-		hostID := b.hostID
-		hostName := b.hostName
-		sessCwd := s.Cwd
+		ready := b.readySnapshotLocked(s)
 		b.mu.Unlock()
 
-		ev := Event{
-			kType:          "ready",
-			kSessionID:     sessionID,
-			"cwd":          sessCwd,
-			"agentInfo":    agentInfo,
-			"modes":        modes,
-			kConfigOptions: configOpts,
-			"models":       models,
-			"hostId":       hostID,
-			"hostName":     hostName,
-		}
-		// 已存 roster 的 sessionMeta / authenticate 的 authMeta 原样透传，
-		// 仅非空才带。
-		if sessionMeta != nil {
-			ev["sessionMeta"] = sessionMeta
-		}
-		if authMeta != nil {
-			ev["authMeta"] = authMeta
-		}
-		b.Broadcast(ev)
+		b.Broadcast(ready.Event())
 		// A manual compaction has no matching prompt done event.
 		if sessRes["compacting"] != true {
 			b.Broadcast(Event{kType: "busy", kSessionID: sessionID})
@@ -386,7 +334,7 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 		// 模型 id 映射到当前 catalog 键（如 deepseek-v4-flash →
 		// deepseek-v4-flash-go），响应 models 缺省 effort 时用缓存值
 		// 补上，避免前端回落到新模型的默认档（如 low）静默覆盖用户
-		// 原选的 max。同一 map 同时进 act.models / sessRes / ready 事件。
+		// 原选的 max。ready 快照会复制补齐后的选择。
 		if prevEffort != "" {
 			if mm, ok := m.(map[string]any); ok {
 				if cur, _ := mm["reasoningEffort"].(string); cur == "" {
@@ -402,21 +350,13 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 		act.configOpts = co
 	}
 	// session/load 响应 `_meta` 原样存下（缺省保留 roster 旧值，与
-	// models/modes 的处理一致），ready 事件 / Status 透传。
+	// models/modes 的处理一致），所有者 Status 透传。
 	if m, ok := sessRes[kMeta]; ok && m != nil {
 		act.sessionMeta = m
 	}
 	b.activeSessionID = sessionID
 	b.rememberSessionLocked(sessionID, cwd)
-	agentInfo := b.agentInfo
-	modes := act.modes
-	configOpts := act.configOpts
-	models := act.models
-	sessionMeta := act.sessionMeta
-	authMeta := b.authMeta
-	hostID := b.hostID
-	hostName := b.hostName
-	sessCwd := act.Cwd
+	ready := b.readySnapshotLocked(act)
 	b.mu.Unlock()
 
 	if sessRes == nil {
@@ -425,24 +365,7 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 	// Cold load is never mid-turn.
 	sessRes["busy"] = false
 
-	ev := Event{
-		kType:          "ready",
-		kSessionID:     sessionID,
-		"cwd":          sessCwd,
-		"agentInfo":    agentInfo,
-		"modes":        modes,
-		kConfigOptions: configOpts,
-		"models":       models,
-		"hostId":       hostID,
-		"hostName":     hostName,
-	}
-	if sessionMeta != nil {
-		ev["sessionMeta"] = sessionMeta
-	}
-	if authMeta != nil {
-		ev["authMeta"] = authMeta
-	}
-	b.Broadcast(ev)
+	b.Broadcast(ready.Event())
 	// Replay stream is complete once session/load returns — peers can
 	// rebuild from HTTP history now (initiator already does via its own
 	// loadHistory; this flag is for multi-tab viewers of the same sid).
@@ -452,7 +375,7 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 	b.Broadcast(Event{
 		kType:      "session_load_finished",
 		kSessionID: sessionID,
-		"cwd":      sessCwd,
+		"cwd":      ready.Cwd,
 		"ok":       true,
 	})
 	b.broadcastRosterChange()
@@ -509,35 +432,10 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 		if s.configOpts != nil {
 			sessRes[kConfigOptions] = s.configOpts
 		}
-		agentInfo := b.agentInfo
-		modes := s.modes
-		configOpts := s.configOpts
-		models := s.models
-		sessionMeta := s.sessionMeta
-		authMeta := b.authMeta
-		hostID := b.hostID
-		hostName := b.hostName
-		sessCwd := s.Cwd
+		ready := b.readySnapshotLocked(s)
 		b.mu.Unlock()
 
-		ev := Event{
-			kType:          "ready",
-			kSessionID:     sessionID,
-			"cwd":          sessCwd,
-			"agentInfo":    agentInfo,
-			"modes":        modes,
-			kConfigOptions: configOpts,
-			"models":       models,
-			"hostId":       hostID,
-			"hostName":     hostName,
-		}
-		if sessionMeta != nil {
-			ev["sessionMeta"] = sessionMeta
-		}
-		if authMeta != nil {
-			ev["authMeta"] = authMeta
-		}
-		b.Broadcast(ev)
+		b.Broadcast(ready.Event())
 		// A manual compaction has no matching prompt done event.
 		if sessRes["compacting"] != true {
 			b.Broadcast(Event{kType: "busy", kSessionID: sessionID})
@@ -613,21 +511,13 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 		act.configOpts = co
 	}
 	// session/resume 响应 `_meta` 原样存下（缺省保留 roster 旧值），
-	// ready 事件 / Status 透传。
+	// 所有者 Status 透传。
 	if m, ok := sessRes[kMeta]; ok && m != nil {
 		act.sessionMeta = m
 	}
 	b.activeSessionID = sessionID
 	b.rememberSessionLocked(sessionID, cwd)
-	agentInfo := b.agentInfo
-	modes := act.modes
-	configOpts := act.configOpts
-	models := act.models
-	sessionMeta := act.sessionMeta
-	authMeta := b.authMeta
-	hostID := b.hostID
-	hostName := b.hostName
-	sessCwd := act.Cwd
+	ready := b.readySnapshotLocked(act)
 	b.mu.Unlock()
 
 	if sessRes == nil {
@@ -636,24 +526,7 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 	// A resumed session is never mid-turn.
 	sessRes["busy"] = false
 
-	ev := Event{
-		kType:          "ready",
-		kSessionID:     sessionID,
-		"cwd":          sessCwd,
-		"agentInfo":    agentInfo,
-		"modes":        modes,
-		kConfigOptions: configOpts,
-		"models":       models,
-		"hostId":       hostID,
-		"hostName":     hostName,
-	}
-	if sessionMeta != nil {
-		ev["sessionMeta"] = sessionMeta
-	}
-	if authMeta != nil {
-		ev["authMeta"] = authMeta
-	}
-	b.Broadcast(ev)
+	b.Broadcast(ready.Event())
 	b.broadcastRosterChange()
 	return sessRes, nil
 }

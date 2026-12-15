@@ -11,7 +11,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
-`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 11，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts` 和 `session.payloads.generated.ts`。前者包含设备、会话、扩展及工作区路径和能力依赖，后者根据 Go 的 JSON 标签、嵌入字段和 `//capri:enum` 常量组生成请求、响应及枚举。`go run ./gen -check` 核对两份文件。状态快照含自定义序列化，事件流另有独立契约。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
+`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 12，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts` 和 `session.payloads.generated.ts`。前者包含设备、会话、扩展及工作区路径和能力依赖，后者根据 Go 的 JSON 标签、嵌入字段和 `//capri:enum` 常量组生成请求、响应及枚举。`go run ./gen -check` 核对两份文件。状态快照按显式结构生成。`wire/events/events.json` 定义原生更新透传、Hub 关键投递、回合终态及前端渲染策略。在 `wire/events` 运行 `go run ./gen -check` 核对 `events.generated.ts`。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
 
 ## 从一个最小会话开始
 
@@ -24,7 +24,13 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 ## HTTP 契约
 
-请求和响应使用 JSON。客户端使用当前连接的身份凭据。`GET /api/status` 返回 `Status`，`GET /api/runtimes` 返回 `runtimes` 和 `defaultRuntimeId`。两者和直连 `hello` 均在顶层提供 `capabilityVersion`，即使运行时目录为空也可核对版本。客户端要求顶层和每个运行时条目的版本均达到 11。下表列出核心 POST 接口，路径均以 `/api/` 开头。成功响应含 `ok:true`。
+请求和响应使用 JSON。客户端使用当前连接的身份凭据。`GET /api/status` 返回 `Status`，`GET /api/runtimes` 返回 `runtimes` 和 `defaultRuntimeId`。两者和直连 `hello` 均在顶层提供 `capabilityVersion`，即使运行时目录为空也可核对版本。客户端要求顶层和每个运行时条目的版本均达到 12。
+
+`status`、`hello` 和 `runtimes` 共享 `RuntimeCatalog`。`status.busy` 汇总设备上的全部会话，`hello.busy` 取同一份 `roster` 里被宣告会话的值。通过 Hub 连接时，浏览器按相同规则恢复。`roster` 和 `session-state` 均返回 `SessionSnapshot`，其中 `state` 为 `idle`、`active` 或 `awaiting`。启动错误统一使用 `bootError`。
+
+`ready`、`hello` 和 `status` 共用 `ReadySnapshot`。驱动把初始模型目录放在 `models`，会话自身的选择优先。`agentDisplay` 提供版本与解析模型的显示偏好。`authMeta` 和 `sessionMeta` 只随所有者的 HTTP 状态返回。访客使用 `GuestStatus`，按授权会话投影只读目录和待答摘要，当前会话与设备活动会话一致时才附带模型、模式和配置。
+
+下表列出核心 POST 接口，路径均以 `/api/` 开头。成功响应含 `ok:true`。
 
 | 路径 | 主要请求字段 | 成功响应 |
 | --- | --- | --- |
@@ -105,7 +111,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 FE 先按角色、能力和会话状态筛选。已注册的本地处理器及其别名优先，隐藏的操作名保留。独立声明原生 `/workflow` 或 `/loop` 的普通驱动按文本调用。运行时条目按目录顺序占用名称和别名，最后合并技能。比较忽略大小写，同名或冲突的技能使用提供者给出的唯一限定名。停用项可检索、禁止执行。未知命令按普通文本发送，`\/` 和行首空白可显式发送原文。
 
-命令和管理列表按设备、连接代次、运行时、会话代次和工作目录隔离。首次使用时读取，同范围并发请求合并。`commands_update` 只接受当前会话的实时公告，最新公告替换可用项，完整读取补齐停用技能，历史回放跳过。插件变更、技能开关、重连及手动刷新使相关目录失效。技能开关按 Grok 的裸名生效，同名技能共同启停。`/api/extensions/grok/skills/toggle` 和 `/api/extensions/grok/hooks/action` 重试复用原 URI、正文和幂等键，结果未知先回读对应列表。访客无法读取命令目录、接收目录通知或写入。
+命令和管理列表按设备、连接代次、运行时、会话代次和工作目录隔离。首次使用时读取，同范围并发请求合并。`commands_update.commands` 和 `session/commands` 的 `result` 共享 `Command[]`。驱动解析原生提示、别名及来源。前端只接受当前会话的实时公告，最新公告替换可用项，完整读取补齐停用技能，历史回放跳过。插件变更、技能开关、重连及手动刷新使相关目录失效。技能开关按 Grok 的裸名生效，同名技能共同启停。`/api/extensions/grok/skills/toggle` 和 `/api/extensions/grok/hooks/action` 重试复用原 URI、正文和幂等键，结果未知先回读对应列表。访客无法读取命令目录、接收目录通知或写入。
 
 ### 设备工作区 v1
 

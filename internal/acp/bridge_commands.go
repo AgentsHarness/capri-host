@@ -48,7 +48,7 @@ func advertisedCommands(rows []any) []protocol.Command {
 
 // An announcement can arrive before session/new returns. Keep the latest
 // complete list (including an empty one) until the attachment goes away.
-func (b *Bridge) recordCommands(id string, rows []any) []any {
+func (b *Bridge) recordCommands(id string, rows []any) []protocol.Command {
 	items := advertisedCommands(rows)
 	b.mu.Lock()
 	if b.commandUpdates == nil {
@@ -56,27 +56,7 @@ func (b *Bridge) recordCommands(id string, rows []any) []any {
 	}
 	b.commandUpdates[id] = &commandSnapshot{items: items}
 	b.mu.Unlock()
-	// Old clients read input.hint and expect the ACP array shape.
-	public := make([]any, 0, len(items))
-	for _, item := range items {
-		row := map[string]any{"name": item.Name, "description": item.Description, "source": item.Source,
-			"invocation": item.Invocation, "id": item.ID}
-		if item.ArgHint != "" {
-			row["input"] = map[string]any{"hint": item.ArgHint}
-			row["argHint"] = item.ArgHint
-		}
-		if len(item.Aliases) > 0 {
-			row["aliases"] = item.Aliases
-		}
-		if item.QualifiedName != "" {
-			row["qualifiedName"] = item.QualifiedName
-		}
-		if item.Scope != "" {
-			row["scope"] = item.Scope
-		}
-		public = append(public, row)
-	}
-	return public
+	return items
 }
 
 // Active skills already have their exact spelling in the advertisement. Only

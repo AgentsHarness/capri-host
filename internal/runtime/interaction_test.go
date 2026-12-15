@@ -218,7 +218,7 @@ func (*nativeInteractionFixture) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "native", Available: true, Capabilities: map[string]bool{capri.ClientResponseCap: true}}
 }
 func (n *nativeInteractionFixture) Snapshot() capri.Status {
-	return capri.Status{PendingRequests: []capri.PendingReq{n.row}}
+	return capri.Status{HostSnapshot: capri.HostSnapshot{PendingRequests: []capri.PendingReq{n.row}}}
 }
 func (n *nativeInteractionFixture) RespondInteraction(body capri.ClientResponse) error {
 	if body.SessionID != n.row.SessionID || body.RequestID != n.row.RequestID || body.ReceivedAt != n.row.ReceivedAt || body.InteractionKind != n.row.InteractionKind {

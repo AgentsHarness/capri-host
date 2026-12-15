@@ -11,6 +11,7 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/acp"
 
 	"github.com/AgentsHarness/capri-hub/wire"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 func newSessionClient(t *testing.T) *Client {
@@ -125,9 +126,9 @@ func TestEventsBatchingIsContiguous(t *testing.T) {
 	h.handshake(helloAckFrameLiveness(c.epoch, 0, 0, watchingAudience(1, "s1"), 1, 30))
 	runForwardLoop(t, c, bridge)
 
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": "a"})
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": "b"})
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": "c"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": "a"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": "b"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": "c"})
 
 	fr := h.tr.nextOfType(t, wire.TypeEvents, 3*time.Second)
 	if fr.Seq != 1 {
@@ -162,8 +163,8 @@ func TestGapSynthesisKeepsTheRunGapless(t *testing.T) {
 	// Simulate the bus having published 1..4 while the subscriber only saw
 	// 1 and 4 (a droppable burst dropped by the per-subscriber ring).
 	bridge.setSeq(3)
-	bridge.ch <- acp.Event{"type": "chunk", "sessionId": "s1", "text": "one", "seq": uint64(1)}
-	bridge.ch <- acp.Event{"type": "chunk", "sessionId": "s1", "text": "four", "seq": uint64(4)}
+	bridge.ch <- capri.Event{"type": "chunk", "sessionId": "s1", "text": "one", "seq": uint64(1)}
+	bridge.ch <- capri.Event{"type": "chunk", "sessionId": "s1", "text": "four", "seq": uint64(4)}
 
 	fr := h.tr.nextOfType(t, wire.TypeEvents, 3*time.Second)
 	if fr.Seq != 1 || len(fr.Events) != 4 {
@@ -191,8 +192,8 @@ func TestAckStallResumesFromAckedPlusOne(t *testing.T) {
 	h.handshake(helloAckFrameLiveness(c.epoch, 0, 0, watchingAudience(1, "s1"), 1, 30))
 	runForwardLoop(t, c, bridge)
 
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": "a"})
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": "b"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": "a"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": "b"})
 	first := h.tr.nextOfType(t, wire.TypeEvents, 3*time.Second)
 	if first.Seq != 1 || len(first.Events) != 2 {
 		t.Fatalf("first frame seq %d events %d", first.Seq, len(first.Events))
@@ -221,7 +222,7 @@ func TestAudiencePauseStopsUpload(t *testing.T) {
 	h.handshake(helloAckFrame(c.epoch, 0, 0, pausedAudience(1)))
 	runForwardLoop(t, c, bridge)
 
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": "while-paused"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": "while-paused"})
 	// Only heartbeats may arrive while paused.
 	if fr, ok := h.tr.tryFrame(500 * time.Millisecond); ok && fr.Type == wire.TypeEvents {
 		t.Fatal("event frame sent while the audience was empty")
@@ -327,8 +328,8 @@ func TestAudienceTrimsUnwatchedSessions(t *testing.T) {
 	h.handshake(helloAckFrame(c.epoch, 0, 0, watchingAudience(1, "s1")))
 	runForwardLoop(t, c, bridge)
 
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": "watched"})
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s2", "text": "unwatched"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": "watched"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s2", "text": "unwatched"})
 	fr := h.tr.nextOfType(t, wire.TypeEvents, 3*time.Second)
 	if len(fr.Events) != 2 {
 		t.Fatalf("batch = %d events", len(fr.Events))
@@ -348,7 +349,7 @@ func TestAudienceTrimsUnwatchedSessions(t *testing.T) {
 
 	// all:true means the audience cannot be narrowed.
 	c.setAudience(wire.Audience{Gen: 2, Watchers: 1, All: true})
-	bridge.push(acp.Event{"type": "chunk", "sessionId": "s3", "text": "also-kept"})
+	bridge.push(capri.Event{"type": "chunk", "sessionId": "s3", "text": "also-kept"})
 	var kept struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -378,7 +379,7 @@ func TestOversizedEventBecomesPlaceholder(t *testing.T) {
 	}))
 	runForwardLoop(t, c, bridge)
 
-	bridge.push(acp.Event{"type": "tool_call", "sessionId": "s1", "text": strings.Repeat("x", 8<<10)})
+	bridge.push(capri.Event{"type": "tool_call", "sessionId": "s1", "text": strings.Repeat("x", 8<<10)})
 	fr := h.tr.nextOfType(t, wire.TypeEvents, 3*time.Second)
 	var ev struct {
 		Type      string `json:"type"`
@@ -409,7 +410,7 @@ func TestOutboxElidesDroppableWhilePaused(t *testing.T) {
 
 	body := strings.Repeat("y", 700) // under maxFrame 1024, over soft/8
 	for i := 0; i < 6; i++ {
-		bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": body})
+		bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": body})
 	}
 	// soft = 2*1024: the earlier chunks must have been elided in place.
 	deadline := time.Now().Add(3 * time.Second)
@@ -440,7 +441,7 @@ func TestOutboxElidesDroppableWhilePaused(t *testing.T) {
 
 	// Critical entries cannot be elided: enough of them must end the session.
 	for i := 0; i < 12; i++ {
-		bridge.push(acp.Event{"type": "client_request", "sessionId": "s1", "text": body})
+		bridge.push(capri.Event{"type": "client_request", "sessionId": "s1", "text": body})
 	}
 	res := h.wait(t, 5*time.Second)
 	if res.reason != wire.CloseOverflow {
@@ -479,7 +480,7 @@ func TestIdleClosesLiveness(t *testing.T) {
 func TestHeartbeatCarriesDownAckAndStatus(t *testing.T) {
 	c := newSessionClient(t)
 	bridge := newTestBridge()
-	bridge.setStatus(acp.Status{Ready: true, Busy: true, PendingRequests: []acp.PendingReq{{RequestID: "r1"}}})
+	bridge.setStatus(capri.Status{HostSnapshot: capri.HostSnapshot{Ready: true, Busy: true, PendingRequests: []capri.PendingReq{{RequestID: "r1"}}}})
 	h := newSessionHarness(t, c, bridge)
 	h.handshake(helloAckFrame(c.epoch, 0, 0, watchingAudience(1)))
 
@@ -667,7 +668,7 @@ func TestBatchingRespectsMaxFrame(t *testing.T) {
 
 	body := strings.Repeat("q", 400)
 	for i := 0; i < 4; i++ {
-		bridge.push(acp.Event{"type": "chunk", "sessionId": "s1", "text": body})
+		bridge.push(capri.Event{"type": "chunk", "sessionId": "s1", "text": body})
 	}
 	var frames int
 	var covered uint64

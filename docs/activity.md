@@ -50,7 +50,7 @@ Hub 的访客 `status` 只投影白名单会话对应的运行时和只读能力
 
 ## 版本和请求量
 
-会话协议 v11 要求在握手后读取运行时显式声明的 `taskList`、`subagentList`、`taskProbe`，任一启用即可通过 `session/activity` 读取快照。独立操作键为 `taskOutput`、`taskKill`、`subagentCancel`、`terminalBackground`、`subagentMessage`。缺键或值为 `false` 时关闭相应能力。直连 `hello`、`status`、`runtimes` 与经 Hub 选定设备的 `status` 共用能力目录。握手待定、目录过期或运行时不可用时暂停。403 和 422 均停止本次授权范围内的刷新。
+会话协议 v12 要求在握手后读取运行时显式声明的 `taskList`、`subagentList`、`taskProbe`，任一启用即可通过 `session/activity` 读取快照。独立操作键为 `taskOutput`、`taskKill`、`subagentCancel`、`terminalBackground`、`subagentMessage`。缺键或值为 `false` 时关闭相应能力。直连 `hello`、`status`、`runtimes` 与经 Hub 选定设备的 `status` 共用能力目录。握手待定、目录过期或运行时不可用时暂停。403 和 422 均停止本次授权范围内的刷新。
 
 ### 历史测量记录（v7 至 v9）
 

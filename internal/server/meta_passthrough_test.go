@@ -179,3 +179,39 @@ func TestStatusOmitsMetaKeysWhenAbsent(t *testing.T) {
 		t.Errorf("status must not carry sessionMeta when absent: %v", m)
 	}
 }
+
+func TestStatusAndHelloSharePublicSnapshot(t *testing.T) {
+	t.Setenv(ACPHostFakeAgentAuthMeta, `{"show_resolved_model":false,"email":"private"}`)
+	t.Setenv(ACPHostFakeAgentSessionNewMeta, `{"kind":"fresh"}`)
+	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
+	status := getStatus(t, s)
+	hello := readSSEHello(t, s)
+	if status["mode"] == nil || status["authMeta"] == nil || status["sessionMeta"] == nil || hello["type"] != "hello" {
+		t.Fatal(status, hello)
+	}
+	for _, key := range []string{"authMeta", "sessionMeta", "mode", "hubUrl"} {
+		if _, found := hello[key]; found {
+			t.Fatalf("hello contains %s", key)
+		}
+		delete(status, key)
+	}
+	delete(hello, "type")
+	if !reflect.DeepEqual(status, hello) {
+		t.Fatalf("status=%v hello=%v", status, hello)
+	}
+	if !reflect.DeepEqual(status["agentDisplay"], map[string]any{"showResolvedModel": false}) {
+		t.Fatal(status["agentDisplay"])
+	}
+	catalog := decodeBody(t, getJSON(t, s, "/api/runtimes"))
+	for _, key := range []string{"capabilityVersion", "workspace", "runtimes", "defaultRuntimeId"} {
+		if !reflect.DeepEqual(catalog[key], status[key]) {
+			t.Fatalf("catalog differs on %s: %v", key, catalog)
+		}
+	}
+	state := decodeBody(t, postJSON(t, s, "/api/session-state", `{"sessionId":"sess-new"}`))
+	row, _ := state["session"].(map[string]any)
+	if state["ok"] != true || row["state"] != "idle" || !reflect.DeepEqual(status["roster"], []any{row}) {
+		t.Fatal(state, status["roster"])
+	}
+}
