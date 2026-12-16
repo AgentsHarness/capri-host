@@ -47,6 +47,7 @@ type peer struct {
 	permission    string
 	options       []any
 	images        bool
+	tools         map[string]*pendingTool
 }
 
 func (driver *Driver) Info() capri.RuntimeInfo {

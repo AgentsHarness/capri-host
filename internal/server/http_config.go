@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/catalog"
@@ -12,19 +14,22 @@ import (
 
 type hostConfigResponse struct {
 	CapabilityVersion int         `json:"capabilityVersion"`
+	RuntimeEnv        []string    `json:"runtimeEnv,omitempty"`
 	OK                bool        `json:"ok"`
 	Error             string      `json:"error,omitempty"`
 	Config            config.File `json:"config"`
 	Running           struct {
-		Port     int    `json:"port"`
-		Bind     string `json:"bind"`
-		HostID   string `json:"hostId"`
-		HostName string `json:"hostName"`
+		InstanceID string `json:"instanceId"`
+		Port       int    `json:"port"`
+		Bind       string `json:"bind"`
+		HostID     string `json:"hostId"`
+		HostName   string `json:"hostName"`
 	} `json:"running"`
 }
 
 type hostConfigUpdate struct {
 	catalog.RuntimePatch
+	runtimeConfigUpdate
 	Bind              *string            `json:"bind"`
 	Port              *int               `json:"port"`
 	HostID            *string            `json:"host_id"`
@@ -41,26 +46,6 @@ type hostConfigUpdate struct {
 	KeepAwake         *bool              `json:"keep_awake"`
 }
 
-func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Target string `json:"target"`
-	}
-	if err := readJSON(r, &request); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无效的探测请求"})
-		return
-	}
-	path, known := catalog.Detect(request.Target)
-	if !known {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的探测目标"})
-		return
-	}
-	if path == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "未找到可执行的 " + request.Target + "，请先安装或填写绝对路径"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})
-}
-
 func (s *Server) handleGetHostConfig(w http.ResponseWriter, r *http.Request) {
 	cfgFile, err := config.LoadFile()
 	if err != nil {
@@ -70,9 +55,19 @@ func (s *Server) handleGetHostConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.writeHostConfig(w, cfgFile)
+}
+
+func (s *Server) writeHostConfig(w http.ResponseWriter, cfgFile config.File) {
 	var resp hostConfigResponse
 	resp.OK = true
 	resp.CapabilityVersion = capri.CapabilityVersion
+	resp.Running.InstanceID = hostInstanceID
+	for _, key := range []string{"CAPRI_DEFAULT_RUNTIME", "GROK_BIN", "PI_BIN", "CAPRI_PI_SESSIONS_DIR", "CAPRI_PI_APPROVAL_EXTENSION", "CAPRI_CODEX_BIN", "CAPRI_DSH_BIN"} {
+		if os.Getenv(key) != "" {
+			resp.RuntimeEnv = append(resp.RuntimeEnv, key)
+		}
+	}
 	resp.Config = cfgFile
 	resp.Running.Port = s.cfg.Port
 	resp.Running.Bind = s.cfg.BindAddr
@@ -89,27 +84,6 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	curFile, _ := config.LoadFile()
-	targetBind := curFile.Bind
-	if body.Bind != nil {
-		targetBind = *body.Bind
-	}
-	targetToken := curFile.FEToken
-	if body.FEToken != nil {
-		targetToken = *body.FEToken
-	}
-	targetBind = strings.TrimSpace(targetBind)
-	targetToken = strings.TrimSpace(targetToken)
-	if targetBind != "" && targetBind != "127.0.0.1" && targetBind != "localhost" && targetBind != "::1" {
-		if targetToken == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"ok":    false,
-				"error": "局域网访问（" + targetBind + "）必须设置本机钥匙（FE_TOKEN），或改回仅本机访问",
-			})
-			return
-		}
-	}
-
 	if body.Port != nil && *body.Port <= 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "端口必须是正整数"})
 		return
@@ -117,8 +91,12 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 
 	var renameName string
 	var validationErr error
+	var saved config.File
 	err := config.UpdateFileChecked(func(f *config.File) error {
 		validationErr = body.RuntimePatch.Apply(f)
+		if validationErr == nil {
+			validationErr = body.runtimeConfigUpdate.apply(f)
+		}
 		if validationErr != nil {
 			return validationErr
 		}
@@ -168,6 +146,12 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		if body.KeepAwake != nil {
 			f.KeepAwake = body.KeepAwake
 		}
+		bind := strings.TrimSpace(f.Bind)
+		if bind != "" && bind != "127.0.0.1" && bind != "localhost" && bind != "::1" && strings.TrimSpace(f.FEToken) == "" {
+			validationErr = errors.New("局域网访问（" + bind + "）必须设置本机钥匙（FE_TOKEN），或改回仅本机访问")
+			return validationErr
+		}
+		saved = *f
 		return nil
 	})
 	if validationErr != nil {
@@ -189,15 +173,5 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	saved, _ := config.LoadFile()
-	var resp hostConfigResponse
-	resp.OK = true
-	resp.CapabilityVersion = capri.CapabilityVersion
-	resp.Config = saved
-	resp.Running.Port = s.cfg.Port
-	resp.Running.Bind = s.cfg.BindAddr
-	resp.Running.HostID = s.cfg.HostID
-	resp.Running.HostName = s.cfg.HostName
-
-	writeJSON(w, http.StatusOK, resp)
+	s.writeHostConfig(w, saved)
 }

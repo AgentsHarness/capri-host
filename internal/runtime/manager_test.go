@@ -175,6 +175,26 @@ func TestLegacyRecordAndStaleTurn(t *testing.T) {
 	driver := &testDriver{kind: "example"}
 	m := newTestManager(dir, driver)
 	defer m.Shutdown()
+	rows, _, _, err := m.ListSessions(t.Context())
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	if row := rows[0].(map[string]any); row["currentModelId"] != "alpha" || row["reasoningEffort"] != "high" {
+		t.Fatal("missing persisted selection in session list", row)
+	}
+	limit := 1
+	recent, err := m.WorkspaceSummaries(t.Context(), &limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item := recent.([]any)[0].(map[string]any); item["current_model_id"] != "alpha" || item["reasoning_effort"] != "high" {
+		t.Fatal("missing persisted selection in workspace summaries", item)
+	}
+	loaded, err := m.ResumeSession(t.Context(), id, dir)
+	models, _ := loaded["models"].(map[string]any)
+	if err != nil || models["currentModelId"] != "alpha" || models["reasoningEffort"] != "high" || len(m.Snapshot().Roster) != 0 {
+		t.Fatal("resume should return the persisted selection without launching a peer", loaded, err)
+	}
 	sendForTest(t, m, id, "one")
 	p := driver.get(id)
 	if got := p.opened; got.NativeID != "old" || got.File != "native.jsonl" || !got.RequireFile || got.Model != "alpha" || got.Effort != "high" {

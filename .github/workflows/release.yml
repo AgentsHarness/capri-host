@@ -111,12 +111,15 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -ldflags "-s -w -X github.com/AgentsHarness/capri-host/internal/buildinfo.Version=${GITHUB_REF_NAME}" -o "dist/Capri-host-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}" ./cmd/capri-host
+          bash packaging/make-cli-zip.sh "dist/Capri-host-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
           name: Capri-host-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/Capri-host-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/Capri-host-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}
+            dist/Capri-host-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}.zip
           retention-days: 1
           if-no-files-found: error
 

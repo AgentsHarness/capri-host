@@ -137,6 +137,10 @@ func (connection *peer) codexApproval(id any, method string, params object) {
 	} else if params["kind"] == "writeStdin" {
 		action = "Codex 请求向终端发送输入"
 	}
+	detail, record := connection.approval(stdio.Text(params["itemId"]))
+	if detail != "" && stdio.Text(params["command"]) == "" {
+		action += "\n" + detail
+	}
 	req := protocol.Interaction{Kind: protocol.Permission, Title: codexApprovalTitle(action, params, stdio.Map(params["additionalPermissions"]))}
 	choices := stdio.List(params["availableDecisions"])
 	if params["availableDecisions"] == nil {
@@ -176,6 +180,7 @@ func (connection *peer) codexApproval(id any, method string, params object) {
 		if !answer.Cancelled && offered[answer.OptionID] {
 			decision = answer.OptionID
 		}
+		record(decision == "decline", answer.Cancelled || decision == "cancel")
 		return connection.reply(id, object{"decision": decision})
 	})
 }

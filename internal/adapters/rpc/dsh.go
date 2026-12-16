@@ -238,7 +238,8 @@ func (connection *peer) startDSH(ctx context.Context, prompt protocol.Prompt) er
 			return errors.New("DSH 未声明图片输入能力")
 		}
 	}
-	// Write before returning so a cancellation cannot overtake a new prompt.
+	// DSH replies only at turn end. Write first so an immediate cancel
+	// cannot overtake the prompt, then wait independently of Start's context.
 	params := object{"sessionId": connection.id, "prompt": prompt.Blocks}
 	wait, err := connection.client.BeginCall(ctx, object{"jsonrpc": "2.0", "method": "session/prompt", "params": params})
 	if err != nil {
@@ -248,6 +249,9 @@ func (connection *peer) startDSH(ctx context.Context, prompt protocol.Prompt) er
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		defer cancel()
 		result, err := wait(ctx)
+		connection.mu.Lock()
+		connection.tools = nil
+		connection.mu.Unlock()
 		event := protocol.Event{Type: protocol.Done}
 		if err != nil {
 			event = protocol.Event{Type: protocol.Failed, Text: err.Error()}
@@ -289,19 +293,23 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 			}
 			connection.sink.Emit(protocol.Event{Type: kind, Text: stdio.Text(stdio.Map(update["content"])["text"])})
 		case "tool_call", "tool_call_update":
-			tool := &protocol.Tool{ID: stdio.Text(update["toolCallId"]), Kind: stdio.Text(update["kind"]), Title: stdio.Text(update["title"]), Status: stdio.Text(update["status"]), Extra: update}
-			connection.sink.Emit(protocol.Event{Type: protocol.Kind(stdio.Text(update["sessionUpdate"])), Tool: tool})
+			connection.dshTool(update)
 		case "config_option_update":
 			connection.setOptions(update)
 			data := connection.dshModels()
 			connection.sink.Emit(protocol.Event{Type: protocol.Model, Model: data.CurrentModelID})
 		}
 	case "session/request_permission":
-		title := stdio.Text(stdio.Map(params["toolCall"])["title"])
+		call := stdio.Map(params["toolCall"])
+		title, record := connection.approval(stdio.Text(call["toolCallId"]))
+		if title == "" {
+			title = stdio.Text(call["title"])
+		}
 		if title == "" {
 			title = "DSH 请求执行工具"
 		}
 		req := protocol.Interaction{Kind: protocol.Permission, Title: title}
+		denials := make(map[string]bool)
 		for _, raw := range stdio.List(params["options"]) {
 			item := stdio.Map(raw)
 			option := protocol.Option{ID: stdio.Text(item["optionId"]), Label: stdio.Text(item["name"])}
@@ -311,6 +319,7 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 			case "reject_once":
 				option.Label = "拒绝"
 			}
+			denials[option.ID] = item["kind"] == "reject_once" || item["kind"] == "reject_always"
 			req.Options = append(req.Options, option)
 		}
 		connection.ask(id, req, func(answer protocol.Answer) error {
@@ -318,6 +327,7 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 			if !answer.Cancelled && answer.OptionID != "" {
 				outcome = object{"outcome": "selected", "optionId": answer.OptionID}
 			}
+			record(denials[answer.OptionID], answer.Cancelled)
 			return connection.reply(id, object{"outcome": outcome})
 		})
 	default:

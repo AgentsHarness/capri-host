@@ -39,10 +39,6 @@ func (d *Driver) handleSessionSearch(ctx context.Context, req protocol.Extension
 	return d.xaiCall(ctx, "x.ai/session/search", params)
 }
 
-func (d *Driver) handleSessionsList(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	return d.xaiCall(ctx, "x.ai/sessions/list", map[string]any{})
-}
-
 // handlePromptHistory — {cwd?, sessionId?}；wire snake_case（cwd / session_id）。
 func (d *Driver) handlePromptHistory(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	var body struct {

@@ -277,6 +277,9 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 	case "turn/started":
 		connection.codexReviewTurnStarted(stdio.Map(params["turn"]))
 	case "turn/completed":
+		connection.mu.Lock()
+		connection.tools = nil
+		connection.mu.Unlock()
 		connection.codexReviewTurnCompleted(stdio.Map(params["turn"]))
 	case "item/started", "item/completed":
 		item := stdio.Map(params["item"])
@@ -297,25 +300,7 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 			}
 			return true
 		}
-		kind := map[string]string{"commandExecution": "execute", "fileChange": "edit", "mcpToolCall": "other", "webSearch": "search", "dynamicToolCall": "other"}[stdio.Text(item["type"])]
-		if kind == "" {
-			return true
-		}
-		title := stdio.Text(item["command"])
-		if title == "" {
-			title = stdio.Text(item["type"])
-		}
-		tool := &protocol.Tool{ID: stdio.Text(item["id"]), Kind: kind, Title: title, Status: "in_progress"}
-		event := protocol.Event{Type: protocol.ToolCall, Tool: tool}
-		if method == "item/completed" {
-			event.Type = protocol.ToolUpdate
-			tool.Status = "completed"
-			if item["status"] == "failed" || item["status"] == "declined" {
-				tool.Status = "failed"
-			}
-			tool.RawOutput = item["aggregatedOutput"]
-		}
-		connection.sink.Emit(event)
+		connection.codexTool(stdio.Map(params["item"]), method == "item/completed")
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		connection.codexApproval(id, method, params)
 	case "item/permissions/requestApproval":

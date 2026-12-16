@@ -123,6 +123,37 @@ func recordedParams(t *testing.T, s *Server, recordPath, path, body, method stri
 	return params
 }
 
+func TestFixedExtensionMethods(t *testing.T) {
+	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
+	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
+	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
+
+	// 相同形状的路由共用处理器，核对实际的原生方法名和允许通过的参数。
+	const input = `{"path":"/ws/file","limit":3}`
+	withLimit := map[string]any{"path": "/ws/file", "limit": float64(3)}
+	pathOnly := map[string]any{"path": "/ws/file"}
+	for _, tc := range []struct {
+		path, method string
+		want         map[string]any
+	}{
+		{capri.GrokFSListPath, "fs/list", withLimit},
+		{capri.GrokFSReadFilePath, "fs/read_file", withLimit},
+		{capri.GrokFSExistsPath, "fs/exists", pathOnly},
+		{capri.GrokFSDeleteFilePath, "fs/delete_file", pathOnly},
+		{capri.GrokGitWorktreeDBStatsPath, "git/worktree/db/stats", map[string]any{}},
+		{capri.GrokGitWorktreeDBPathPath, "git/worktree/db/path", map[string]any{}},
+		{capri.GrokGitWorktreeDBRebuildPath, "git/worktree/db/rebuild", map[string]any{}},
+		{capri.GrokSessionsListPath, "sessions/list", map[string]any{}},
+		{capri.GrokSkillsRefreshBaselinePath, "skills/refresh-baseline", map[string]any{}},
+	} {
+		got := recordedParams(t, s, recordPath, tc.path, input, "_x.ai/"+tc.method)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s params = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestExtWireKeys(t *testing.T) {
 	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
 	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)

@@ -9,6 +9,7 @@
 #
 #   Capri/Capri.exe              双击运行的就是它（GUI 子系统，无控制台窗口）
 #   Capri/bin/Capri-host.exe     引擎，由 Capri.exe 拉起
+#   Capri/bin/pi-approval.ts     Pi 工具审批扩展，按需启用
 #
 # Environment:
 #   VERSION  version stamp (default dev), same tag the release uses
@@ -66,6 +67,7 @@ for arch in "${ARCHES[@]}"; do
 
   dest="$OUT/$arch/Capri"
   mkdir -p "$dest/bin"
+  cp "$ROOT/extensions/pi-approval.ts" "$dest/bin/"
 
   # The engine goes in bin/ so the folder the user actually looks at holds one
   # obvious thing to run. It stays a console-subsystem binary: it logs to

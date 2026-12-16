@@ -63,6 +63,8 @@ func (b *Bridge) ListSessions(ctx context.Context, opts ...ListSessionsOpts) (se
 		lastActiveAt  int64
 		title         string
 		updatedAt     string
+		modelID       string
+		effort        string
 		// turnOpen / turnSeenAt: the agent-observed turn, which is also what
 		// stands in for sessions this host process never created/loaded
 		// (they have no roster entry, hence no prompt counter).
@@ -86,8 +88,10 @@ func (b *Bridge) ListSessions(ctx context.Context, opts ...ListSessionsOpts) (se
 			st.turnKnown = true
 		}
 		if s := b.sessions[sid]; s != nil {
+			state := s.public()
 			st.live = true
-			st.state = s.State()
+			st.state = state.State()
+			st.modelID, st.effort = state.CurrentModelID, state.ReasoningEffort
 			st.busy = s.Busy
 			st.awaitingInput = s.AwaitingInput
 			st.lastActiveAt = s.LastActiveAt
@@ -154,6 +158,12 @@ func (b *Bridge) ListSessions(ctx context.Context, opts ...ListSessionsOpts) (se
 			}
 			if st.updatedAt != "" {
 				m[kUpdatedAt] = st.updatedAt
+			}
+			if st.modelID != "" {
+				m["currentModelId"] = st.modelID
+			}
+			if st.effort != "" {
+				m["reasoningEffort"] = st.effort
 			}
 		case st != nil && st.turnOpen:
 			// The session is not in this host's roster (another client

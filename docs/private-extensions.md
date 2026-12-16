@@ -71,3 +71,17 @@ Pi 和 DSH 的工具结果可分别标记 `toolFormat=pi.text.v1` 和 `toolForma
 参见[会话扩展和目标测试](../internal/server/session_extensions_test.go)及[归属与权限测试](../internal/server/extension_access_test.go)。
 
 `TestIndependentStoresUseResolvedCoreAndCapabilities` 和 `TestOpaqueStoreRequiresExplicitSessionAndOwnsNativeHistory` 核对多驱动归属及原生历史。`TestIdempotencyOwnerRoutes` 核对直连和中继重试。Hub 的 `TestGuestIgnoresPrivateAndUnknownExtensions` 与 wire 的 `TestNativeExtensionDependencies` 分别核对访客投影和能力依赖。
+
+### 阶段 11 的设备与运行时验证记录（2026-12-15）
+
+本节记录会话协议升级前的独立采样。当时装配了 12 个 GET、195 个 POST，共 204 个不同路径，其中 Grok 校验组有 119 个入口。新增的 `POST /api/host/detect-runtime` 是设备配置操作，沿用设备鉴权。配置读写、运行时探测和能力回读见[运行时设置](runtimes.md#配置与选择)。
+
+按请求方法和去掉查询参数的路径，核对当时仅有前端封装或没有前端调用路径的 45 项操作。11 月 24 日至 12 月 15 日 14:17，Hub 中继开始记录 10,471 次，本机 Host 中继响应 7,466 次。12 月 15 日 13:57 至 14:37 本机 Host 直连和中继计数的九个窗口共 2,801 次。三组样本中这 45 项均无命中。Hub 与本机中继流量重叠，直连样本仅覆盖一台设备的短时窗口。
+
+当时删除了 FE 中仅有封装的 28 项和相应幂等清单项。Host 将 6 个无参方法、4 个文件操作和 2 个从工作树创建的变体合为 4 组处理逻辑。方法常量绑定在路由注册处，保留逐路由的能力、归属、写入权限和参数过滤。`TestFixedExtensionMethods` 和 `TestExtWireKeys` 校验转发到原生进程的方法与实际载荷。
+
+- 仅切换设备并发发出的首轮名册和工作区请求允许跨目标设备的首次握手。握手确认的活跃会话与返回数据冲突时补拉相应资源。设备切回、再次握手、断线、身份变化和旧响应由 `switchTiming.test.ts` 覆盖。
+- 线上四台设备经过两次独立 WebSocket 握手、九次订阅和状态查询，目标设备 ID 一致。临时 Hub 同时连接 `dev-c2350e5` 和新版 Host，覆盖旧版设置降级、断线后按序号补拉、两条 Pi 原生会话的重启恢复及访客隔离。访客请求同设备未授权会话的普通历史时，Hub 将目标固定到授权会话。跨设备、配置、探测、发送以及伪造父会话的请求返回 403。
+- Codex CLI 0.177.4 与 DSH 0.2.2-rc.5 使用隔离配置和本地合成模型，覆盖模型与强度、图片、工具命令、拒绝审批、立即取消和恢复后的上下文。DSH 先写入 prompt 再异步等待结果，审批只含工具 ID 时补上当前会话的命令和权限范围。`TestNativeRPCSession` 使用 `CAPRI_TEST_CODEX_BIN` 与 `CAPRI_TEST_DSH_BIN` 指定真实可执行文件。
+
+后续验证可补充其他设备的直连调用窗口、真实账号额度、自定义模型写入、MCP OAuth 和付费模型长回合。分支和文件回退按[分支契约](branches.md)单独核对。

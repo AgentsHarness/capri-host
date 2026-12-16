@@ -1,6 +1,7 @@
 import Foundation
 
 final class HostProcess {
+    var onExit: (() -> Void)?
     private let lock = NSLock()
     private var process: Process?
     private var logHandle: FileHandle?
@@ -67,6 +68,7 @@ final class HostProcess {
                 if finished.terminationStatus != 0 {
                     self.lastError = "capri-host 退出码 \(finished.terminationStatus)"
                 }
+                DispatchQueue.main.async { [weak self] in self?.onExit?() }
             }
             self.lock.unlock()
             appLog("capri-host exited status=\(finished.terminationStatus)")

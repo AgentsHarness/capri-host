@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -174,17 +175,44 @@ func UpdateFile(fn func(*File)) error {
 	})
 }
 
-// UpdateFileChecked aborts the write if the patch rejects the locked file.
-func UpdateFileChecked(apply func(*File) error) error {
+// UpdateFileChecked validates against the same locked revision that is saved.
+func UpdateFileChecked(fn func(*File) error) error {
 	return withFileLock(func() error {
-		f, err := LoadFile()
+		var f File
+		var extra map[string]json.RawMessage
+		data, err := os.ReadFile(Path())
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil {
+			if err := json.Unmarshal(data, &f); err != nil {
+				return err
+			}
+			// A newer tray or a hand-edited file can have keys this Host
+			// doesn't know. Keep them on disk, out of the public File API.
+			if err := json.Unmarshal(data, &extra); err != nil {
+				return err
+			}
+			t := reflect.TypeOf(f)
+			for i := range t.NumField() {
+				key, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+				delete(extra, key)
+			}
+		}
+		if err := fn(&f); err != nil {
+			return err
+		}
+		if len(extra) == 0 {
+			return saveFile(f)
+		}
+		updated, err := json.Marshal(f)
 		if err != nil {
 			return err
 		}
-		if err := apply(&f); err != nil {
+		if err := json.Unmarshal(updated, &extra); err != nil {
 			return err
 		}
-		return saveFile(f)
+		return saveFile(extra)
 	})
 }
 
@@ -209,7 +237,7 @@ func withFileLock(fn func() error) error {
 	return fn()
 }
 
-func saveFile(f File) error {
+func saveFile(f any) error {
 	dir := Dir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

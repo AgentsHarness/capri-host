@@ -70,6 +70,7 @@ for f in MenuBarIcon.png MenuBarIcon@2x.png MenuBarIcon@3x.png AppIcon.png; do
 done
 cp "$ICON_SRC"/MenuBarIcon*.png "$RES/"
 cp "$ICON_SRC/AppIcon.png" "$RES/"
+cp "$ROOT/extensions/pi-approval.ts" "$RES/"
 
 PNG="$ROOT/packaging/macos/CapriApp/AppIcon.png"
 ICONSET="$TMP/Capri.iconset"

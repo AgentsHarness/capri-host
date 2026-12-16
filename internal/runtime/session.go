@@ -76,7 +76,7 @@ func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool
 	defer current.mu.Unlock()
 	record := current.record
 	state := capri.SessionState{SessionID: record.ID, RuntimeID: record.Runtime, Cwd: record.Cwd, Title: cmp.Or(record.Title, current.preview),
-		Context: record.Context, ReasoningEffort: record.Effort,
+		Context: record.Context, CurrentModelID: record.Model, ReasoningEffort: record.Effort,
 		CreatedAt: record.Created, LastActiveAt: record.Updated, UpdatedAt: time.UnixMilli(record.Updated).UTC().Format(time.RFC3339Nano),
 		Compacting: current.manual != nil && !current.compactAt.IsZero(), Busy: current.active != nil || !current.compactAt.IsZero(), AwaitingInput: len(current.pending) > 0}
 	var pending []capri.PendingReq

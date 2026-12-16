@@ -5,7 +5,7 @@
 #   scripts/release-local.sh v0.5.1 --build-only
 #   scripts/release-local.sh v0.5.1 --notes-file /tmp/notes.md
 #
-# 产物写到 dist/release/<tag>/，包含 4 个平台二进制、2 个 Windows zip、
+# 产物写到 dist/release/<tag>/，包含 4 个平台二进制和 CLI zip、2 个 Windows zip、
 # macOS zip/dmg。默认会创建或更新 GitHub Release；--build-only 只出包。
 # 完整出包需要 macOS（Capri.app/dmg）、Go、pnpm、gh。脚本会先构建
 # ../acp-fe，再把 dist 拷进 internal/server/web/dist 供 go:embed 使用。
@@ -121,6 +121,7 @@ for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
     go build -trimpath \
     -ldflags "-s -w -X github.com/AgentsHarness/capri-host/internal/buildinfo.Version=${TAG}" \
     -o "$OUT/$name" ./cmd/capri-host
+  bash packaging/make-cli-zip.sh "$OUT/$name"
 done
 
 echo "build  Capri-${TAG}-windows-{amd64,arm64}.zip"

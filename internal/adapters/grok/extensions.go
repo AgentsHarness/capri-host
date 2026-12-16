@@ -20,7 +20,7 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 	}
 	return []protocol.ProviderAction{
 		{Path: capri.GrokSessionSearchPath, Capability: capri.GrokHistorySearch, Run: d.handleSessionSearch},
-		{Path: capri.GrokSessionsListPath, Capability: capri.GrokSessions, Run: d.handleSessionsList},
+		{Path: capri.GrokSessionsListPath, Capability: capri.GrokSessions, Run: d.xaiNoArgs("x.ai/sessions/list")},
 		{Path: capri.GrokPromptHistoryPath, Capability: capri.GrokSessions, Run: d.handlePromptHistory},
 		{Path: capri.GrokBtwPath, Capability: capri.GrokBtw, SessionRequired: true, Run: d.handleBtw},
 		{Path: capri.GrokWorkspacesListPath, Capability: capri.GrokSessions, Run: d.handleWorkspacesList},
@@ -40,17 +40,17 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 		{Path: capri.GrokGitCheckoutSessionHeadPath, Capability: capri.GrokGitManage, SessionRequired: true, WorkspaceWrite: true, Run: d.handleGitCheckoutSessionHead},
 		{Path: capri.GrokGitWorktreeRemovePath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.handleWorktreeRemove},
 		{Path: capri.GrokGitWorktreeApplyPath, Capability: capri.GrokGitManage, SessionRequired: true, WorkspaceWrite: true, Run: d.handleWorktreeApply},
-		{Path: capri.GrokGitWorktreeCreateFromWorktreePath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.handleWorktreeCreateFromWorktree},
-		{Path: capri.GrokGitWorktreeCreateFromWorktreeSyncPath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.handleWorktreeCreateFromWorktreeSync},
+		{Path: capri.GrokGitWorktreeCreateFromWorktreePath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.createFromWorktree("x.ai/git/worktree/create_from_worktree")},
+		{Path: capri.GrokGitWorktreeCreateFromWorktreeSyncPath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.createFromWorktree("x.ai/git/worktree/create_from_worktree_sync")},
 		{Path: capri.GrokGitWorktreeListPath, Capability: capri.GrokGit, Run: d.handleWorktreeList},
 		{Path: capri.GrokGitWorktreeShowPath, Capability: capri.GrokGit, Run: d.handleWorktreeShow},
 		{Path: capri.GrokGitWorktreeDetachPath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.handleWorktreeDetach},
 		{Path: capri.GrokGitWorktreeSalvagePath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.handleWorktreeSalvage},
 		{Path: capri.GrokGitWorktreeCleanArtifactsPath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.handleWorktreeCleanArtifacts},
 		{Path: capri.GrokGitWorktreeGCPath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.handleWorktreeGc},
-		{Path: capri.GrokGitWorktreeDBStatsPath, Capability: capri.GrokGit, Run: d.handleWorktreeDbStats},
-		{Path: capri.GrokGitWorktreeDBRebuildPath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.handleWorktreeDbRebuild},
-		{Path: capri.GrokGitWorktreeDBPathPath, Capability: capri.GrokGit, Run: d.handleWorktreeDbPath},
+		{Path: capri.GrokGitWorktreeDBStatsPath, Capability: capri.GrokGit, Run: d.xaiNoArgs("x.ai/git/worktree/db/stats")},
+		{Path: capri.GrokGitWorktreeDBRebuildPath, Capability: capri.GrokGitManage, WorkspaceWrite: true, Run: d.xaiNoArgs("x.ai/git/worktree/db/rebuild")},
+		{Path: capri.GrokGitWorktreeDBPathPath, Capability: capri.GrokGit, Run: d.xaiNoArgs("x.ai/git/worktree/db/path")},
 		{Path: capri.GrokMCPReadResourcePath, Capability: capri.GrokMcp, ActiveSession: active, Run: d.handleMCPReadResource},
 		{Path: capri.GrokMCPAuthStatusPath, Capability: capri.GrokMcp, ActiveSession: active, Run: d.handleMCPAuthStatus},
 		{Path: capri.GrokMCPSetupPath, Capability: capri.GrokMcpManage, ActiveSession: active, Run: d.handleMCPSetup},
@@ -60,17 +60,17 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 		{Path: capri.GrokSkillsTogglePath, Capability: capri.GrokSkillsManage, Run: d.handleSkillsToggle},
 		{Path: capri.GrokSkillsAddPath, Capability: capri.GrokSkillsManage, Run: d.handleSkillsAdd},
 		{Path: capri.GrokSkillsRemovePath, Capability: capri.GrokSkillsManage, Run: d.handleSkillsRemove},
-		{Path: capri.GrokSkillsRefreshBaselinePath, Capability: capri.GrokSkillsManage, Run: d.handleSkillsRefreshBaseline},
+		{Path: capri.GrokSkillsRefreshBaselinePath, Capability: capri.GrokSkillsManage, Run: d.xaiNoArgs("x.ai/skills/refresh-baseline")},
 		{Path: capri.GrokHooksListPath, Capability: capri.GrokHooks, ActiveSession: active, Run: d.handleHooksList},
 		{Path: capri.GrokHooksActionPath, Capability: capri.GrokHooksManage, ActiveSession: active, Run: d.handleHooksAction},
 		{Path: capri.GrokWorkflowsListPath, Capability: capri.GrokWorkflows, ActiveSession: active, Run: d.handleWorkflowsList},
 		{Path: capri.GrokSkillsResetPath, Capability: capri.GrokSkillsManage, Run: d.handleSkillsReset},
 		{Path: capri.GrokSkillsConfigPath, Capability: capri.GrokSkills, Run: d.handleSkillsConfig},
-		{Path: capri.GrokFSListPath, Capability: capri.GrokFs, Run: d.handleFSList},
-		{Path: capri.GrokFSReadFilePath, Capability: capri.GrokFs, Run: d.handleFSReadFile},
-		{Path: capri.GrokFSExistsPath, Capability: capri.GrokFs, Run: d.handleFSExists},
+		{Path: capri.GrokFSListPath, Capability: capri.GrokFs, Run: d.fsReadWithOptions("x.ai/fs/list")},
+		{Path: capri.GrokFSReadFilePath, Capability: capri.GrokFs, Run: d.fsReadWithOptions("x.ai/fs/read_file")},
+		{Path: capri.GrokFSExistsPath, Capability: capri.GrokFs, Run: d.fsPathOnly("x.ai/fs/exists")},
 		{Path: capri.GrokFSWriteFilePath, Capability: capri.GrokFsManage, WorkspaceWrite: true, Run: d.handleFSWriteFile},
-		{Path: capri.GrokFSDeleteFilePath, Capability: capri.GrokFsManage, WorkspaceWrite: true, Run: d.handleFSDeleteFile},
+		{Path: capri.GrokFSDeleteFilePath, Capability: capri.GrokFsManage, WorkspaceWrite: true, Run: d.fsPathOnly("x.ai/fs/delete_file")},
 		{Path: capri.GrokModelsSetDefaultPath, Capability: capri.GrokModelsManage, Run: d.handleSetDefaultModel},
 		{Path: capri.GrokModelsListPath, Capability: capri.GrokModels, Run: d.handleCustomModels},
 		{Path: capri.GrokModelsUpsertPath, Capability: capri.GrokModelsManage, Run: d.handleCustomModelUpsert},
@@ -113,6 +113,13 @@ func badRequest(msg string) error { return &protocol.HTTPError{Code: 400, Msg: m
 
 func (d *Driver) PromptExtensions() []string {
 	return []string{capri.GrokLoop, capri.GrokMedia, capri.GrokWorkflowsManage}
+}
+
+// 无参扩展方法由路由表指定，始终发送空对象。
+func (d *Driver) xaiNoArgs(method string) protocol.ProviderHandler {
+	return func(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
+		return d.xaiCall(ctx, method, map[string]any{})
+	}
 }
 
 // gitRootParams 把 git 端点的 {cwd?} 映射为 wire params（cwd 为空则不带 gitRoot）。

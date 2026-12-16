@@ -49,6 +49,14 @@ struct CapriApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppModel.shared.bootstrap()
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshAfterMenuOrWake),
+            name: NSMenu.didBeginTrackingNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshAfterMenuOrWake),
+            name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    @objc private func refreshAfterMenuOrWake(_ notification: Notification) {
+        AppModel.shared.refreshStatus()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

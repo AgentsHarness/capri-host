@@ -6,48 +6,34 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
-// handleFSList — {path, depth?, includeHidden?, limit?, ...}（camelCase；
-// path 必填，其余键原样透传）。
-func (d *Driver) handleFSList(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	var body map[string]any
-	if err := req.Decode(&body); err != nil {
-		return nil, err
+// list 和 read_file 除必填 path 外还接收深度、文件大小等原生选项。
+func (d *Driver) fsReadWithOptions(method string) protocol.ProviderHandler {
+	return func(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
+		var body map[string]any
+		if err := req.Decode(&body); err != nil {
+			return nil, err
+		}
+		if path, _ := body["path"].(string); path == "" {
+			return nil, badRequest("需要 path")
+		}
+		return d.xaiCall(ctx, method, body)
 	}
-	if body == nil {
-		body = map[string]any{}
-	}
-	if path, _ := body["path"].(string); path == "" {
-		return nil, badRequest("需要 path")
-	}
-	return d.xaiCall(ctx, "x.ai/fs/list", body)
 }
 
-// handleFSReadFile — {path, maxBytes?, ...}（path 必填，其余键原样透传）。
-func (d *Driver) handleFSReadFile(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	var body map[string]any
-	if err := req.Decode(&body); err != nil {
-		return nil, err
+// exists 和 delete_file 只转发 path，忽略其他请求字段。
+func (d *Driver) fsPathOnly(method string) protocol.ProviderHandler {
+	return func(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := req.Decode(&body); err != nil {
+			return nil, err
+		}
+		if body.Path == "" {
+			return nil, badRequest("需要 path")
+		}
+		return d.xaiCall(ctx, method, map[string]any{"path": body.Path})
 	}
-	if body == nil {
-		body = map[string]any{}
-	}
-	if path, _ := body["path"].(string); path == "" {
-		return nil, badRequest("需要 path")
-	}
-	return d.xaiCall(ctx, "x.ai/fs/read_file", body)
-}
-
-func (d *Driver) handleFSExists(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	var body struct {
-		Path string `json:"path"`
-	}
-	if err := req.Decode(&body); err != nil {
-		return nil, err
-	}
-	if body.Path == "" {
-		return nil, badRequest("需要 path")
-	}
-	return d.xaiCall(ctx, "x.ai/fs/exists", map[string]any{"path": body.Path})
 }
 
 // ── 文件系统（x.ai/fs/write_file、delete_file）────────────────────────
@@ -72,19 +58,4 @@ func (d *Driver) handleFSWriteFile(ctx context.Context, req protocol.ExtensionRe
 		params["createDirs"] = *body.CreateDirs
 	}
 	return d.xaiCall(ctx, "x.ai/fs/write_file", params)
-}
-
-// handleFSDeleteFile — POST /api/extensions/grok/fs/delete-file {path} →
-// x.ai/fs/delete_file {sessionId?, path}（path 必填）。
-func (d *Driver) handleFSDeleteFile(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	var body struct {
-		Path string `json:"path"`
-	}
-	if err := req.Decode(&body); err != nil {
-		return nil, err
-	}
-	if body.Path == "" {
-		return nil, badRequest("需要 path")
-	}
-	return d.xaiCall(ctx, "x.ai/fs/delete_file", map[string]any{"path": body.Path})
 }

@@ -273,6 +273,9 @@ func TestModelCatalogKeepsWindowAndEffortPerSession(t *testing.T) {
 	b.handleSessionUpdate(map[string]any{"sessionId": "s1", "update": map[string]any{"sessionUpdate": "model_auto_switched", "new_model_id": "b"}})
 	first, _ = b.ModelCatalog("s1")
 	plain := first.AvailableModels[1]
+	if a, b := b.SessionStateOf("s1"), b.SessionStateOf("s2"); a.CurrentModelID != "b" || a.ReasoningEffort != "" || b.CurrentModelID != "a" || b.ReasoningEffort != "low" {
+		t.Fatal("roster did not follow the per-session model switch", a, b)
+	}
 	if first.CurrentModelID != "b" || first.ReasoningEffort != "" || len(plain.ReasoningEfforts) > 0 || plain.SupportsImages == nil || *plain.SupportsImages {
 		t.Fatal(first)
 	}

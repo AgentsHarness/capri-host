@@ -19,10 +19,12 @@ final class AppModel: ObservableObject {
     private let host = HostProcess()
     private let sleepInhibitor = SleepInhibitor()
     private var timer: Timer?
+    private var changingHost = false
     private var hubFetchGen = 0
     private var hubFetchBusy = false
     private var lastStartAtLoginPref: Bool?
     private var lastKeepAwakePref: Bool?
+    private var lastConfig: ConfigFile?
     private var configWatch: DispatchSourceFileSystemObject?
 
     private init() {}
@@ -48,14 +50,9 @@ final class AppModel: ObservableObject {
         startAtLogin = Autostart.isEnabled
         keepAwake = sleepInhibitor.isEnabled
 
+        host.onExit = { [weak self] in self?.refreshStatus() }
         startConfigWatcher()
         refreshStatus()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.refreshStatus()
-        }
-        if let t = timer {
-            RunLoop.main.add(t, forMode: .common)
-        }
 
         if !ConfigFile.exists() {
             openSettings()
@@ -82,7 +79,11 @@ final class AppModel: ObservableObject {
             queue: .main
         )
         source.setEventHandler { [weak self] in
-            self?.syncSystemPrefs()
+            guard let self else { return }
+            // 同一目录里还有会话索引和配对记录，只有配置变化才重新探测。
+            let config = ConfigFile.load()
+            guard config != self.lastConfig else { return }
+            self.refreshStatus(config)
         }
         source.setCancelHandler {
             close(fd)
@@ -94,8 +95,7 @@ final class AppModel: ObservableObject {
     /// 把网页设置页写入的 start_at_login / keep_awake 落到系统登录项和
     /// 电源断言上。只在配置文件变化时应用，避免和用户在系统设置里做的
     /// 修改互相打架。
-    private func syncSystemPrefs() {
-        let f = ConfigFile.load()
+    private func syncSystemPrefs(_ f: ConfigFile) {
         if lastStartAtLoginPref != f.shouldStartAtLogin {
             lastStartAtLoginPref = f.shouldStartAtLogin
             appLog("配置变更: start_at_login=\(f.shouldStartAtLogin)")
@@ -116,23 +116,40 @@ final class AppModel: ObservableObject {
                 sleepInhibitor.disable()
             }
         }
-
-        let login = Autostart.isEnabled
-        if startAtLogin != login { startAtLogin = login }
-        let awake = sleepInhibitor.isEnabled
-        if keepAwake != awake { keepAwake = awake }
     }
 
-    func refreshStatus() {
-        let f = ConfigFile.load()
+    private func scheduleRefresh(transitioning: Bool) {
+        timer?.invalidate()
+        let fireDate = Date(timeIntervalSinceNow: transitioning ? 1 : 8)
+        let next = Timer(fire: fireDate, interval: 0, repeats: false) { [weak self] _ in
+            self?.refreshStatus()
+        }
+        next.tolerance = transitioning ? 0.1 : 0.8
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
+
+    func refreshStatus(_ f: ConfigFile = ConfigFile.load()) {
+        if f != lastConfig {
+            lastConfig = f
+            syncSystemPrefs(f)
+        }
         let login = Autostart.isEnabled
         if startAtLogin != login { startAtLogin = login }
         let awake = sleepInhibitor.isEnabled
         if keepAwake != awake { keepAwake = awake }
         if lanBound != f.isLAN { lanBound = f.isLAN }
-        let ours = host.isRunning
-        let portNum = (ours ? host.endpoint()?.port : nil) ?? f.listenPort
-        let listen = HostProcess.isListening(port: portNum)
+        guard !changingHost else { return }
+        if host.isRunning, let endpoint = host.endpoint() {
+            // 状态请求本身即可确认监听，正常运行时无需另做阻塞式端口探测。
+            pollHub(port: endpoint.port, token: endpoint.token)
+            return
+        }
+        invalidateHubFetch()
+        renderStatus(ours: false, listen: HostProcess.isListening(port: f.listenPort), portNum: f.listenPort)
+    }
+
+    private func renderStatus(ours: Bool, listen: Bool, portNum: Int) {
         let text: String
         let title: String
         let disabled: Bool
@@ -156,35 +173,32 @@ final class AppModel: ObservableObject {
                     text = "运行中 :\(portNum) · Hub 连接中…"
                 }
             } else {
-                text = f.hubURL?.nilIfEmpty == nil ? "运行中 :\(portNum)" : "运行中 :\(portNum) · Hub"
+                text = lastConfig?.hubURL?.nilIfEmpty == nil ? "运行中 :\(portNum)" : "运行中 :\(portNum) · Hub"
             }
-            pollHub(port: portNum, token: (ours ? host.endpoint()?.token : nil) ?? f.feToken ?? "")
         } else if ours && !listen {
             text = "正在启动…"
             title = "停止 Host"
             disabled = false
-            invalidateHubFetch()
         } else if !ours && listen {
             text = "端口 :\(portNum) 已被占用"
             title = "启动 Host"
             disabled = true
-            invalidateHubFetch()
         } else if !host.lastError.isEmpty {
             text = "启动失败"
             title = "启动 Host"
             disabled = false
-            invalidateHubFetch()
         } else {
             text = "已停止"
             title = "启动 Host"
             disabled = false
-            invalidateHubFetch()
         }
         if statusText != text { statusText = text }
         if toggleTitle != title { toggleTitle = title }
         if toggleDisabled != disabled { toggleDisabled = disabled }
         let canRestart = ours
         if restartDisabled != !canRestart { restartDisabled = !canRestart }
+        let reconnecting = hubSnapshot.map { $0.configured && $0.paired && !$0.connected } ?? true
+        scheduleRefresh(transitioning: ours && (!listen || reconnecting))
     }
 
     func toggleHost() {
@@ -196,34 +210,40 @@ final class AppModel: ObservableObject {
     }
 
     func startHost() {
+        guard !changingHost else { return }
+        changingHost = true
+        invalidateHubFetch()
         statusText = "正在启动…"
         toggleTitle = "停止 Host"
+        toggleDisabled = true
+        restartDisabled = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
                 try self.host.start()
                 let ok = self.host.waitUntilListening(timeout: 12)
-                DispatchQueue.main.async {
-                    if !ok {
-                        let err = self.host.lastError.isEmpty ? "等待端口监听超时" : self.host.lastError
-                        appLog("启动 Host 失败: \(err)")
-                    }
-                    self.refreshStatus()
+                if !ok {
+                    let err = self.host.lastError.isEmpty ? "等待端口监听超时" : self.host.lastError
+                    appLog("启动 Host 失败: \(err)")
                 }
             } catch {
-                DispatchQueue.main.async {
-                    appLog("启动 Host 失败: \(error.localizedDescription)")
-                    self.refreshStatus()
-                }
+                appLog("启动 Host 失败: \(error.localizedDescription)")
+            }
+            DispatchQueue.main.async {
+                self.changingHost = false
+                self.refreshStatus()
             }
         }
     }
 
     func stopHost() {
+        guard !changingHost else { return }
         guard host.isRunning else {
             refreshStatus()
             return
         }
+        changingHost = true
+        invalidateHubFetch()
         statusText = "正在停止…"
         toggleDisabled = true
         restartDisabled = true
@@ -231,20 +251,26 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.host.stop()
             DispatchQueue.main.async {
+                self.changingHost = false
                 self.refreshStatus()
             }
         }
     }
 
     func stopHostOnTerminate() {
+        changingHost = true
+        invalidateHubFetch()
         host.stop()
     }
 
     func restartHost() {
+        guard !changingHost else { return }
         guard host.isRunning else {
             startHost()
             return
         }
+        changingHost = true
+        invalidateHubFetch()
         statusText = "正在重启…"
         toggleDisabled = true
         restartDisabled = true
@@ -252,6 +278,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.host.stop()
             DispatchQueue.main.async {
+                self.changingHost = false
                 self.startHost()
             }
         }
@@ -323,14 +350,19 @@ final class AppModel: ObservableObject {
 
     private func pollHub(port: Int, token: String) {
         if hubFetchBusy { return }
+        timer?.invalidate()
         hubFetchBusy = true
         hubFetchGen += 1
         let gen = hubFetchGen
         Task {
             let result = try? await HostApiClient.fetchHubState(port: port, token: token)
             await MainActor.run {
-                self.hubFetchBusy = false
                 guard gen == self.hubFetchGen else { return }
+                self.hubFetchBusy = false
+                guard self.host.isRunning else {
+                    self.refreshStatus()
+                    return
+                }
                 // uptimeSec 每秒 +1，菜单不显示。整份写回 @Published
                 // 会让 MenuBarExtra 每拍再登记一份观察且不释放。
                 if let result {
@@ -340,12 +372,16 @@ final class AppModel: ObservableObject {
                 } else if self.hubSnapshot != nil {
                     self.hubSnapshot = nil
                 }
+                let listening = result != nil || HostProcess.isListening(port: port)
+                self.renderStatus(ours: true, listen: listening, portNum: port)
             }
         }
     }
 
     private func invalidateHubFetch() {
+        timer?.invalidate()
         hubFetchGen += 1
+        hubFetchBusy = false
         if hubSnapshot != nil { hubSnapshot = nil }
     }
 

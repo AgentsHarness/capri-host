@@ -122,6 +122,14 @@ func serveRPC(kind string, resume bool) {
 			if params["sessionId"] != native {
 				return
 			}
+			if os.Getenv("CAPRI_TEST_RPC_CANCEL") == "1" {
+				var cancel object
+				if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &cancel) != nil || cancel["method"] != "session/cancel" {
+					return
+				}
+				result["stopReason"] = "cancelled"
+				break
+			}
 			update := object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "hello"}}
 			out.Encode(object{"method": "session/update", "params": object{"sessionId": native, "update": update}})
 			result["stopReason"] = "end_turn"
@@ -131,6 +139,37 @@ func serveRPC(kind string, resume bool) {
 		if out.Encode(object{"jsonrpc": "2.0", "id": frame["id"], "result": result}) != nil {
 			return
 		}
+	}
+}
+
+func TestDSHImmediateCancel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := &Driver{Kind: "dsh", Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=dsh", "CAPRI_TEST_RPC_CANCEL=1"}}
+	events := make(chan protocol.Event, 1)
+	peer, _, err := driver.Open(ctx, protocol.OpenOptions{Cwd: t.TempDir()}, protocol.Sink{Emit: func(event protocol.Event) { events <- event }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	prompt := protocol.Prompt{ID: "cancel-me", Blocks: []capri.ContentBlock{{"type": "text", "text": "wait"}}}
+	if err := peer.Start(ctx, prompt); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Cancel(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-events:
+		if got.Type != protocol.Cancelled || got.TurnID != prompt.ID {
+			t.Fatal(got)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }
 

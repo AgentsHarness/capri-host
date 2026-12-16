@@ -10,28 +10,32 @@ struct ConfigFile: Codable, Equatable {
     var hubPairCode: String?
     var feToken: String?
     var grokBin: String?
-    /// 后端专用：传给 grok agent 子进程的额外环境变量。设置界面不暴露，
-    /// 在此声明只为保存设置时原样写回，否则这个键会在解码阶段丢掉。
+    // 菜单栏写回启动和休眠偏好时，保留 Host 的运行时选择、历史和审批配置。
+    var piBin: String?
+    var piSessionsDir: String?
+    var piApprovalExtension: String?
+    var defaultRuntime: String?
+    var codexBin: String?
+    var dshBin: String?
+    /// 后端专用：传给 grok agent 子进程的额外环境变量。
     var agentEnv: [String: String]?
     /// 后端专用，设置界面不暴露：解码出来只为原样写回，不在 UI 里出现，
     /// 保存设置时也不会丢。这两项决定 QUIC 走不走得通（CDN 丢弃 UDP 时
     /// hub_quic_host 指向源站；自签证书用 hub_quic_pin 固定指纹）。
     var hubQUICPin: String?
     var hubQUICHost: String?
-    /// 后端专用：true 时强制 WebSocket（hub_quic_disable）。同样只为透传，
-    /// 未在此声明的键会在保存设置时被丢掉。
+    /// 后端专用：true 时强制 WebSocket（hub_quic_disable）。
     var hubQUICDisable: Bool?
     var proxy: String?
     var noProxy: String?
     /// 代理的两个用途开关：agent 子进程与本进程的 hub 中继。nil = 开启。
-    /// 必须在此声明，否则保存设置时这两个键会在解码阶段丢掉。
     var agentProxy: Bool?
     var hubProxy: Bool?
     var startHostOnLaunch: Bool?
     var startAtLogin: Bool?
     var keepAwake: Bool?
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case bind, port
         case hostID = "host_id"
         case hostName = "host_name"
@@ -39,6 +43,12 @@ struct ConfigFile: Codable, Equatable {
         case hubPairCode = "hub_pair_code"
         case feToken = "fe_token"
         case grokBin = "grok_bin"
+        case piBin = "pi_bin"
+        case piSessionsDir = "pi_sessions_dir"
+        case piApprovalExtension = "pi_approval_extension"
+        case defaultRuntime = "default_runtime"
+        case codexBin = "codex_bin"
+        case dshBin = "dsh_bin"
         case agentEnv = "agent_env"
         case hubQUICPin = "hub_quic_pin"
         case hubQUICHost = "hub_quic_host"
@@ -108,9 +118,11 @@ struct ConfigFile: Codable, Equatable {
     /// Holds the same lock file the host uses, so the two writers cannot drop each other's keys.
     static func update(_ apply: (inout ConfigFile) -> Void) throws {
         try ConfigLock.withLock {
-            var f = load()
+            let source = try exists() ? Data(contentsOf: path()) : Data("{}".utf8)
+            // 写入前严格解码，避免把损坏的配置当成空文件覆盖。
+            var f = try JSONDecoder().decode(ConfigFile.self, from: source)
             apply(&f)
-            try f.writeAtomically()
+            try f.writeAtomically(preserving: source)
         }
     }
 
@@ -120,12 +132,21 @@ struct ConfigFile: Codable, Equatable {
         }
     }
 
-    func writeAtomically() throws {
+    private func writeAtomically(preserving source: Data? = nil) throws {
         let dir = ConfigFile.configDir()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         var data = try enc.encode(self)
+        if let source,
+           var extra = try JSONSerialization.jsonObject(with: source) as? [String: Any] {
+            // 只改菜单拥有的偏好时，保留新版 Host 或手工配置新增的字段。
+            for key in CodingKeys.allCases { extra.removeValue(forKey: key.rawValue) }
+            if !extra.isEmpty, let known = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                extra.merge(known) { _, value in value }
+                data = try JSONSerialization.data(withJSONObject: extra, options: [.prettyPrinted, .sortedKeys])
+            }
+        }
         data.append(contentsOf: [0x0A])
         try data.write(to: ConfigFile.path(), options: .atomic)
         try FileManager.default.setAttributes(

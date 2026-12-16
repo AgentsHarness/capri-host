@@ -121,12 +121,9 @@ func (current *session) SessionInfo(id string) *capri.Info {
 	manager := current.manager
 	state, _, _ := current.snapshot()
 	host := manager.hostStatus()
-	current.mu.Lock()
-	model := current.record.Model
-	current.mu.Unlock()
 	info := &capri.Info{SessionID: id, RuntimeID: state.RuntimeID, Title: state.Title, Cwd: state.Cwd,
 		Busy: state.Busy, UpdatedAt: state.UpdatedAt, State: state.State(), HostID: host.HostID, HostName: host.HostName, HomeDir: host.HomeDir,
-		Model: &capri.ModelInfo{ModelID: model, ReasoningEffort: state.ReasoningEffort}}
+		Model: &capri.ModelInfo{ModelID: state.CurrentModelID, ReasoningEffort: state.ReasoningEffort}}
 	if c := state.Context; c != nil {
 		info.ContextSize, info.Model.ContextWindow = c.Size, c.Size
 		if c.Used != nil {
@@ -155,7 +152,11 @@ func (manager *Manager) GitInfo(_ context.Context, id, cwd string) (map[string]a
 }
 
 func summary(row capri.SessionState) map[string]any {
-	return map[string]any{"info": map[string]any{"id": row.SessionID, "cwd": row.Cwd}, "session_summary": row.Title, "updated_at": row.UpdatedAt, "runtimeId": row.RuntimeID}
+	return map[string]any{
+		"info":            map[string]any{"id": row.SessionID, "cwd": row.Cwd},
+		"session_summary": row.Title, "updated_at": row.UpdatedAt, "runtimeId": row.RuntimeID,
+		"current_model_id": row.CurrentModelID, "reasoning_effort": row.ReasoningEffort,
+	}
 }
 
 func recentSummaries(base any, rows []capri.SessionState, limit int) []any {

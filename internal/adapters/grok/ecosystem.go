@@ -102,10 +102,6 @@ func (d *Driver) handleSkillsRemove(ctx context.Context, req protocol.ExtensionR
 	return d.xaiCall(ctx, "x.ai/skills/remove", params)
 }
 
-func (d *Driver) handleSkillsRefreshBaseline(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	return d.xaiCall(ctx, "x.ai/skills/refresh-baseline", map[string]any{})
-}
-
 func (d *Driver) handleHooksList(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	return d.xaiCall(ctx, "x.ai/hooks/list", sessionKey(grokapi.WireSessionID, req.SessionID))
 }

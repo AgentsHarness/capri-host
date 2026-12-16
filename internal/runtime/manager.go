@@ -430,7 +430,8 @@ func (manager *Manager) ListSessions(ctx context.Context, options ...capri.ListS
 	for _, state := range extra {
 		row := map[string]any{
 			"sessionId": state.SessionID, "runtimeId": state.RuntimeID, "title": state.Title,
-			"cwd": state.Cwd, "updatedAt": state.UpdatedAt, "reasoningEffort": state.ReasoningEffort,
+			"cwd": state.Cwd, "updatedAt": state.UpdatedAt,
+			"currentModelId": state.CurrentModelID, "reasoningEffort": state.ReasoningEffort,
 			"status": map[string]any{"state": state.State(), "busy": state.Busy,
 				"awaitingInput": state.AwaitingInput, "lastActiveAt": state.LastActiveAt},
 		}
@@ -503,7 +504,14 @@ func (current *session) LoadSession(_ context.Context, id, cwd string, _ ...map[
 	if current.peer != nil {
 		current.lastUse = time.Now()
 	}
-	return map[string]any{"busy": current.active != nil || !current.compactAt.IsZero(), "compacting": current.manual != nil && !current.compactAt.IsZero(), "runtimeId": current.record.Runtime}, nil
+	result := map[string]any{"busy": current.active != nil || !current.compactAt.IsZero(),
+		"compacting": current.manual != nil && !current.compactAt.IsZero(), "runtimeId": current.record.Runtime}
+	// Restoring the caption from the index must not open an idle peer. The
+	// session's live catalog is fetched separately when controls are ready.
+	if current.record.Model != "" {
+		result["models"] = map[string]any{"currentModelId": current.record.Model, "reasoningEffort": current.record.Effort}
+	}
+	return result, nil
 }
 
 func (manager *Manager) CloseSession(ctx context.Context, id string) (map[string]any, error) {

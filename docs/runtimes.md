@@ -4,7 +4,7 @@
 
 ## 在本机试用 Pi
 
-在终端确认 `pi` 已能使用你的模型。解压 macOS 命令行包后，在解压目录运行以下命令。端口和配置目录独立于默认 Host。
+在终端确认 `pi` 已能使用你的模型。从 Releases 下载 `Capri-host-<版本>-<darwin 或 linux>-<arm64 或 amd64>.zip`，解压后进入该目录。以下命令使用独立端口和配置目录，并显式启用随附的审批扩展。
 
 ```sh
 PORT=18765 CAPRI_HOME="$PWD/capri-data" CAPRI_DEFAULT_RUNTIME=pi \
@@ -16,6 +16,14 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 接入已有 Hub 时，沿用原有配对流程。保持同一设备只有一个正在连接该 Hub 的 Host，每台设备使用不同的 `HOST_ID`。Host 和 Hub 使用 wire v3，Hub 要求 Host 声明会话协议 v12 或更高版本。升级时同步更新 Hub、Host 和独立部署的 Web 前端。不要将未配置访问令牌的 Host 直接暴露在公网。
 
 ## 配置与选择
+
+从托盘打开「设置」，或在这台 Host 的网页打开 `/settings`。通过 Hub 访问时，使用 `/settings?host=设备ID` 指定目标设备。在「Agent 运行时」选择默认运行时、填写命令名或绝对路径。「探测」在 Host 上查找可执行文件，找到后只填入表单。Grok 和 Pi 留空时自动寻找，Codex 和 DSH 需要显式填写。Pi 历史目录可选，须填写已存在的绝对目录路径。已有浏览器偏好优先于 Host 默认值。
+
+点击「保存」，从托盘菜单重启 Host，或手动重启命令行进程。页面会在重启后重新读取当前可用项、实际默认值和 Pi 工具审批能力，也可以点击「刷新能力」。若端口或钥匙已改，请从新地址打开设置并重新认证。页面会列出优先于文件的运行时环境变量。
+
+要逐次确认 Pi 模型工具调用，点击「填入随包扩展」，保存并重启。该扩展默认关闭。macOS 应用的文件位于 `Capri.app/Contents/Resources/pi-approval.ts`，Windows 托盘包位于 `Capri/bin/pi-approval.ts`，macOS 和 Linux 命令行 zip 中位于 `capri-host` 旁。单独下载的裸二进制需要另行提供扩展文件，源码位置为 `extensions/pi-approval.ts`。
+
+`GET /api/host/config` 和 `POST /api/host/config` 返回 `capabilityVersion: 11`、`running.instanceId`，以及存在覆盖时的 `runtimeEnv` 变量名。保存只提交改动字段，传空字符串可清除运行时覆盖。`GET /api/runtimes` 的 `instanceId` 随 Host 进程重启变化。`POST /api/host/detect-runtime` 的 `target` 支持 `grok`、`pi`、`codex`、`dsh` 和 `pi_approval_extension`，成功返回 `ok` 和 `path`。这些设备设置仅供有权管理该设备的用户使用。
 
 可在 `CAPRI_HOME` 下的 `config.json` 中合并以下字段。默认目录是 `~/.capri-host`。修改后重启 Host。环境变量优先，省略未使用的字段。
 

@@ -98,6 +98,12 @@ type observedTurn struct {
 // Only the public roster fields cross the host boundary. All process state
 // (including live model maps and native task snapshots) stays under b.mu.
 func (s SessionState) public() session.SessionState {
+	models, _ := s.models.(map[string]any)
+	modelID := modelText(models, "currentModelId", "current_model_id", "current")
+	effort := modelText(models, "reasoningEffort", "reasoning_effort")
+	if effort == "" {
+		effort = s.ReasoningEffort
+	}
 	if s.usageSize > 0 || s.usageUsed > 0 {
 		s.Context = &ContextUsage{Size: s.usageSize}
 		if s.usageUsed > 0 {
@@ -107,7 +113,7 @@ func (s SessionState) public() session.SessionState {
 	}
 	return session.SessionState{SessionID: s.SessionID, RuntimeID: s.RuntimeID, Cwd: s.Cwd,
 		Title: s.Title, UpdatedAt: s.UpdatedAt, Busy: s.Busy, Compacting: s.compact != nil, AwaitingInput: s.AwaitingInput,
-		LastActiveAt: s.LastActiveAt, CreatedAt: s.CreatedAt, Context: s.Context, ReasoningEffort: s.ReasoningEffort}
+		LastActiveAt: s.LastActiveAt, CreatedAt: s.CreatedAt, Context: s.Context, CurrentModelID: modelID, ReasoningEffort: effort}
 }
 
 func (s SessionState) State() string                { return s.public().State() }
