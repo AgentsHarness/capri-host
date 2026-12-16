@@ -23,10 +23,18 @@ func (driver *Driver) harnessPeer(source protocol.HistorySource) (*peer, error) 
 }
 
 func (driver *Driver) SessionExtensions() []protocol.Extension {
+	if driver.Kind == "codex" {
+		return driver.codexCatalogExtensions()
+	}
 	if driver.Kind != "dsh" {
 		return nil
 	}
 	return []protocol.Extension{
+		driver.catalogAction("plugins/list", capri.DSHPlugins, false, harnessCatalog("plugins")),
+		driver.catalogAction("workflows/list", capri.DSHWorkflows, false, harnessCatalog("workflows")),
+		driver.catalogAction("agents/list", capri.DSHAgents, false, harnessCatalog("agents")),
+		driver.catalogAction("mcp/list", capri.DSHMcp, false, harnessCatalog("mcp")),
+		driver.catalogAction("mcp/read-resource", capri.DSHMcp, false, harnessCatalog("read")),
 		{Name: "skills/list", Capability: capri.DSHSkills, Live: true, Run: driver.skills},
 		{Name: "team", Capability: capri.DSHTeam, Live: true, Run: driver.team},
 		{Name: "team/update", Capability: capri.DSHTeamManage, Live: true, Idle: true, Run: driver.updateTeam},
@@ -94,6 +102,17 @@ func (driver *Driver) teamState(ctx context.Context, source protocol.HistorySour
 }
 
 func (connection *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
+	if connection.driver.Kind == "codex" {
+		skills, err := connection.codexSkillCommands(ctx)
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		commands := []protocol.Command{
+			{Name: "goal", Source: "runtime", Description: "查看或更改当前会话目标", ArgHint: "[目标 | status | pause | resume | clear]"},
+			{Name: "review", Source: "runtime", Description: "审查当前工作区或指定的改动", ArgHint: "[--base 分支 | --commit 提交 | 审查要求]"},
+		}
+		return append(commands, skills...), nil
+	}
 	if connection.driver.Kind != "dsh" {
 		return nil, protocol.ErrUnsupported
 	}
@@ -109,6 +128,9 @@ func (connection *peer) Commands(ctx context.Context) ([]protocol.Command, error
 }
 
 func (connection *peer) Compact(ctx context.Context, instructions string) (object, error) {
+	if connection.driver.Kind == "codex" {
+		return connection.compactCodex(ctx, instructions)
+	}
 	if connection.driver.Kind != "dsh" {
 		return nil, protocol.ErrUnsupported
 	}
@@ -123,19 +145,25 @@ func (connection *peer) Compact(ctx context.Context, instructions string) (objec
 }
 
 func (connection *peer) harnessUsage(params object) {
+	if delta := harnessUsageDelta(stdio.Map(params["usage"])); delta != nil {
+		connection.sink.Emit(protocol.Event{Type: protocol.Usage, Usage: delta})
+	}
+}
+
+func harnessUsageDelta(raw object) *protocol.UsageDelta {
 	var usage struct{ InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens, ReasoningTokens, TotalTokens int64 }
-	if decodeResult(stdio.Map(params["usage"]), &usage) != nil {
-		return
+	if decodeResult(raw, &usage) != nil {
+		return nil
 	}
 	input := usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
 	if usage.TotalTokens <= 0 {
 		usage.TotalTokens = input + usage.OutputTokens
 	}
 	if usage.TotalTokens <= 0 || input < 0 || usage.OutputTokens < 0 {
-		return
+		return nil
 	}
-	connection.sink.Emit(protocol.Event{Type: protocol.Usage, Usage: &protocol.UsageDelta{Tokens: capri.Tokens{
+	return &protocol.UsageDelta{Tokens: capri.Tokens{
 		ModelCalls: 1, InputTokens: input, OutputTokens: usage.OutputTokens, TotalTokens: usage.TotalTokens,
 		CachedReadTokens: usage.CacheReadTokens, CacheCreationTokens: usage.CacheWriteTokens, ReasoningTokens: usage.ReasoningTokens,
-	}}})
+	}}
 }

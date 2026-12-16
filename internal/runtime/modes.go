@@ -59,13 +59,14 @@ func (current *session) applyModes(ctx context.Context, peer protocol.Peer, patc
 	if current.peer == nil || current.closed {
 		return capri.RuntimeModes{}, protocol.ErrConflict
 	}
-	if source, ok := peer.(protocol.PermissionOverride); ok {
-		old := current.record.Permission
-		current.record.Permission = source.PermissionOverride()
-		if persist && current.record.Permission != old {
+	if source, ok := peer.(protocol.ModeOverrides); ok {
+		oldPermission, oldPlan := current.record.Permission, current.record.Plan
+		overrides := source.ModeOverrides()
+		current.record.Permission, current.record.Plan = overrides.Permission, overrides.Plan
+		if persist && (oldPermission != overrides.Permission || oldPlan != overrides.Plan) {
 			if err := current.saveLocked(); err != nil {
-				current.record.Permission = old
-				detached := current.detachLocked("权限设置保存失败")
+				current.record.Permission, current.record.Plan = oldPermission, oldPlan
+				detached := current.detachLocked("模式设置保存失败")
 				current.mu.Unlock()
 				detached.Close()
 				current.mu.Lock()

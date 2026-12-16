@@ -1,0 +1,170 @@
+import { createRequire } from 'node:module'
+import { basename } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
+
+function service(ctx, agent, name) {
+  return ctx.get('agentPresets')?.serviceFor(agent, name) ?? ctx.get(name)
+}
+
+async function plugins(ctx) {
+  const require = createRequire(ctx.profileContext.installAnchor)
+  const module = require.resolve('@deepseek-ai/dsh-host-plugin-inventory')
+  const { readPluginInventory } = await import(pathToFileURL(module))
+  const { entries, agentPresets } = await readPluginInventory(ctx, () => undefined)
+  const rows = []
+  function add(entry, source) {
+    const name = entry.entryId || basename(entry.moduleName)
+    const description = entry.moduleName.startsWith('@') ? entry.moduleName : basename(entry.moduleName)
+    rows.push({ name, source, description, status: entry.fiberPhase, enabled: typeof entry.enabled === 'boolean' ? entry.enabled : undefined })
+  }
+  for (const entry of entries) add(entry, 'DSH')
+  for (const preset of agentPresets ?? []) {
+    for (const row of preset.rows) add(row, preset.name || preset.id)
+  }
+  return rows
+}
+
+async function agents(ctx, agent) {
+  const registry = ctx.get('agentPresets')
+  const rows = []
+  if (registry) {
+    const active = await registry.remoteComposedPreset(agent)
+    const { presets } = await registry.remoteExportList()
+    for (const preset of presets) {
+      rows.push({
+        name: preset.id, description: [preset.name, preset.description, preset.broken].filter(Boolean).join(' · '),
+        scope: 'preset', isDefault: preset.isDefault, enabled: !preset.broken, active: preset.id === active,
+      })
+    }
+  }
+  // ACP profiles can supply delegation tools even without a preset registry.
+  const tools = service(ctx, agent, 'tools')
+  for (const entry of ctx.loader.entries()) {
+    if (entry.disabled || entry.options.name !== '@deepseek-ai/dsh-tool-subagent') continue
+    const { provider, toolName } = entry.options.config ?? {}
+    if (!provider || !toolName || !ctx.get('subagents')?.getProvider(provider)) continue
+    const definition = tools?.get(toolName, agent)
+    if (definition) rows.push({ name: provider, scope: 'delegation', toolName, description: definition.description, enabled: true })
+  }
+  return rows
+}
+
+async function workflows(agent) {
+  const runs = new Map()
+  for (const { type, data } of await agent.session.readEvents(agent.session.inheritedEventCount)) {
+    if (!type.startsWith('tool-workflow/')) continue
+    const { runId } = data
+    if (type === 'tool-workflow/run-start') runs.set(runId, { name: data.name, members: new Map() })
+    const run = runs.get(runId)
+    if (!run) continue
+    if (type === 'tool-workflow/run-end') run.status = data.stopReason
+    if (type === 'tool-workflow/agent-start') run.members.set(data.seq, { label: data.label, phase: data.phase })
+    if (type === 'tool-workflow/agent-end' && run.members.has(data.seq)) run.members.get(data.seq).outcome = data.outcome
+  }
+  return [...runs].reverse().map(([runId, run]) => ({
+    runId, name: run.name, status: run.status, members: [...run.members.values()],
+  }))
+}
+
+async function servers(ctx, agent) {
+  const rows = new Map()
+  const manager = service(ctx, agent, 'mcpManager')
+  for (const item of manager?.list() ?? []) {
+    const { name, status } = item
+    rows.set(name, { name, status: status.state, toolCount: status.toolCount, tools: [] })
+  }
+  const activating = []
+  const timeout = delay(1500, 'starting', { ref: false })
+  for (const entry of ctx.loader.entries()) {
+    if (entry.options.name !== '@deepseek-ai/dsh-mcp-client') continue
+    const name = entry.options.config?.serverName
+    if (typeof name !== 'string' || !name || rows.has(name)) continue
+    const row = { name, status: entry.disabled ? 'disabled' : undefined, tools: [] }
+    rows.set(name, row)
+    if (!entry.disabled && entry.fiber) {
+      const active = entry.fiber.await().then(() => undefined, () => 'failed')
+      activating.push(Promise.race([active, timeout]).then(status => { row.status = status }))
+    }
+  }
+  // A new ACP session can be ready before independently mounted clients finish their first handshake.
+  await Promise.all(activating)
+  const namespaces = [...rows.keys()].sort((a, b) => b.length - a.length)
+  for (const tool of service(ctx, agent, 'tools').getAll(agent)) {
+    if (!tool.name.startsWith('mcp__')) continue
+    const name = namespaces.find(n => tool.name.startsWith('mcp__' + n + '__')) || tool.name.split('__')[1]
+    if (!name) continue
+    const row = rows.get(name) ?? { name, tools: [] }
+    row.status ??= 'connected'
+    row.tools.push({ name: tool.name, description: tool.description, inputSchema: tool.parameters })
+    rows.set(name, row)
+  }
+  return [...rows.values()]
+}
+
+// Use the resource service directly: only the three named MCP resource operations
+// are exposed, never an arbitrary tool dispatch or another session's provider.
+async function resources(ctx, agent, server, method, signal) {
+  const runtime = service(ctx, agent, 'mcpResources')
+  const items = []
+  const cursors = new Set()
+  let cursor
+  do {
+    const page = await runtime.request(server, { method, cursor }, { agent, signal })
+    const key = method === 'resources/list' ? 'resources' : 'resourceTemplates'
+    for (const item of page[key]) {
+      items.push({ name: item.name, description: item.description, uri: item.uri, uriTemplate: item.uriTemplate })
+    }
+    cursor = page.nextCursor
+    if (cursors.has(cursor)) throw new Error('MCP 资源游标重复')
+    cursors.add(cursor)
+  } while (cursor)
+  return items
+}
+
+async function mcp(ctx, agent, params, read) {
+  const rows = await servers(ctx, agent)
+  const runtime = service(ctx, agent, 'mcpResources')
+  const tools = service(ctx, agent, 'tools')
+  const signal = AbortSignal.timeout(10000)
+  if (read) {
+    const { server, uri } = params
+    if (!runtime || !tools.get('read_mcp_resource', agent) || !rows.some(row => row.name === server && row.status !== 'disabled')) {
+      throw new Error('MCP 服务不可用')
+    }
+    return runtime.request(server, { method: 'resources/read', uri }, { agent, signal })
+  }
+  if (runtime) await Promise.all(rows.map(async row => {
+    if (row.status && row.status !== 'connected') return
+    for (const method of ['resources/list', 'resources/templates/list']) {
+      const tool = method === 'resources/list' ? 'list_mcp_resources' : 'list_mcp_resource_templates'
+      if (!tools.get(tool, agent)) continue
+      try {
+        const key = method === 'resources/list' ? 'resources' : 'resourceTemplates'
+        row[key] = await resources(ctx, agent, row.name, method, signal)
+        row.status ??= 'connected'
+      } catch (error) {
+        row.resourceError = error.message
+        if (error.code === 'MCP_SERVER_UNAVAILABLE') row.status = 'unavailable'
+      }
+    }
+  }))
+  return rows
+}
+
+export async function catalog(ctx, agent, method, params) {
+  const current = () => agent.id === params.sessionId && agent.session.id === params.sessionId &&
+    agent.session.header.origin !== 'subagent' && ctx.agents.get(agent.id) === agent
+  if (!current()) throw new Error('会话不可用')
+  let items
+  switch (method) {
+    case '_capri/catalog/plugins': items = await plugins(ctx); break
+    case '_capri/catalog/agents': items = await agents(ctx, agent); break
+    case '_capri/catalog/workflows': items = await workflows(agent); break
+    case '_capri/catalog/mcp': items = await mcp(ctx, agent, params, false); break
+    case '_capri/catalog/read': items = await mcp(ctx, agent, params, true); break
+    default: throw new Error('未知的目录操作')
+  }
+  if (!current()) throw new Error('会话已切换')
+  return { sessionId: agent.id, items }
+}

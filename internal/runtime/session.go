@@ -17,45 +17,50 @@ import (
 )
 
 type session struct {
-	op            sync.Mutex
-	mu            sync.Mutex
-	manager       *Manager
-	driver        protocol.Driver
-	record        Record
-	indexPending  bool // validated native child whose first index write failed
-	nativeHistory protocol.NativeHistory
-	preview       string
-	liveBase      int64
-	liveUpdates   bytes.Buffer
-	peer          protocol.Peer
-	detach        chan struct{}
-	generation    uint64
-	closed        bool
-	lastUse       time.Time
-	active        *protocol.Prompt
-	started       int64
-	compactAt     time.Time
-	manual        *manualCompact
-	queue         []queueEntry
-	queueRevision uint64
-	settledIDs    []string
-	drainedSteers []string
-	clearing      bool
-	settling      bool
-	cancelSettled bool
-	hosted        bool
-	switching     bool
-	seen          map[string]bool
-	pending       map[string]dialog
-	dialogIDs     map[string]bool
-	replying      int
-	stream        strings.Builder
-	streamType    protocol.Kind
-	streamAt      int64
-	firstToken    bool
-	usageSeq      uint64 // per session, reset with the Host process
-	statsMu       sync.Mutex
-	cached        *metricsCache
+	op              sync.Mutex
+	mu              sync.Mutex
+	manager         *Manager
+	driver          protocol.Driver
+	record          Record
+	indexPending    bool // validated native child whose first index write failed
+	nativeHistory   protocol.NativeHistory
+	preview         string
+	archiveRevision uint64
+	archiveRead     chan struct{}
+	archiveData     *archiveSnapshot
+	archiveUpdated  int64
+	archiveStale    bool
+	liveBase        int64
+	liveUpdates     bytes.Buffer
+	peer            protocol.Peer
+	detach          chan struct{}
+	generation      uint64
+	closed          bool
+	lastUse         time.Time
+	active          *protocol.Prompt
+	started         int64
+	compactAt       time.Time
+	manual          *manualCompact
+	queue           []queueEntry
+	queueRevision   uint64
+	settledIDs      []string
+	drainedSteers   []string
+	clearing        bool
+	settling        bool
+	cancelSettled   bool
+	hosted          bool
+	switching       bool
+	seen            map[string]bool
+	pending         map[string]dialog
+	dialogIDs       map[string]bool
+	replying        int
+	stream          strings.Builder
+	streamType      protocol.Kind
+	streamAt        int64
+	firstToken      bool
+	usageSeq        uint64 // per session, reset with the Host process
+	statsMu         sync.Mutex
+	cached          *metricsCache
 }
 
 func (manager *Manager) newSession(record Record) *session {
@@ -121,7 +126,7 @@ func (current *session) open(ctx context.Context) error {
 		err = protocol.ErrConflict
 	}
 	// Pi keeps names only in memory until it writes the first message.
-	if err == nil && !record.Persisted && record.Title != "" {
+	if err == nil && current.manager.archives[record.Runtime] == nil && !record.Persisted && record.Title != "" {
 		if renamer, ok := driver.(protocol.NativeRenamer); ok {
 			_, err = renamer.Rename(deadline, peer, record.Title)
 		}
@@ -482,7 +487,9 @@ func (current *session) Start(ctx context.Context, prompt protocol.Prompt) error
 		current.mu.Unlock()
 		return err
 	}
-	current.mu.Lock()
+	if err := current.lockReplay(ctx); err != nil {
+		return err
+	}
 	peer := current.peer
 	if peer == nil {
 		current.publish(capri.Event{"type": "error", "source": "agent", "message": "Agent 进程已退出", "meta": map[string]any{"promptId": prompt.ID}})

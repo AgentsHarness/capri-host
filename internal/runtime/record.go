@@ -7,6 +7,7 @@ import (
 
 // Record is the on-disk Host index. Keep its JSON keys stable across upgrades.
 type Record struct {
+	NativeReplay bool                `json:"nativeReplay,omitempty"`
 	ID           string              `json:"sessionId"`
 	Runtime      string              `json:"runtimeId"`
 	Cwd          string              `json:"cwd"`
@@ -17,6 +18,7 @@ type Record struct {
 	Created      int64               `json:"created"`
 	Updated      int64               `json:"updated"`
 	Model        string              `json:"model,omitempty"`
+	Plan         *bool               `json:"plan,omitempty"`
 	Permission   string              `json:"permission,omitempty"`
 	Effort       string              `json:"effort,omitempty"`
 	Context      *capri.ContextUsage `json:"context,omitempty"`
@@ -39,7 +41,7 @@ func (r *Record) applyNative(title string, updated, size int64) {
 
 func (r Record) options() protocol.OpenOptions {
 	return protocol.OpenOptions{ID: r.ID, Cwd: r.Cwd, NativeID: r.NativeID, File: r.File,
-		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort, Permission: r.Permission}
+		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort, Permission: r.Permission, Plan: r.Plan}
 }
 
 func (r *Record) attach(result protocol.OpenResult) {

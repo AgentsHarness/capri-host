@@ -70,7 +70,9 @@ func (current *session) compact(deadline context.Context, cancel context.CancelF
 	if err := current.open(deadline); err != nil {
 		return nil, err
 	}
-	current.mu.Lock()
+	if err := current.lockReplay(deadline); err != nil {
+		return nil, err
+	}
 	controller, ok := current.peer.(protocol.Compactor)
 	if current.peer == nil {
 		current.mu.Unlock()

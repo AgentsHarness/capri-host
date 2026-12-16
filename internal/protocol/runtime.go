@@ -24,6 +24,7 @@ type OpenOptions struct {
 	RequireFile             bool
 	Model, Effort           string
 	Permission              string
+	Plan                    *bool
 	// Optional session seeds for agents that support native session creation.
 	AdditionalDirectories []string
 	MCPServers            []map[string]any

@@ -22,6 +22,9 @@ type metricsCache struct {
 }
 
 func (current *session) storedMetrics(ctx context.Context, record Record, from, to int64) (protocol.Metrics, error) {
+	if record.NativeReplay {
+		return current.historyMetrics(ctx, from, to)
+	}
 	driver, native := current.driver.(protocol.NativeStats)
 	path := record.File
 	if current.nativeHistory != nil && path == "" {
@@ -99,6 +102,9 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 				delete(starts, id)
 			}
 		case "usage_update":
+			if update["incomplete"] == true {
+				m.Incomplete = true
+			}
 			if update["usage"] == nil || ms/1000 < m.Report.From || ms/1000 > m.Report.To {
 				continue
 			}
@@ -328,7 +334,8 @@ func (manager *Manager) UsageReport(ctx context.Context, cwd, id string, from, t
 		if cwd != "" && filepath.Clean(cwd) != state.Cwd {
 			continue
 		}
-		if !current.driver.Info().Capabilities[capri.SessionUsage] {
+		// A global report must not open every native thread on the device.
+		if !current.driver.Info().Capabilities[capri.SessionUsage] || current.coldArchive() {
 			report.UsageIsIncomplete = true
 			continue
 		}

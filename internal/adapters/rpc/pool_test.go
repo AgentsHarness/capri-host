@@ -66,6 +66,8 @@ func serveRPC(kind string, resume bool) {
 			result["agentCapabilities"] = object{"promptCapabilities": object{"image": true}}
 		case "initialized":
 			continue
+		case "collaborationMode/list":
+			result = object{"data": []any{}}
 		case "config/read":
 			result = object{"config": object{"model_reasoning_effort": "high"}}
 		case "_capri/modelInfo":

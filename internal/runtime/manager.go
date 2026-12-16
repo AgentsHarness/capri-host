@@ -27,22 +27,27 @@ type Config struct {
 }
 
 type Manager struct {
-	bus           *eventbus.EventBus
-	dir           string
-	defaultID     string
-	drivers       map[string]protocol.Driver
-	stores        []protocol.SessionStore
-	opaque        protocol.OpaqueSessionStore
-	extensions    map[string]extensionSet
-	mu            sync.RWMutex
-	identity      capri.HostSnapshot
-	closed        bool
-	stopDrivers   context.CancelFunc
-	driverTasks   sync.WaitGroup
-	sessions      map[string]*session
-	activityReads sync.Map // activityKey -> *activityRead
-	residents     sync.Map // *session -> struct{}, only while a peer is attached
-	idleChanged   chan struct{}
+	bus            *eventbus.EventBus
+	dir            string
+	defaultID      string
+	drivers        map[string]protocol.Driver
+	stores         []protocol.SessionStore
+	opaque         protocol.OpaqueSessionStore
+	extensions     map[string]extensionSet
+	mu             sync.RWMutex
+	identity       capri.HostSnapshot
+	closed         bool
+	stopDrivers    context.CancelFunc
+	driverTasks    sync.WaitGroup
+	sessions       map[string]*session
+	archives       map[string]protocol.SessionArchive
+	archiveMu      sync.Mutex
+	archiveScan    chan struct{}
+	archiveAccess  time.Time
+	archiveChecked time.Time
+	activityReads  sync.Map // activityKey -> *activityRead
+	residents      sync.Map // *session -> struct{}, only while a peer is attached
+	idleChanged    chan struct{}
 }
 
 // The preferred runtime wins. Otherwise use the first available catalog ID.
@@ -54,7 +59,7 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 	home, _ := os.UserHomeDir()
 	manager := &Manager{bus: cfg.Bus, dir: filepath.Join(cfg.Dir, "sessions"),
 		identity: capri.HostSnapshot{ReadySnapshot: capri.ReadySnapshot{HostID: cfg.HostID, HostName: cfg.HostName}, HomeDir: home, PermissionMode: "ask"},
-		drivers:  make(map[string]protocol.Driver), sessions: make(map[string]*session),
+		archives: make(map[string]protocol.SessionArchive), drivers: make(map[string]protocol.Driver), sessions: make(map[string]*session),
 		idleChanged: make(chan struct{}, 1), extensions: make(map[string]extensionSet)}
 	for _, driver := range drivers {
 		info := driver.Info()
@@ -64,6 +69,9 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 		manager.drivers[info.ID] = driver
 		if !info.Available {
 			continue
+		}
+		if archive, ok := driver.(protocol.SessionArchive); ok {
+			manager.archives[info.ID] = archive
 		}
 		manager.registerExtensions(driver)
 		if store, ok := driver.(protocol.SessionStore); ok {
@@ -240,6 +248,9 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 	capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
 	capabilities[capri.Commands] = info.Available && capabilities[capri.Commands]
 	capabilities[capri.ClientResponseCap] = supportsClientResponse(driver, info)
+	if manager.archives[info.ID] != nil {
+		capabilities[capri.SessionArchive] = true
+	}
 	setBranchCapabilities(driver, info.Available, capabilities)
 	setActivityCapabilities(driver, info.Available, capabilities)
 	manager.filterDriverExtensions(driver, info, capabilities)
@@ -362,6 +373,19 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 		current.stop()
 		return "", result, err
 	}
+	if archive := manager.archives[kind]; archive != nil {
+		current.mu.Lock()
+		publicID := archive.ArchiveID(current.record.NativeID)
+		current.mu.Unlock()
+		if alias := manager.sessions[publicID]; alias != nil {
+			alias.mu.Lock()
+			if alias.record.NativeReplay && alias.peer == nil && alias.generation == 0 {
+				alias.closed = true
+				delete(manager.sessions, publicID)
+			}
+			alias.mu.Unlock()
+		}
+	}
 	manager.sessions[record.ID] = current
 	manager.mu.Unlock()
 	current.changed()
@@ -390,6 +414,9 @@ func (manager *Manager) ListSessions(ctx context.Context, options ...capri.ListS
 	var opts capri.ListSessionsOpts
 	if len(options) > 0 {
 		opts = options[0]
+	}
+	if opts.Cursor == "" {
+		manager.refreshArchives(ctx)
 	}
 	rows, cursor, meta, err := manager.storeList(ctx, opts)
 	if opts.Cursor != "" {
@@ -439,6 +466,7 @@ func (manager *Manager) ResumeSession(ctx context.Context, id, cwd string, meta 
 }
 
 func (manager *Manager) restoreSession(ctx context.Context, id, cwd string, resume bool, meta ...map[string]any) (map[string]any, error) {
+	manager.discoverArchiveID(ctx, id)
 	owner, err := manager.owner(id, true)
 	if err != nil {
 		return nil, err
@@ -508,6 +536,9 @@ func (manager *Manager) StartDrivers(ctx context.Context) {
 		return
 	}
 	ctx, manager.stopDrivers = context.WithCancel(ctx)
+	if len(manager.archives) > 0 {
+		manager.driverTasks.Go(func() { manager.watchArchives(ctx) })
+	}
 	for _, driver := range manager.drivers {
 		if worker, ok := driver.(protocol.BackgroundDriver); ok && driver.Info().Available {
 			manager.driverTasks.Go(func() { worker.RunBackground(ctx) })
@@ -526,8 +557,8 @@ func (manager *Manager) Shutdown() {
 	manager.mu.Unlock()
 	if stop != nil {
 		stop()
-		manager.driverTasks.Wait()
 	}
+	manager.driverTasks.Wait()
 	var group sync.WaitGroup
 	for _, current := range manager.all() {
 		group.Go(func() {
@@ -541,6 +572,9 @@ func (manager *Manager) Shutdown() {
 			defer current.op.Unlock()
 			current.stop()
 		})
+	}
+	for _, archive := range manager.archives {
+		group.Go(archive.CloseArchive)
 	}
 	for _, store := range manager.stores {
 		store.Shutdown()

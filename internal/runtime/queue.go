@@ -250,7 +250,13 @@ func (current *session) ControlQueue(ctx context.Context, _ string, command prot
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	current.mu.Lock()
+	if command.Action == "interject" {
+		if err := current.lockReplay(ctx); err != nil {
+			return err
+		}
+	} else {
+		current.mu.Lock()
+	}
 	if current.closed {
 		current.mu.Unlock()
 		return missing

@@ -86,6 +86,7 @@ type workspaceCatalog interface {
 
 // WorkspaceSummaries combines independently owned catalogs with indexed rows.
 func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any, error) {
+	manager.refreshArchives(ctx)
 	rows := manager.list("")
 	single := len(manager.stores) == 1 && len(rows) == 0
 	var envelope map[string]any

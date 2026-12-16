@@ -12,10 +12,10 @@ type ModePreviewer interface {
 	PreviewModes(context.Context) (capri.RuntimeModes, error)
 }
 
-// A per-turn override needs to survive removal of the idle connection.
-// Native profiles that persist their own selection return an empty string.
-type PermissionOverride interface {
-	PermissionOverride() string
+// Per-turn overrides survive idle eviction. Profiles that persist their
+// own mode choices return an empty patch.
+type ModeOverrides interface {
+	ModeOverrides() capri.ModePatch
 }
 
 type ModeController interface {

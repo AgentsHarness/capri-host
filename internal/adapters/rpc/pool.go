@@ -26,6 +26,7 @@ type Driver struct {
 	peers  map[string]*peer
 	images bool
 
+	archive      archiveClient
 	previewMu    sync.Mutex
 	previewAt    time.Time
 	preview      capri.ModelCatalog
@@ -33,6 +34,7 @@ type Driver struct {
 }
 
 type peer struct {
+	codex         codexState
 	driver        *Driver
 	client        *stdio.Client
 	sink          protocol.Sink
@@ -54,6 +56,9 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		capri.SessionInfo: true, capri.SessionStats: true, capri.ModelSwitch: true,
 		capri.ReasoningEffort: true, capri.Permissions: true, capri.Images: true,
 		capri.ContextUsageCap: true, capri.InteractiveQuestions: true,
+		capri.SessionUsage: true, capri.Compact: true,
+		capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true,
+		capri.Steer: true, capri.QueueInterject: true,
 		capri.FollowUp: true, capri.HostQueue: true, capri.QueueEdit: true,
 		capri.QueueClear: true, capri.QueueReorder: true, capri.QueueRemove: true,
 	}
@@ -61,13 +66,16 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 	if driver.Kind == "dsh" {
 		name = "DeepSeek Harness"
 		for _, key := range []string{
-			capri.ImageHandshake, capri.SessionUsage, capri.Compact, capri.Commands, capri.NativeGoalCommand,
+			capri.ImageHandshake, capri.Commands, capri.NativeGoalCommand,
 			capri.TaskList, capri.TaskOutput, capri.TaskKill, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage,
 			capri.LiteralSlashPadding, capri.DSHSkills, capri.DSHTeam, capri.DSHTeamManage,
 		} {
 			caps[key] = true
 		}
+	} else if driver.Kind == "codex" {
+		caps[capri.RewindConversation] = true
 	}
+	driver.catalogCapabilities(caps)
 	return capri.RuntimeInfo{ID: driver.Kind, Name: name, Available: driver.Bin != "", Capabilities: caps}
 }
 
@@ -110,19 +118,28 @@ func (driver *Driver) connect(ctx context.Context) (*stdio.Client, error) {
 }
 
 func (driver *Driver) spawn(ctx context.Context, extra ...string) (*stdio.Client, bool, error) {
+	client, reply, err := driver.spawnInitialized(ctx, extra...)
+	images := stdio.Map(stdio.Map(reply["agentCapabilities"])["promptCapabilities"])["image"] == true
+	return client, images, err
+}
+
+func (driver *Driver) spawnInitialized(ctx context.Context, extra ...string) (*stdio.Client, object, error) {
 	args := append([]string{"--profile", "acp"}, extra...)
 	initialize := object{"protocolVersion": 1, "clientCapabilities": object{}}
 	if driver.Kind == "codex" {
 		args = []string{"app-server"}
-		initialize = object{"clientInfo": object{"name": "capri", "title": "Capri", "version": buildinfo.EffectiveVersion()}}
+		initialize = object{
+			"clientInfo":   object{"name": "capri", "title": "Capri", "version": buildinfo.EffectiveVersion()},
+			"capabilities": object{"experimentalApi": true},
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	client, err := stdio.Spawn(driver.Bin, home, driver.Env, args, driver.receive)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	reply, err := call(client, ctx, "initialize", initialize)
 	if err == nil && driver.Kind == "codex" {
@@ -133,10 +150,9 @@ func (driver *Driver) spawn(ctx context.Context, extra ...string) (*stdio.Client
 	}
 	if err != nil {
 		client.Close()
-		return nil, false, err
+		return nil, nil, err
 	}
-	images := stdio.Map(stdio.Map(reply["agentCapabilities"])["promptCapabilities"])["image"] == true
-	return client, images, nil
+	return client, reply, nil
 }
 
 func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -148,8 +164,8 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 	}
 	connection := &peer{publicID: record.ID, cwd: record.Cwd, permission: "workspace-write", driver: driver, client: client, sink: sink, id: record.NativeID, model: record.Model, effort: record.Effort, images: driver.images}
 	if driver.Kind == "codex" {
-		if record.Permission != "" {
-			_, err = connection.Modes(ctx, capri.ModePatch{Permission: record.Permission})
+		if record.Permission != "" || record.Plan != nil {
+			_, err = connection.Modes(ctx, capri.ModePatch{Permission: record.Permission, Plan: record.Plan})
 		}
 		if err == nil {
 			err = connection.openCodex(ctx, record.Cwd)
@@ -240,11 +256,11 @@ func (connection *peer) Close() {
 }
 
 func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
-	if prompt.Behavior != "" {
-		return protocol.ErrUnsupported
-	}
 	if connection.driver.Kind == "codex" {
 		return connection.startCodex(ctx, prompt)
+	}
+	if prompt.Behavior != "" {
+		return protocol.ErrUnsupported
 	}
 	return connection.startDSH(ctx, prompt)
 }
@@ -252,6 +268,9 @@ func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error
 func (connection *peer) Cancel(ctx context.Context) error {
 	if connection.driver.Kind == "dsh" {
 		return notify(connection.client, "session/cancel", object{"sessionId": connection.id})
+	}
+	if handled, err := connection.cancelCodexGoal(ctx); handled {
+		return err
 	}
 	connection.mu.Lock()
 	turn := connection.turn

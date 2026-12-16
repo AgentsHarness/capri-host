@@ -6,13 +6,19 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 func (driver *Driver) PreviewModes(ctx context.Context) (capri.RuntimeModes, error) {
 	if driver.Kind == "codex" {
-		return codexModes("workspace-write"), nil
+		client, _, err := driver.spawn(ctx)
+		if err != nil {
+			return capri.RuntimeModes{}, err
+		}
+		defer client.Close()
+		return codexModes(ctx, client)
 	}
 	if _, err := driver.Preview(ctx); err != nil {
 		return capri.RuntimeModes{}, err
@@ -25,21 +31,44 @@ func (driver *Driver) PreviewModes(ctx context.Context) (capri.RuntimeModes, err
 	return driver.previewModes, nil
 }
 
-func codexModes(permission string) capri.RuntimeModes {
-	return capri.RuntimeModes{Permission: permission, Options: []capri.ModeOption{
+func codexModes(ctx context.Context, client *stdio.Client) (capri.RuntimeModes, error) {
+	modes := capri.RuntimeModes{Permission: "workspace-write", Options: []capri.ModeOption{
 		{Value: "read-only", Name: "Read Only", Description: "只读工作区，变更需要审批"},
 		{Value: "workspace-write", Name: "Workspace Write", Description: "可写入工作区，额外权限按需审批"},
 		{Value: "danger-full-access", Name: "Full Access", Unrestricted: true, Description: "不限制文件和网络访问，不再询问审批"},
 	}}
+	// Older app-servers reject the experimental method. Permission presets
+	// remain usable even when the native Plan toggle is unavailable.
+	result, err := call(client, ctx, "collaborationMode/list", object{})
+	var rejected *stdio.Rejection
+	if errors.As(err, &rejected) {
+		return modes, nil
+	}
+	if err != nil {
+		return capri.RuntimeModes{}, err
+	}
+	var planMode, defaultMode bool
+	for _, entry := range stdio.List(result["data"]) {
+		switch stdio.Map(entry)["mode"] {
+		case "plan":
+			planMode = true
+		case "default":
+			defaultMode = true
+		}
+	}
+	if planMode && defaultMode {
+		modes.Plan = new(false)
+	}
+	return modes, nil
 }
 
-func (connection *peer) PermissionOverride() string {
+func (connection *peer) ModeOverrides() capri.ModePatch {
 	if connection.driver.Kind != "codex" {
-		return ""
+		return capri.ModePatch{}
 	}
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
-	return connection.permission
+	return capri.ModePatch{Permission: connection.permission, Plan: connection.codex.plan}
 }
 
 func (connection *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri.RuntimeModes, error) {
@@ -47,10 +76,14 @@ func (connection *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri
 		return capri.RuntimeModes{}, err
 	}
 	if connection.driver.Kind == "codex" {
+		state, err := codexModes(ctx, connection.client)
+		if err != nil {
+			return state, err
+		}
 		connection.mu.Lock()
 		defer connection.mu.Unlock()
-		state := codexModes(connection.permission)
-		if patch.Plan != nil {
+		state.Permission = connection.permission
+		if patch.Plan != nil && state.Plan == nil {
 			return state, protocol.ErrUnsupported
 		}
 		if patch.Permission != "" {
@@ -58,6 +91,12 @@ func (connection *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri
 				return state, protocol.ErrInvalid
 			}
 			connection.permission, state.Permission = patch.Permission, patch.Permission
+		}
+		if patch.Plan != nil && (connection.codex.plan == nil || *connection.codex.plan != *patch.Plan) {
+			connection.codex.plan = new(*patch.Plan)
+		}
+		if state.Plan != nil && connection.codex.plan != nil {
+			*state.Plan = *connection.codex.plan
 		}
 		return state, nil
 	}

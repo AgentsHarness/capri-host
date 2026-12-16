@@ -34,6 +34,15 @@ func (current *session) path(suffix string) string {
 // Called under op. An idle RPC peer still has the old branch in memory
 // after a terminal continues the file. Reopen it before the next write.
 func (current *session) refreshIdleHistory() error {
+	current.mu.Lock()
+	stale := current.archiveStale && current.idleLocked()
+	if stale || current.peer == nil {
+		current.archiveStale = false
+	}
+	current.mu.Unlock()
+	if stale {
+		current.stop()
+	}
 	metadata, ok := current.nativeHistory.(protocol.NativeMetadata)
 	if !ok {
 		return nil
@@ -83,7 +92,7 @@ func (current *session) saveLocked() error {
 	}
 	defer os.Remove(file.Name())
 	record := current.record
-	if current.nativeHistory != nil && record.Persisted {
+	if (current.nativeHistory != nil || record.NativeReplay) && record.Persisted {
 		// Native titles can contain the first prompt. Only an explicitly
 		// named draft needs a title before the provider creates its file.
 		record.Title = ""
@@ -117,8 +126,8 @@ func (current *session) envelope(update map[string]any, stamp int64) map[string]
 }
 
 func (current *session) appendUpdate(update map[string]any, stamp int64) {
-	if current.nativeHistory != nil {
-		if current.active != nil || !current.compactAt.IsZero() {
+	if current.nativeHistory != nil || current.record.NativeReplay {
+		if current.active != nil || !current.compactAt.IsZero() || current.manual != nil {
 			if err := json.NewEncoder(&current.liveUpdates).Encode(current.envelope(update, stamp)); err != nil {
 				log.Printf("缓存实时会话事件失败 %v", err)
 			}
@@ -145,6 +154,9 @@ func (current *session) beginReplay() {
 }
 
 func (current *session) endReplay() {
+	if current.record.NativeReplay && current.liveUpdates.Len() != 0 {
+		current.settleArchiveLocked()
+	}
 	// A new Pi session can contain shell commands before the first user
 	// message creates its file. Keep those available for the peer's lifetime.
 	if current.record.Persisted || current.peer == nil {
@@ -170,7 +182,9 @@ func (current *session) flush() {
 }
 
 func (current *session) history(ctx context.Context) ([]map[string]any, error) {
-	current.mu.Lock()
+	if err := current.lockReplay(ctx); err != nil {
+		return nil, err
+	}
 	record := current.record
 	var pending map[string]any
 	if current.stream.Len() > 0 {
@@ -178,7 +192,9 @@ func (current *session) history(ctx context.Context) ([]map[string]any, error) {
 	}
 	var tail io.Reader
 	var limit int64
-	if current.nativeHistory != nil {
+	if record.NativeReplay {
+		tail = io.MultiReader(bytes.NewReader(current.archiveData.rows), bytes.NewReader(current.liveUpdates.Bytes()))
+	} else if current.nativeHistory != nil {
 		limit = current.liveBase
 		if current.active == nil && current.compactAt.IsZero() && record.File != "" {
 			info, err := os.Stat(record.File)
@@ -301,6 +317,7 @@ func pageOf(rows []map[string]any, opts capri.SessionUpdatesOpts) capri.UpdatesP
 }
 
 func (manager *Manager) SessionUpdates(ctx context.Context, id, cwd string, options ...capri.SessionUpdatesOpts) (capri.UpdatesPage, error) {
+	manager.discoverArchiveID(ctx, id)
 	owner, err := manager.owner(id, true)
 	if err != nil {
 		return capri.UpdatesPage{}, err
@@ -394,12 +411,19 @@ func (current *session) SessionDelete(_ context.Context, id string) (map[string]
 		current.mu.Unlock()
 		return nil, protocol.ErrBusy
 	}
+	hiddenID := ""
 	if current.nativeHistory != nil && current.record.Persisted {
+		hiddenID = id
+	}
+	if archive, ok := current.driver.(protocol.SessionArchive); ok && current.record.NativeID != "" {
+		hiddenID = archive.ArchiveID(current.record.NativeID)
+	}
+	if hiddenID != "" {
 		if err := os.MkdirAll(manager.dir, 0700); err != nil {
 			current.mu.Unlock()
 			return nil, err
 		}
-		if err := os.WriteFile(current.path(".hidden"), nil, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(manager.dir, hiddenID+".hidden"), nil, 0600); err != nil {
 			current.mu.Unlock()
 			return nil, err
 		}

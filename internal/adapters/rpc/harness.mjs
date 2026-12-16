@@ -6,6 +6,10 @@ import { pathToFileURL } from 'node:url'
 
 import { activity, watchActivity } from './harness_activity.mjs'
 import { commands, skills, commandInput, runCommand, watchCommands, modelInfo } from './harness_commands.mjs'
+import { archive } from './harness_archive.mjs'
+import { branch } from './harness_branch.mjs'
+import { catalog } from './harness_catalog.mjs'
+import { registerSteering } from './harness_steer.mjs'
 import { registerQuestions } from './harness_questions.mjs'
 
 export const name = 'capri-acp'
@@ -25,6 +29,7 @@ export async function apply(ctx) {
   const output = io.writable.getWriter()
   const send = frame => output.write({ jsonrpc: '2.0', ...frame })
   const handleQuestion = registerQuestions(ctx, send)
+  const steer = registerSteering(ctx, send)
   const active = watchCommands(ctx)
   const describeApproval = watchApprovals(ctx)
   watchActivity(ctx, send)
@@ -40,7 +45,7 @@ export async function apply(ctx) {
       const input = method === 'session/prompt' && commandInput(ctx, params)
       if (!input && !method?.startsWith('_capri/')) return controller.enqueue(frame)
       // The reader must stay available for questions, approvals and cancellation.
-      void dispatch(ctx, method, params, input, active, send).then(
+      void dispatch(ctx, method, params, input, active, send, steer).then(
         result => send({ id, result }),
         error => send({ id, error: { code: -32603, message: String(error.message || error) } }),
       ).catch(error => ctx.logger.warn('Could not reply to host: ' + error.message))
@@ -83,9 +88,13 @@ function watchApprovals(ctx) {
   }
 }
 
-async function dispatch(ctx, method, params, input, active, send) {
+async function dispatch(ctx, method, params, input, active, send, steer) {
+  if (method.startsWith('_capri/archive/')) return archive(ctx, method, params)
   const agent = ctx.agents.get(params.sessionId)
   if (!agent || agent.session.header.origin === 'subagent') throw new Error('会话不可用')
+  if (method === '_capri/steer' || method === '_capri/clearQueue') return steer(agent, method, params)
+  if (method === '_capri/branch') return branch(ctx, agent, params)
+  if (method.startsWith('_capri/catalog/')) return catalog(ctx, agent, method, params)
   if (method.startsWith('_capri/activity/')) return activity(ctx, agent, method, params)
   if (input || method === '_capri/compact') {
     return runCommand(ctx, agent, input || { line: '/compact', attachments: [] }, active, send)

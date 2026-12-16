@@ -268,6 +268,8 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 	switch method {
 	case "_capri/questions", "_capri/questions/cancelled":
 		connection.harnessQuestions(id, params)
+	case "_capri/steered":
+		connection.harnessSteered(params)
 	case "_capri/usage":
 		connection.harnessUsage(params)
 	case "session/update":

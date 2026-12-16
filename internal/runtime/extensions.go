@@ -203,6 +203,9 @@ func (m *Manager) RunSessionExtension(ctx context.Context, target capri.Target, 
 		return nil, err
 	}
 	defer release()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	info := m.runtimeInfo(driver)
 	if !info.Available || !info.Capabilities[action.Capability] || !strings.HasPrefix(action.Capability, info.ID+".") {
 		return nil, protocol.ErrUnsupported

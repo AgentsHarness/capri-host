@@ -94,7 +94,7 @@ func TestNativeModelPreviewAndCreation(t *testing.T) {
 				t.Fatal(err)
 			}
 			preview, err := host.RuntimeModes(ctx, capri.RuntimeModesRequest{RuntimeID: kind}, nil)
-			if err != nil || len(preview.Options) < 3 || preview.Permission != "workspace-write" || (preview.Plan != nil) != (kind == "dsh") {
+			if err != nil || len(preview.Options) < 3 || preview.Permission != "workspace-write" || preview.Plan == nil || *preview.Plan {
 				t.Fatal("invalid permission preview", preview, err)
 			}
 			initial, initialEffort := "gpt-5.4", "low"
@@ -125,26 +125,22 @@ func TestNativeModelPreviewAndCreation(t *testing.T) {
 					t.Fatal("missing ACP provider default in preview", beta)
 				}
 			}
-			patch := capri.ModePatch{Permission: "read-only"}
-			if preview.Plan != nil {
-				patch.Plan = new(true)
-			}
+			patch := capri.ModePatch{Permission: "read-only", Plan: new(true)}
 			id, result, err := host.CreateWithModel(ctx, capri.SessionConfig{RuntimeID: kind, Cwd: t.TempDir(), RuntimeModel: model, RuntimeEffort: "high", RuntimeMode: &patch})
 			if err != nil || result.Warning != "" || result.Models == nil || result.Models.CurrentModelID != model || result.Models.ReasoningEffort != "high" {
 				t.Fatal("selection failed during creation", result, err)
 			}
 			target := capri.RuntimeModesRequest{RuntimeID: kind, SessionID: id}
 			modes, err := host.RuntimeModes(ctx, target, nil)
-			if err != nil || modes.Permission != "read-only" || kind == "dsh" && (modes.Plan == nil || !*modes.Plan) {
+			if err != nil || modes.Permission != "read-only" || modes.Plan == nil || !*modes.Plan {
 				t.Fatal("draft preset", modes, err)
 			}
 			if _, err := host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: "bad"}); err == nil {
 				t.Fatal("unknown preset accepted")
 			}
-			if kind == "codex" {
-				if _, err := host.RuntimeModes(ctx, target, &capri.ModePatch{Plan: new(true)}); err == nil {
-					t.Fatal("unsupported plan was accepted")
-				}
+			modes, err = host.RuntimeModes(ctx, target, &capri.ModePatch{Plan: new(false)})
+			if err != nil || modes.Plan == nil || *modes.Plan || modes.Permission != "read-only" {
+				t.Fatal("plan switch changed permissions", modes, err)
 			}
 			modes, err = host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: "workspace-write"})
 			if err != nil || modes.Permission != "workspace-write" {

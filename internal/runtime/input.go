@@ -11,8 +11,18 @@ import (
 // CheckInput uses the session owner and current model, including the peer's
 // negotiated image support. Text-only prompts never need a catalog query.
 func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.ContentBlock) error {
-	images, shell := false, false
+	images, shell, skill := false, false, false
 	for _, block := range blocks {
+		if block["type"] == "skill" {
+			// No client-selected file may enter the transcript or queue. The
+			// runtime resolves the opaque selector just before each native call.
+			name, _ := block["name"].(string)
+			selector, _ := block["id"].(string)
+			if len(block) != 3 || name == "" || selector == "" {
+				return protocol.ErrInvalid
+			}
+			skill = true
+		}
 		if block["type"] == "image" {
 			images = true
 		}
@@ -25,7 +35,7 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 			shell = true
 		}
 	}
-	if !images && !shell {
+	if !images && !shell && !skill {
 		return nil
 	}
 	state := m.SessionStateOf(id)
@@ -38,6 +48,9 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 	}
 	info := driver.Info()
 	caps := info.Capabilities
+	if skill && !m.runtimeInfo(driver).Capabilities[capri.CodexSkills] {
+		return unsupported
+	}
 	if shell {
 		if !caps[capri.Shell] {
 			return unsupported
@@ -45,6 +58,9 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 		if state.Busy && !caps[capri.QueueShell] {
 			return protocol.ErrBusy
 		}
+		return nil
+	}
+	if !images {
 		return nil
 	}
 	if !caps[capri.Images] {

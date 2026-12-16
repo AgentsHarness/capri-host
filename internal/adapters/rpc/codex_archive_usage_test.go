@@ -1,0 +1,134 @@
+package rpc
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+)
+
+func TestCodexArchiveUsageByTurn(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions", "2026", "12", "16", "rollout-2026-12-16T10-00-00-local.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := json.NewEncoder(file)
+	row := func(kind string, body object) {
+		t.Helper()
+		if err := encoder.Encode(object{"type": kind, "payload": body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	usage := object{"input_tokens": 120, "cached_input_tokens": 11, "cache_write_input_tokens": 10, "output_tokens": 9, "reasoning_output_tokens": 2, "total_tokens": 129}
+	snapshot := func(n int) {
+		row("event_msg", object{"type": "token_count", "info": object{"last_token_usage": usage, "total_token_usage": object{"total_tokens": n}}})
+	}
+	charge := func(thread, id string, total int) {
+		row("token_usage_record", object{"thread_id": thread, "turn_id": id, "response_id": "resp", "model": "native-model", "usage": usage, "thread_token_usage": object{"total_tokens": total}})
+	}
+	row("session_meta", object{"id": "local", "cwd": home})
+	row("event_msg", object{"type": "task_started", "turn_id": "one"})
+	charge("local", "one", 129)
+	snapshot(129)
+	charge("local", "one", 129)
+	charge("local", "one", 258)
+	snapshot(258)
+	row("event_msg", object{"type": "task_complete", "turn_id": "one"})
+	row("event_msg", object{"type": "task_started", "turn_id": "old"})
+	row("turn_context", object{"turn_id": "old", "model": "legacy-model"})
+	snapshot(258)
+	snapshot(387)
+	snapshot(387)
+	row("event_msg", object{"type": "task_complete", "turn_id": "old"})
+	charge("local", "reverted", 516)
+	charge("other", "untrusted", 645)
+	charge("local", "no-counter", 0)
+	charge("local", "no-counter", 0)
+	row("event_msg", object{"type": "task_started", "turn_id": "mixed"})
+	snapshot(774)
+	charge("local", "mixed", 774)
+	row("event_msg", object{"type": "task_complete", "turn_id": "mixed"})
+	row("event_msg", object{"type": "task_started", "turn_id": "mismatch"})
+	row("event_msg", object{"type": "token_count", "turn_id": "old", "info": object{"last_token_usage": usage, "total_token_usage": object{"total_tokens": 903}}})
+	row("event_msg", object{"type": "task_started", "turn_id": "stopped"})
+	row("event_msg", object{"type": "turn_aborted", "turn_id": "stopped"})
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	thread := object{"id": "local", "cwd": home, "archiveHome": home, "path": path}
+	turns := []object{{"id": "one"}, {"id": "old"}, {"id": "missing"}, {"id": "untrusted"}, {"id": "no-counter"}, {"id": "mixed"}, {"id": "mismatch"}}
+	for range 2 {
+		codexArchiveUsage(t.Context(), thread, turns)
+		for i, want := range []int{2, 1, 0, 0, 1, 1, 0} {
+			turn := turns[i]
+			deltas, _ := turn["archiveUsage"].([]protocol.UsageDelta)
+			if len(deltas) != want || turn["archiveUsageIncomplete"] != (want == 0) {
+				t.Fatal(turn)
+			}
+			for _, d := range deltas {
+				if d.ModelCalls != 1 || d.TotalTokens != 129 || d.InputTokens != 120 || d.CachedReadTokens != 11 || d.CacheCreationTokens != 10 || d.OutputTokens != 9 || d.ReasoningTokens != 2 {
+					t.Fatal(d)
+				}
+			}
+		}
+		if turns[0]["archiveModel"] != "native-model" || turns[1]["archiveModel"] != "legacy-model" {
+			t.Fatal(turns)
+		}
+	}
+	stopped := []object{{"id": "stopped", "status": "interrupted"}, {"id": "unmatched", "status": "failed"}}
+	codexArchiveUsage(t.Context(), thread, stopped)
+	if stopped[0]["archiveUsageIncomplete"] != false || stopped[1]["archiveUsageIncomplete"] != true {
+		t.Fatal("uncertain terminal must retain incomplete flag", stopped)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	codexArchiveUsage(ctx, thread, turns)
+	if turns[0]["archiveUsage"] != nil || turns[0]["archiveUsageIncomplete"] != true {
+		t.Fatal("cancelled scan retained a stale charge", turns[0])
+	}
+}
+
+func TestCodexArchiveUsageRejectsOtherRollouts(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	write := func(folder, owner string) string {
+		t.Helper()
+		if err := os.MkdirAll(folder, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(folder, "rollout-2026-12-16T08-13-00-local.jsonl")
+		header, _ := json.Marshal(object{"type": "session_meta", "payload": object{"id": owner, "cwd": root}})
+		charge, _ := json.Marshal(object{"type": "token_usage_record", "payload": object{"thread_id": "local", "turn_id": "live", "response_id": "resp", "usage": object{"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}}})
+		if err := os.WriteFile(path, append(append(header, '\n'), charge...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	sibling := write(filepath.Join(outside, "sessions"), "local")
+	other := write(filepath.Join(root, "sessions"), "another")
+	escaped := filepath.Join(root, "sessions", "redirect")
+	paths := []string{sibling, other, write(filepath.Join(root, "other"), "local"), filepath.Join(root, "sessions", "missing.jsonl")}
+	if err := os.Symlink(filepath.Dir(sibling), escaped); err == nil {
+		paths = append(paths, filepath.Join(escaped, filepath.Base(sibling)))
+	}
+	inside := filepath.Join(root, "sessions", "internal-redirect")
+	if err := os.Symlink("../other", inside); err == nil {
+		paths = append(paths, filepath.Join(inside, filepath.Base(sibling)))
+	}
+	for _, path := range paths {
+		thread := object{"archiveHome": root, "path": path, "cwd": root, "id": "local"}
+		turns := []object{{"id": "live", "items": []any{"preserve"}}}
+		codexArchiveUsage(t.Context(), thread, turns)
+		if turns[0]["archiveUsageIncomplete"] != true || turns[0]["archiveUsage"] != nil || len(turns[0]["items"].([]any)) != 1 {
+			t.Fatal(path, turns)
+		}
+	}
+}

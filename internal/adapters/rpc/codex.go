@@ -3,12 +3,27 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+// Accessed under peer.mu, including from the asynchronous notification reader.
+type codexState struct {
+	plan           *bool
+	planItem       string
+	reviewRoot     string
+	reviewStarting bool
+	completedTurn  string
+	totalTokens    int64
+	window         *capri.ContextUsage
+	compact        *codexCompaction
+	goal           *codexGoalRun
+	autoCompact    *protocol.Compaction
+}
 
 func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 	method := "thread/start"
@@ -26,6 +41,11 @@ func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 		return err
 	}
 	connection.id = stdio.Text(stdio.Map(result["thread"])["id"])
+	// Older indexes may only have the native collaboration mode. A newer
+	// Host selection takes precedence, including an explicit return to Default.
+	if connection.codex.plan == nil && stdio.Map(result["collaborationMode"])["mode"] == "plan" {
+		connection.codex.plan = new(true)
+	}
 	// Preserve a pending next-turn override across idle eviction. An empty
 	// effort on that override must not inherit another model's handshake.
 	if connection.model == "" {
@@ -96,7 +116,7 @@ func (connection *peer) codexModels(ctx context.Context) (capri.ModelCatalog, er
 	return capri.ModelCatalog{CurrentModelID: current, AvailableModels: rows, ReasoningEffort: connection.effort}, nil
 }
 
-func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) error {
+func (connection *peer) codexInput(ctx context.Context, prompt protocol.Prompt) ([]object, error) {
 	var input []object
 	for _, block := range prompt.Blocks {
 		switch block["type"] {
@@ -104,12 +124,52 @@ func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) 
 			input = append(input, object{"type": "text", "text": block["text"]})
 		case "image":
 			input = append(input, object{"type": "image", "url": "data:" + stdio.Text(block["mimeType"]) + ";base64," + stdio.Text(block["data"])})
+		case "skill":
+			skill, err := connection.codexSkillInput(ctx, block)
+			if err != nil {
+				return nil, err
+			}
+			input = append(input, skill)
 		default:
-			return errors.New("Codex 仅接受文本和图片")
+			return nil, fmt.Errorf("%w：Codex 仅接受文本、图片和技能", protocol.ErrInvalid)
 		}
 	}
-	params := object{"threadId": connection.id, "input": input}
+	return input, nil
+}
+
+func (connection *peer) steerCodex(ctx context.Context, prompt protocol.Prompt) error {
 	connection.mu.Lock()
+	turn := connection.turn
+	compacting := connection.codex.compact != nil
+	connection.mu.Unlock()
+	if turn == "" || compacting {
+		return protocol.ErrConflict
+	}
+	input, err := connection.codexInput(ctx, prompt)
+	if err != nil {
+		return fmt.Errorf("%w: %v", protocol.ErrInvalid, err)
+	}
+	result, err := call(connection.client, ctx, "turn/steer", object{
+		"threadId": connection.id, "expectedTurnId": turn, "input": input, "clientUserMessageId": prompt.ID,
+	})
+	if err != nil {
+		return steerError(err)
+	}
+	if result["turnId"] != turn {
+		return errors.New("Codex 未确认原回合的引导消息")
+	}
+	connection.sink.Emit(protocol.Event{Type: protocol.Dequeue, Steered: prompt.Blocks})
+	return nil
+}
+
+func (connection *peer) codexTurnSettings() (object, error) {
+	params := object{"threadId": connection.id}
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	if connection.codex.compact != nil || connection.codex.goal != nil {
+		return nil, protocol.ErrBusy
+	}
+	connection.codex.completedTurn = ""
 	codexTurnPolicy(params, connection.permission)
 	if connection.model != "" {
 		params["model"] = connection.model
@@ -117,19 +177,81 @@ func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) 
 	if connection.effort != "" {
 		params["effort"] = connection.effort
 	}
-	connection.mu.Unlock()
+	if plan := connection.codex.plan; plan != nil {
+		mode := "default"
+		if *plan {
+			mode = "plan"
+		}
+		// The native collaboration preset supersedes top-level model and
+		// effort. Null developer instructions select Codex's built-in prompt.
+		params["collaborationMode"] = object{"mode": mode, "settings": object{
+			"model": connection.model, "reasoning_effort": params["effort"], "developer_instructions": nil,
+		}}
+	}
+	return params, nil
+}
+
+func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) error {
+	switch prompt.Behavior {
+	case capri.Steer:
+		return connection.steerCodex(ctx, prompt)
+	case "":
+		if len(prompt.Blocks) > 0 && prompt.Blocks[0]["type"] == "text" {
+			line := stdio.Text(prompt.Blocks[0]["text"])
+			if isCodexGoal(line) {
+				if len(prompt.Blocks) != 1 {
+					return fmt.Errorf("%w：Codex /goal 仅接受文本", protocol.ErrInvalid)
+				}
+				text, running, err := connection.codexGoal(ctx, line)
+				if err != nil {
+					return err
+				}
+				connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: text})
+				if !running {
+					connection.sink.Emit(protocol.Event{Type: protocol.Done})
+				}
+				return nil
+			}
+		}
+	default:
+		return protocol.ErrUnsupported
+	}
+	if handled, err := connection.startCodexReview(ctx, prompt); handled {
+		return err
+	}
+	input, err := connection.codexInput(ctx, prompt)
+	if err != nil {
+		return err
+	}
+	params, err := connection.codexTurnSettings()
+	if err != nil {
+		return err
+	}
+	params["input"] = input
 	result, err := call(connection.client, ctx, "turn/start", params)
 	if err != nil {
 		return err
 	}
+	turn := stdio.Text(stdio.Map(result["turn"])["id"])
 	connection.mu.Lock()
-	connection.turn = stdio.Text(stdio.Map(result["turn"])["id"])
+	// A very short turn may have completed before this goroutine resumed.
+	if turn != connection.codex.completedTurn {
+		connection.turn = turn
+	}
 	connection.mu.Unlock()
 	return nil
 }
 
 func (connection *peer) codexEvent(method string, params object, id any) bool {
 	switch method {
+	case "thread/goal/updated", "thread/goal/cleared":
+		// A goal can settle just after its final turn/completed. Re-read
+		// the authoritative state rather than trusting the notification.
+		connection.mu.Lock()
+		if run := connection.codex.goal; run != nil && params["threadId"] == connection.id {
+			run.signal()
+		}
+		connection.mu.Unlock()
 	case "model/rerouted":
 		if model := stdio.Text(params["toModel"]); model != "" {
 			connection.mu.Lock()
@@ -138,35 +260,43 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 			connection.sink.Emit(protocol.Event{Type: protocol.Model, Model: model})
 		}
 	case "thread/tokenUsage/updated":
-		var usage struct {
-			Last               struct{ TotalTokens *int64 }
-			ModelContextWindow int64
-		}
-		if decodeResult(stdio.Map(params["tokenUsage"]), &usage) == nil && usage.Last.TotalTokens != nil && *usage.Last.TotalTokens >= 0 {
-			// The total is cumulative. Only the last model call describes current context.
-			window := &capri.ContextUsage{Used: usage.Last.TotalTokens, Size: max(0, usage.ModelContextWindow)}
-			connection.sink.Emit(protocol.Event{Type: protocol.Usage, Context: window})
+		connection.codexUsage(params)
+	case "item/plan/delta":
+		if delta := stdio.Text(params["delta"]); delta != "" {
+			connection.mu.Lock()
+			connection.codex.planItem = stdio.Text(params["itemId"])
+			connection.mu.Unlock()
+			connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: delta})
 		}
 	case "item/agentMessage/delta":
 		connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: stdio.Text(params["delta"])})
 	case "item/reasoning/summaryTextDelta":
 		connection.sink.Emit(protocol.Event{Type: protocol.Thought, Text: stdio.Text(params["delta"])})
+	case "error":
+		connection.codexReviewError(params)
+	case "turn/started":
+		connection.codexReviewTurnStarted(stdio.Map(params["turn"]))
 	case "turn/completed":
-		turn := stdio.Map(params["turn"])
-		event := protocol.Event{Type: protocol.Done}
-		switch turn["status"] {
-		case "interrupted":
-			event.Type = protocol.Cancelled
-		case "failed":
-			event.Type = protocol.Failed
-			event.Text = stdio.Text(stdio.Map(turn["error"])["message"])
-			if event.Text == "" {
-				event.Text = "Codex 执行失败"
-			}
-		}
-		connection.sink.Emit(event)
+		connection.codexReviewTurnCompleted(stdio.Map(params["turn"]))
 	case "item/started", "item/completed":
 		item := stdio.Map(params["item"])
+		if item["type"] == "exitedReviewMode" && method == "item/completed" {
+			connection.codexReviewExited(item)
+			return true
+		}
+		if item["type"] == "contextCompaction" {
+			connection.codexCompactionItem(method, stdio.Text(params["turnId"]))
+			return true
+		}
+		if item["type"] == "plan" && method == "item/completed" {
+			connection.mu.Lock()
+			streamed := connection.codex.planItem != "" && connection.codex.planItem == item["id"]
+			connection.mu.Unlock()
+			if text := stdio.Text(item["text"]); !streamed && text != "" {
+				connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: text})
+			}
+			return true
+		}
 		kind := map[string]string{"commandExecution": "execute", "fileChange": "edit", "mcpToolCall": "other", "webSearch": "search", "dynamicToolCall": "other"}[stdio.Text(item["type"])]
 		if kind == "" {
 			return true
