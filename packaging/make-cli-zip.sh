@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Keep the standalone binary for existing installers. The CLI archive also
-# carries the optional Pi extension beside the executable, on every platform.
+# Package the standalone binary and the optional Pi extension into the CLI
+# archive, on every platform.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 binary="${1:?usage: make-cli-zip.sh path/to/Capri-host-version-os-arch}"

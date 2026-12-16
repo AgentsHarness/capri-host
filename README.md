@@ -117,7 +117,7 @@ scripts/release-local.sh v0.5.1 --build-only
 scripts/release-local.sh v0.5.1 --notes-file /tmp/notes.md
 ```
 
-脚本会先构建 `../acp-fe` 并嵌入，再出 4 个平台二进制、Windows zip、macOS app/dmg，
+脚本会先构建 `../acp-fe` 并嵌入，再出 4 个平台 CLI zip、Windows zip、macOS app/dmg，
 产物在 `dist/release/<tag>/`。`--allow-dirty` 可带未提交改动出包。
 
 ## 连接到 capri-hub

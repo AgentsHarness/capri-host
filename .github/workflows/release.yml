@@ -117,9 +117,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: Capri-host-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: |
-            dist/Capri-host-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}
-            dist/Capri-host-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}.zip
+          path: dist/Capri-host-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}.zip
           retention-days: 1
           if-no-files-found: error
 
