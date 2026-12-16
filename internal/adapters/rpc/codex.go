@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -38,6 +39,11 @@ func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 	}
 	result, err := call(connection.client, ctx, method, params)
 	if err != nil {
+		var rejection *stdio.Rejection
+		if method == "thread/resume" && errors.As(err, &rejection) &&
+			strings.Contains(rejection.Message, "thread "+connection.id+" already has an active writer") {
+			return protocol.ErrSessionInUse
+		}
 		return err
 	}
 	connection.id = stdio.Text(stdio.Map(result["thread"])["id"])

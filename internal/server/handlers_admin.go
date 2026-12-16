@@ -16,6 +16,9 @@ func writeProtocolError(w http.ResponseWriter, err error) bool {
 		code = http.StatusBadRequest
 	case errors.Is(err, protocol.ErrNotFound):
 		code = http.StatusNotFound
+	case errors.Is(err, protocol.ErrSessionInUse):
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": protocol.ErrSessionInUse.Error(), "code": protocol.SessionInUseCode})
+		return true
 	case errors.Is(err, protocol.ErrConflict), errors.Is(err, protocol.ErrBusy):
 		code = http.StatusConflict
 	case errors.Is(err, protocol.ErrUnsupported):

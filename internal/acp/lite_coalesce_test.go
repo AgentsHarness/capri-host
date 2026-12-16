@@ -72,12 +72,13 @@ func TestLiteCoalescesSameToolCall(t *testing.T) {
 			"status":        "in_progress",
 			"kind":          "execute",
 			"title":         "ls",
-			"rawInput":      map[string]any{"command": "ls"},
+			"rawInput":      map[string]any{"command": "ls", "description": "List files"},
 		}),
 		histEnvelope(sid, 2, 1200, map[string]any{
 			"sessionUpdate": "tool_call_update",
 			"toolCallId":    "call-1",
 			"status":        "completed",
+			"rawInput":      map[string]any{"description": " ", "variant": "Bash"},
 			"rawOutput":     map[string]any{"exit_code": float64(0), "output": strings.Repeat("o", 9000)},
 		}),
 		histEnvelope(sid, 3, 1300, map[string]any{
@@ -101,6 +102,10 @@ func TestLiteCoalescesSameToolCall(t *testing.T) {
 	}
 	if upd["toolCallId"] != "call-1" {
 		t.Errorf("toolCallId = %v", upd["toolCallId"])
+	}
+	input, _ := upd["rawInput"].(map[string]any)
+	if input["description"] != "List files" || input["variant"] != "Bash" {
+		t.Errorf("工具调用说明或更新参数丢失: %v", input)
 	}
 	ro, _ := upd["rawOutput"].(map[string]any)
 	if ro["exit_code"] != float64(0) {

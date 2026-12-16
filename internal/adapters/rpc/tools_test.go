@@ -6,7 +6,88 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/timeline"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func TestToolDescriptionsLiveAndReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name, runtime, title, kind, description string
+		args                                    any
+	}{
+		{"bash", "dsh", "bash", "execute", "List files", `{"command":"ls","description":"List files"}`},
+		{"run_code", "dsh", "run_code", "other", "Inspect data", `{"description":"Inspect data"}`},
+		{"mcpToolCall", "codex", "lookup", "other", "Find references", object{"description": "Find references"}},
+		{"dynamicToolCall", "codex", "lookup", "other", "Review files", `{"description":"Review files"}`},
+		{"commandExecution", "codex", "ls", "execute", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var live []object
+			p := peer{sink: protocol.Sink{Emit: func(e protocol.Event) {
+				live = append(live, e.Tool.Update(e.Type))
+			}}}
+			var replay archiveReplay
+			if tc.runtime == "dsh" {
+				args := object{"description": tc.description}
+				if tc.name == "bash" {
+					args["command"] = "ls"
+				}
+				p.dshTool(object{"sessionUpdate": "tool_call", "toolCallId": "t", "title": tc.name, "kind": "other", "rawInput": args})
+				p.dshTool(object{"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"})
+				replay.dshEvents([]any{object{"type": "tool/call", "id": "t", "name": tc.name, "args": tc.args}, object{"type": "tool/result", "id": "t"}})
+			} else {
+				item := object{"id": "t", "type": tc.name, "arguments": tc.args, "tool": tc.title, "status": "completed"}
+				if tc.kind == "execute" {
+					item["command"] = "ls"
+					delete(item, "tool")
+				}
+				p.codexTool(item, false)
+				p.codexTool(item, true)
+				replay.codexTool(1, item)
+			}
+			var page capri.UpdatesPage
+			for _, row := range replay.rows {
+				page.Updates = append(page.Updates, row)
+			}
+			if len(live) != 2 || len(page.Updates) != 2 {
+				t.Fatal(live, page.Updates)
+			}
+			check := func(phase string, call object) {
+				t.Helper()
+				input := stdio.Map(call["rawInput"])
+				if call["kind"] != tc.kind || call["runtimeId"] != tc.runtime || call["title"] != tc.title || stdio.Text(input["description"]) != tc.description {
+					t.Fatalf("%s: lost tool identity or description: %v", phase, call)
+				}
+				if tc.kind == "execute" && (input["command"] != "ls" || call["toolFormat"] != "command.v1") {
+					t.Fatalf("%s: command fallback missing: %v", phase, call)
+				}
+			}
+			check("live", live[0])
+			call := stdio.Map(stdio.Map(replay.rows[0]["params"])["update"])
+			check("replay", call)
+			timeline.ApplyUpdatesDetail(&page, capri.SessionUpdatesOpts{Detail: capri.DetailLite})
+			if len(page.Updates) != 1 || call["status"] != "completed" {
+				t.Fatal(page.Updates)
+			}
+			check("lite", call)
+		})
+	}
+}
+
+func TestCodexLateToolDescription(t *testing.T) {
+	var got protocol.Event
+	p := peer{sink: protocol.Sink{Emit: func(e protocol.Event) { got = e }}}
+	item := object{"type": "commandExecution", "id": "cmd", "command": "ls", "reason": "Approval needed"}
+	p.codexTool(item, false)
+	if _, ok := stdio.Map(got.Tool.RawInput)["description"]; ok {
+		t.Fatal("approval prompt used for the command title")
+	}
+	item["arguments"] = object{"description": "List files"}
+	p.codexTool(item, true)
+	if stdio.Map(got.Tool.RawInput)["description"] != "List files" {
+		t.Fatal("completion dropped the description")
+	}
+}
 
 func TestDSHCommandResult(t *testing.T) {
 	var got protocol.Event

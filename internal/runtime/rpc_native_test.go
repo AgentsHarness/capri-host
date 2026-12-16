@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/rpc"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -108,12 +110,13 @@ func TestNativeRPCSession(t *testing.T) {
 			defer cancel()
 			dir, cwd := isolatedRPC(t, model.URL), t.TempDir()
 			cfg := Config{Dir: t.TempDir(), Preferred: kind}
-			newHost := func() *Manager {
-				return New(cfg, &rpc.Driver{
+			newDriver := func() *rpc.Driver {
+				return &rpc.Driver{
 					Kind: kind, Bin: filepath.Join(dir, "cli"),
 					Env: []string{"RPC_HOME=" + dir, "RPC_BIN=" + bin, "RPC_BIN_DIR=" + filepath.Dir(bin)},
-				})
+				}
 			}
+			newHost := func() *Manager { return New(cfg, newDriver()) }
 			host := newHost()
 			defer host.Shutdown()
 			id := createForTest(t, host, kind, cwd)
@@ -250,6 +253,9 @@ func TestNativeRPCSession(t *testing.T) {
 				if card["kind"] != "execute" || card["toolFormat"] != "command.v1" || card["runtimeId"] != kind || input["command"] == nil || card["content"] != nil {
 					t.Errorf("missing command metadata on lite card: %v", card)
 				}
+				if kind == "dsh" && input["description"] != "Print a local fixture" {
+					t.Errorf("lost Harness command description on lite card: %v", card)
+				}
 				if i == 0 && out["declined"] != true || i == 1 && kind == "codex" && (out["exitCode"] != float64(0) || out["durationMs"] == nil) || i == 2 && out["exitCode"] != float64(7) {
 					t.Errorf("lost command result on lite card: %v", card)
 				}
@@ -270,6 +276,16 @@ func TestNativeRPCSession(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("missing model request on cancellation turn")
 			}
+			var reader *Manager
+			var thread string
+			if kind == "codex" {
+				reader = New(Config{Dir: t.TempDir(), Preferred: kind}, newDriver())
+				defer reader.Shutdown()
+				thread = checkExternalWriter(t, ctx, reader)
+				if !host.SessionStateOf(id).Busy {
+					t.Fatal("reading the archive interrupted the original writer")
+				}
+			}
 			host.CancelWithMeta(id, nil)
 			if await("done")["stopReason"] != "cancelled" || host.SessionStateOf(id).Busy {
 				t.Fatal("failed to cancel the active request")
@@ -279,8 +295,40 @@ func TestNativeRPCSession(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("native model request remained active after cancellation")
 			}
+			if reader != nil {
+				host.Shutdown()
+				if _, err := reader.RuntimeModels(ctx, kind, thread); err != nil {
+					t.Fatal("could not reattach after the original writer exited", err)
+				}
+			}
 		})
 	}
+}
+
+func checkExternalWriter(t *testing.T, ctx context.Context, reader *Manager) string {
+	t.Helper()
+	reader.refreshArchives(ctx)
+	rows := reader.list("")
+	if len(rows) != 1 {
+		t.Fatalf("expected one native thread, got %d", len(rows))
+	}
+	thread := rows[0].SessionID
+	page, err := reader.SessionUpdates(ctx, thread, rows[0].Cwd, capri.SessionUpdatesOpts{Detail: capri.DetailLite})
+	if err != nil || len(page.Updates) == 0 {
+		t.Fatal("missing read-only history", err)
+	}
+	tail := page.Updates[len(page.Updates)-1].(map[string]any)["params"].(map[string]any)["update"].(map[string]any)
+	if tail["stop_reason"] != "incomplete" {
+		t.Fatal("unexpected external turn outcome", tail["stop_reason"])
+	}
+	if _, err := reader.RuntimeModels(ctx, "codex", thread); !errors.Is(err, protocol.ErrSessionInUse) {
+		t.Fatal("reading models should report a writer conflict", err)
+	}
+	_, err = reader.RuntimeModes(ctx, capri.RuntimeModesRequest{RuntimeID: "codex", SessionID: thread}, nil)
+	if !errors.Is(err, protocol.ErrSessionInUse) {
+		t.Fatal("reading permissions should report the same writer conflict", err)
+	}
+	return thread
 }
 
 func isolatedRPC(t *testing.T, url string) string {

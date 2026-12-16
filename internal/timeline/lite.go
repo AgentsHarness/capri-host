@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/AgentsHarness/capri-hub/wire/session"
@@ -274,9 +275,9 @@ func liteProjectTool(upd map[string]any, acc *liteAcc) {
 			}
 		}
 	}
-	if v, ok := upd["rawInput"]; ok && v != nil {
+	if v, ok := upd["rawInput"]; ok {
 		upd["rawInput"] = liteFilterRawInput(v, acc)
-		if m, ok := upd["rawInput"].(map[string]any); ok && len(m) == 0 {
+		if m, ok := upd["rawInput"].(map[string]any); v == nil || (ok && len(m) == 0) {
 			delete(upd, "rawInput")
 		}
 	}
@@ -307,6 +308,11 @@ func liteFilterRawInput(v any, acc *liteAcc) any {
 			}
 		}
 		return v
+	}
+	// Empty fields on a result must not erase the original call description
+	// when liteCoalesce folds both envelopes into one card.
+	if desc, _ := m["description"].(string); strings.TrimSpace(desc) == "" {
+		delete(m, "description")
 	}
 	for k, item := range m {
 		if !liteRawInputKeep[k] {

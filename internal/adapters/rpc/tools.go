@@ -1,6 +1,8 @@
 package rpc
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"strconv"
@@ -74,23 +76,50 @@ func toolText(text string) []any {
 	return []any{object{"type": "content", "content": object{"type": "text", "text": text}}}
 }
 
+// Harness logs encode arguments as JSON strings. Codex tools can supply the
+// same arguments as a JSON value. Keep opaque input if decoding fails.
+func toolArguments(value any) any {
+	if raw, ok := value.(string); ok {
+		var decoded any
+		if json.Unmarshal([]byte(raw), &decoded) == nil {
+			return decoded
+		}
+	}
+	return value
+}
+
+func describeDSHTool(tool *protocol.Tool) {
+	tool.Extra["runtimeId"] = "dsh"
+	switch tool.Title {
+	case "bash", "pwsh":
+		tool.Kind = "execute"
+	case "write", "edit", "read":
+		tool.Kind = tool.Title
+	}
+	switch tool.Kind {
+	case "write", "edit", "read":
+		tool.Extra["toolFormat"] = "dsh.file.v1"
+	case "execute":
+		tool.Extra["toolFormat"] = "command.v1"
+	}
+}
+
 func (connection *peer) dshTool(update object) {
 	tool := &protocol.Tool{
 		ID: stdio.Text(update["toolCallId"]), Kind: stdio.Text(update["kind"]),
 		Title: stdio.Text(update["title"]), Status: stdio.Text(update["status"]),
-		Extra: maps.Clone(update),
+		RawInput: toolArguments(update["rawInput"]), Extra: maps.Clone(update),
 	}
-	tool.Extra["runtimeId"] = "dsh"
 	kind := protocol.Kind(stdio.Text(update["sessionUpdate"]))
-	if kind == protocol.ToolCall {
-		switch tool.Title {
-		case "bash", "pwsh":
-			tool.Kind = "execute"
-		case "write", "edit", "read":
-			tool.Kind = tool.Title
-		}
+	out := object{}
+	maps.Copy(out, stdio.Map(update["rawOutput"]))
+	if kind == protocol.ToolUpdate {
+		connection.updateTool(tool, out)
+	}
+	describeDSHTool(tool)
+	if kind == protocol.ToolCall && tool.Status != "completed" && tool.Status != "failed" {
 		parts := []string{tool.Title}
-		input := stdio.Map(update["rawInput"])
+		input := stdio.Map(tool.RawInput)
 		for _, key := range []string{"command", "workdir", "file_path", "sandbox_permissions", "justification"} {
 			if value := stdio.Text(input[key]); value != "" {
 				parts = append(parts, key+": "+value)
@@ -98,17 +127,8 @@ func (connection *peer) dshTool(update object) {
 		}
 		connection.startTool(tool, strings.Join(parts, "\n"))
 	}
-	out := object{}
-	maps.Copy(out, stdio.Map(update["rawOutput"]))
-	connection.updateTool(tool, out)
-	switch tool.Kind {
-	case "write", "edit", "read":
-		tool.Extra["toolFormat"] = "dsh.file.v1"
-	case "execute":
-		tool.Extra["toolFormat"] = "command.v1"
-		if tool.Status == "completed" && tool.Title == "bash" {
-			dshExit(tool, out)
-		}
+	if tool.Status == "completed" && tool.Title == "bash" {
+		dshExit(tool, out)
 	}
 	if len(out) > 0 {
 		tool.RawOutput = out
@@ -146,25 +166,48 @@ func dshExit(tool *protocol.Tool, out object) {
 	}
 }
 
+// Project the same call header for live items and thread history. Only the
+// invocation's own description belongs here, not approval prompts or a
+// description of the tool from the MCP catalog.
+func codexToolCall(item object, kind string) *protocol.Tool {
+	name := stdio.Text(item["type"])
+	tool := &protocol.Tool{
+		ID:       stdio.Text(item["id"]),
+		Kind:     kind,
+		Status:   "in_progress",
+		Title:    cmp.Or(stdio.Text(item["command"]), stdio.Text(item["tool"]), stdio.Text(item["query"]), name),
+		RawInput: toolArguments(item["arguments"]),
+		Extra:    object{"runtimeId": "codex"},
+	}
+	if name == "commandExecution" {
+		tool.Extra["toolFormat"] = "command.v1"
+		input := object{"command": item["command"], "cwd": item["cwd"]}
+		description := cmp.Or(
+			strings.TrimSpace(stdio.Text(item["description"])),
+			strings.TrimSpace(stdio.Text(stdio.Map(tool.RawInput)["description"])),
+		)
+		if description != "" {
+			input["description"] = description
+		}
+		tool.RawInput = input
+	}
+	return tool
+}
+
 func (connection *peer) codexTool(item object, completed bool) {
 	title := stdio.Text(item["type"])
 	kind := map[string]string{"commandExecution": "execute", "fileChange": "edit", "mcpToolCall": "other", "webSearch": "search", "dynamicToolCall": "other"}[title]
 	if kind == "" {
 		return
 	}
-	tool := &protocol.Tool{ID: stdio.Text(item["id"]), Kind: kind, Title: title, Status: "in_progress", Extra: object{"runtimeId": "codex"}}
+	tool := codexToolCall(item, kind)
 	out := object{}
 	approval := ""
 	switch kind {
 	case "execute":
-		tool.Extra["toolFormat"] = "command.v1"
-		command := stdio.Text(item["command"])
-		if command != "" {
-			tool.Title = command
-			approval = command
-			if !completed {
-				tool.RawInput = object{"command": command, "cwd": item["cwd"]}
-			}
+		approval = stdio.Text(item["command"])
+		if completed && stdio.Map(tool.RawInput)["description"] == nil {
+			tool.RawInput = nil
 		}
 		if text, ok := item["aggregatedOutput"].(string); ok && completed {
 			tool.Content = toolText(text)

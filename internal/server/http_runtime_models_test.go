@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
@@ -13,6 +14,24 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/runtime"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func TestWriterConflictHasDedicatedCode(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code any
+	}{
+		{fmt.Errorf("attach: %w", protocol.ErrSessionInUse), "session_in_use"},
+		{protocol.ErrConflict, nil},
+		{protocol.ErrBusy, nil},
+	} {
+		rec := httptest.NewRecorder()
+		writeAgentError(rec, "runtime/models", tc.err)
+		body := decodeBody(t, rec)
+		if rec.Code != http.StatusConflict || body["ok"] != false || body["code"] != tc.code {
+			t.Errorf("%v: %d %v", tc.err, rec.Code, body)
+		}
+	}
+}
 
 type catalogDriver struct {
 	minimalDriver

@@ -11,12 +11,16 @@ import (
 )
 
 var (
-	ErrNotFound    = errors.New("会话不存在")
-	ErrUnsupported = errors.New("当前运行时不支持此操作")
-	ErrBusy        = errors.New("请先停止当前回合")
-	ErrConflict    = errors.New("会话状态冲突")
-	ErrInvalid     = errors.New("参数无效")
+	ErrNotFound     = errors.New("会话不存在")
+	ErrUnsupported  = errors.New("当前运行时不支持此操作")
+	ErrBusy         = errors.New("请先停止当前回合")
+	ErrSessionInUse = errors.New("此对话正由另一个客户端使用")
+	ErrConflict     = errors.New("会话状态冲突")
+	ErrInvalid      = errors.New("参数无效")
 )
+
+// SessionInUseCode is shared by synchronous RPC failures and live prompt errors.
+const SessionInUseCode = "session_in_use"
 
 // NativeID is empty for creation. A missing required file must fail recovery.
 type OpenOptions struct {

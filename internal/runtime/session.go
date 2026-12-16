@@ -482,8 +482,12 @@ func (current *session) Start(ctx context.Context, prompt protocol.Prompt) error
 		return nil
 	}
 	if err := current.open(ctx); err != nil {
+		event := capri.Event{"type": "error", "message": err.Error(), "meta": map[string]any{"promptId": prompt.ID}, "source": "agent"}
+		if errors.Is(err, protocol.ErrSessionInUse) {
+			event["code"] = protocol.SessionInUseCode
+		}
 		current.mu.Lock()
-		current.publish(capri.Event{"type": "error", "message": err.Error(), "meta": map[string]any{"promptId": prompt.ID}, "source": "agent"})
+		current.publish(event)
 		current.mu.Unlock()
 		return err
 	}

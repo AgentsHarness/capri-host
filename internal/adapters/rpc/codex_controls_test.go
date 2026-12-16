@@ -4,8 +4,37 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
+
+func TestCodexArchiveUnfinishedTail(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		completedAt, duration any
+		want                  string
+	}{
+		{"open in another app", nil, nil, "incomplete"},
+		{"explicit cancellation", float64(42), nil, "cancelled"},
+		{"immediate cancellation", nil, float64(0), "cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var replay archiveReplay
+			replay.codexEvents([]object{
+				{"id": "previous", "status": "interrupted"},
+				{"id": "latest", "status": "interrupted", "startedAt": float64(42), "completedAt": tc.completedAt, "durationMs": tc.duration},
+			}, 0)
+			var reasons []string
+			for _, row := range replay.rows {
+				update := stdio.Map(stdio.Map(row["params"])["update"])
+				reasons = append(reasons, stdio.Text(update["stop_reason"]))
+			}
+			if !slices.Equal(reasons, []string{"cancelled", tc.want}) {
+				t.Fatal(reasons)
+			}
+		})
+	}
+}
 
 func TestCodexUsageSnapshotsAndResume(t *testing.T) {
 	var events []protocol.Event

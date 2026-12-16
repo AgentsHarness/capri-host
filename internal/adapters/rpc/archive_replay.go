@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -102,11 +101,9 @@ func (r *archiveReplay) dshEvents(events []any) {
 				r.add(stamp, object{"sessionUpdate": "usage_update", "modelId": e["model"], "usage": usage})
 			}
 		case "tool/call":
-			var input any
-			if raw := stdio.Text(e["args"]); raw == "" || json.Unmarshal([]byte(raw), &input) != nil {
-				input = e["args"]
-			}
-			tool := protocol.Tool{ID: id, Title: stdio.Text(e["name"]), Status: "in_progress", RawInput: input}
+			tool := protocol.Tool{ID: id, Title: stdio.Text(e["name"]), Kind: "other", Status: "in_progress",
+				RawInput: toolArguments(e["args"]), Extra: object{}}
+			describeDSHTool(&tool)
 			r.add(stamp, tool.Update(protocol.ToolCall))
 		case "tool/result":
 			tool := protocol.Tool{ID: id, Status: "completed"}
@@ -169,7 +166,7 @@ func codexUserBlock(block object) object {
 }
 
 func (r *archiveReplay) codexEvents(turns []object, created int64) {
-	for _, turn := range turns {
+	for i, turn := range turns {
 		r.prompt = stdio.Text(turn["id"])
 		r.start = cmp.Or(number(turn["startedAt"])*1000, created)
 		end := cmp.Or(number(turn["completedAt"])*1000, r.start+number(turn["durationMs"]))
@@ -212,6 +209,13 @@ func (r *archiveReplay) codexEvents(turns []object, created int64) {
 		if turn["archiveUsageIncomplete"] == true {
 			r.add(end, object{"sessionUpdate": "usage_update", "incomplete": true})
 		}
+		// A separate app-server reports another writer's unfinished tail as
+		// interrupted with no end or duration. Seal the snapshot for browsing
+		// without attributing a cancellation or a live turn to this Host.
+		if i == len(turns)-1 && turn["status"] == "interrupted" && turn["completedAt"] == nil && turn["durationMs"] == nil {
+			r.add(end, object{"sessionUpdate": "turn_completed", "stop_reason": "incomplete", "prompt_id": r.prompt})
+			return
+		}
 		r.finish(end, stdio.Text(turn["status"]), stdio.Text(stdio.Map(turn["error"])["message"]))
 	}
 }
@@ -222,8 +226,7 @@ func (r *archiveReplay) codexTool(stamp int64, item object) {
 	if kind == "" {
 		return
 	}
-	title := cmp.Or(stdio.Text(item["command"]), stdio.Text(item["tool"]), stdio.Text(item["query"]), name)
-	tool := protocol.Tool{ID: stdio.Text(item["id"]), Kind: kind, Title: title, Status: "in_progress", RawInput: item["arguments"]}
+	tool := codexToolCall(item, kind)
 	r.add(stamp, tool.Update(protocol.ToolCall))
 	if item["status"] == "inProgress" {
 		return
