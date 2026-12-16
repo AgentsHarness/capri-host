@@ -22,6 +22,21 @@ func (b *Bridge) CreateSession(ctx context.Context, sc SessionConfig) (string, e
 	return b.createSession(ctx, sc)
 }
 
+// Grok applies positive permission seeds on both cold and warm attach. A
+// focus-only request never reaches the actor. Called under b.mu after success.
+func (b *Bridge) applyPermissionSeedLocked(s *SessionState, meta map[string]any, revision uint64) {
+	switch {
+	case revision != b.permRevision:
+		s.permissionMode = b.permMode
+	case meta["yoloMode"] == true:
+		s.permissionMode = "always-approve"
+	case meta["autoMode"] == true || meta["auto_mode"] == true:
+		s.permissionMode = "auto"
+	case s.unloaded:
+		s.permissionMode = ""
+	}
+}
+
 // createSession calls session/new and registers the session in the roster.
 func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) (string, error) {
 	cwd := sc.Cwd
@@ -47,6 +62,9 @@ func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) (string, e
 	// 回显开关（clientUserMessageEcho）无条件带上，与 seeds 合并。
 	params[kMeta] = withUserMessageEcho(sc.Meta)
 
+	b.mu.Lock()
+	permissionRevision := b.permRevision
+	b.mu.Unlock()
 	sessRes, err := b.request(ctx, "session/new", params, bootTimeout)
 	if err != nil {
 		// 假设 agent 可靠：创建失败直接报错，不杀进程、不自愈。
@@ -73,6 +91,7 @@ func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) (string, e
 		b.sessions[sid] = s
 	}
 	s.Cwd = cwd
+	b.applyPermissionSeedLocked(s, sc.Meta, permissionRevision)
 	s.unloaded = false
 	s.modes = sessRes["modes"]
 	s.configOpts = sessRes[kConfigOptions]
@@ -241,13 +260,13 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 		if s.models != nil {
 			sessRes["models"] = s.models
 		}
-		if s.modes != nil {
-			sessRes["modes"] = s.modes
-		}
 		if s.configOpts != nil {
 			sessRes[kConfigOptions] = s.configOpts
 		}
 		ready := b.readySnapshotLocked(s)
+		if ready.Modes != nil {
+			sessRes["modes"] = ready.Modes
+		}
 		b.mu.Unlock()
 
 		b.Broadcast(ready.Event())
@@ -270,6 +289,7 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 	// than after the response.
 	prevEffort := ""
 	b.mu.Lock()
+	permissionRevision := b.permRevision
 	if s := b.sessions[sessionID]; s != nil {
 		if m, ok := s.models.(map[string]any); ok {
 			if e, ok := m["reasoningEffort"].(string); ok {
@@ -287,13 +307,12 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 		"cwd":        cwd,
 		"mcpServers": []any{},
 	}
-	if len(meta) > 0 && len(meta[0]) > 0 {
-		params[kMeta] = withUserMessageEcho(meta[0])
-	} else {
-		// 回显开关走会话 meta（见 clientUserMessageEchoMeta）：load 出来的
-		// 会话也要能实时回显用户附图，客户端没给 meta 时也要带上。
-		params[kMeta] = withUserMessageEcho(nil)
+	var seed map[string]any
+	if len(meta) > 0 {
+		seed = meta[0]
 	}
+	// 回显开关始终带上，包括没有权限种子的请求。
+	params[kMeta] = withUserMessageEcho(seed)
 	// Multi-tab: agent session/load REPLAYS the full conversation as
 	// session/update over the shared SSE bus. The tab that called
 	// /api/session-load drops those via historyLoading + HTTP history;
@@ -324,6 +343,7 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 		b.sessions[sessionID] = act
 	}
 	act.Cwd = cwd
+	b.applyPermissionSeedLocked(act, seed, permissionRevision)
 	act.unloaded = false
 	b.ready = true
 	b.bootError = ""
@@ -364,6 +384,9 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 	}
 	// Cold load is never mid-turn.
 	sessRes["busy"] = false
+	if ready.Modes != nil {
+		sessRes["modes"] = ready.Modes
+	}
 
 	b.Broadcast(ready.Event())
 	// Replay stream is complete once session/load returns — peers can
@@ -426,13 +449,13 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 		if s.models != nil {
 			sessRes["models"] = s.models
 		}
-		if s.modes != nil {
-			sessRes["modes"] = s.modes
-		}
 		if s.configOpts != nil {
 			sessRes[kConfigOptions] = s.configOpts
 		}
 		ready := b.readySnapshotLocked(s)
+		if ready.Modes != nil {
+			sessRes["modes"] = ready.Modes
+		}
 		b.mu.Unlock()
 
 		b.Broadcast(ready.Event())
@@ -451,6 +474,7 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 	// the session's last-known value.
 	prevEffort := ""
 	b.mu.Lock()
+	permissionRevision := b.permRevision
 	if s := b.sessions[sessionID]; s != nil {
 		if m, ok := s.models.(map[string]any); ok {
 			if e, ok := m["reasoningEffort"].(string); ok {
@@ -469,12 +493,11 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 		"mcpServers":            []any{},
 		"additionalDirectories": []any{},
 	}
-	if len(meta) > 0 && len(meta[0]) > 0 {
-		params[kMeta] = withUserMessageEcho(meta[0])
-	} else {
-		// 同 session/load：回显开关必须随会话请求带上。
-		params[kMeta] = withUserMessageEcho(nil)
+	var seed map[string]any
+	if len(meta) > 0 {
+		seed = meta[0]
 	}
+	params[kMeta] = withUserMessageEcho(seed)
 	sessRes, err := b.request(ctx, "session/resume", params, bootTimeout)
 	if err != nil {
 		return nil, err
@@ -487,6 +510,7 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 		b.sessions[sessionID] = act
 	}
 	act.Cwd = cwd
+	b.applyPermissionSeedLocked(act, seed, permissionRevision)
 	act.unloaded = false
 	b.ready = true
 	b.bootError = ""
@@ -525,6 +549,9 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 	}
 	// A resumed session is never mid-turn.
 	sessRes["busy"] = false
+	if ready.Modes != nil {
+		sessRes["modes"] = ready.Modes
+	}
 
 	b.Broadcast(ready.Event())
 	b.broadcastRosterChange()

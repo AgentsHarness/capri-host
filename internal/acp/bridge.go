@@ -132,6 +132,8 @@ type Bridge struct {
 	// hello so a connecting client restores its badge from the agent's
 	// real state instead of stale browser storage.
 	permMode string
+	// A live toggle during an attach supersedes the earlier request's seed.
+	permRevision uint64
 	// Roster: every session created in this process (or loaded), keyed by
 	// sessionId, with host-side live state (busy / awaiting input).
 	sessions        map[string]*SessionState

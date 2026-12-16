@@ -227,10 +227,6 @@ func (b *Bridge) SetPermissionMode(ctx context.Context, mode string) (map[string
 	default: // normal / ask / anything unknown → 普通（ask）模式
 		params["permission_mode"] = "ask"
 	}
-	// Record the canonical mode BEFORE the write: the agent never echoes
-	// this notification back (it is fire-and-forget), so this record is
-	// what hello carries to clients that connect later.
-	b.recordPermissionMode(permissionModeFromParams(params))
 	if err := b.write(map[string]any{
 		kJSONRPC: "2.0",
 		kMethod:  "_x.ai/yolo_mode_changed",
@@ -238,6 +234,7 @@ func (b *Bridge) SetPermissionMode(ctx context.Context, mode string) (map[string
 	}); err != nil {
 		return nil, err
 	}
+	b.recordPermissionMode(permissionModeFromParams(params))
 	// Broadcast to all connected FE clients so every tab/device converges
 	// immediately (the agent notification is fire-and-forget and does not echo).
 	b.Broadcast(Event{kType: "yolo_mode_changed", kParams: params})
@@ -276,6 +273,12 @@ func permissionModeFromParams(params map[string]any) string {
 func (b *Bridge) recordPermissionMode(mode string) {
 	b.mu.Lock()
 	b.permMode = mode
+	b.permRevision++
+	for _, s := range b.sessions {
+		if !s.unloaded {
+			s.permissionMode = mode
+		}
+	}
 	b.mu.Unlock()
 }
 

@@ -46,6 +46,9 @@ type SessionState struct {
 	modes      any
 	configOpts any
 	models     any
+	// Last permission known for this resident actor, from its attach seed or
+	// a later client-wide toggle. Empty when the agent chose its own default.
+	permissionMode string
 
 	// sessionMeta: the `_meta` from the latest session/new | session/load |
 	// session/resume response, exposed only through Status.SessionMeta.

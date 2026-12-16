@@ -189,6 +189,30 @@ func initialModels(info map[string]any) any {
 	return nil
 }
 
+// Permission and Plan are independent. Add the known permission flags to a
+// copy, preserving native mode IDs and any explicit agent permission fields.
+func (s *SessionState) modesSnapshot() any {
+	modes := cloneAny(s.modes)
+	if s.permissionMode == "" || s.unloaded {
+		return modes
+	}
+	if modes == nil {
+		modes = map[string]any{}
+	}
+	m, ok := modes.(map[string]any)
+	if !ok {
+		return modes
+	}
+	for _, key := range []string{"permissionMode", "permission_mode", "yoloMode", "yolo_mode", "autoMode", "auto_mode"} {
+		if _, present := m[key]; present {
+			return modes
+		}
+	}
+	m["yoloMode"] = s.permissionMode == "always-approve"
+	m["autoMode"] = s.permissionMode == "auto"
+	return m
+}
+
 // Copy the mutable session state before releasing b.mu. All activation paths
 // and the HTTP snapshot use this same view, including a boot with no session.
 func (b *Bridge) readySnapshotLocked(row *SessionState) session.ReadySnapshot {
@@ -196,7 +220,7 @@ func (b *Bridge) readySnapshotLocked(row *SessionState) session.ReadySnapshot {
 	if row != nil {
 		out.SessionID, out.Cwd = row.SessionID, row.Cwd
 		out.Models = cloneAny(row.models)
-		out.Modes = cloneAny(row.modes)
+		out.Modes = row.modesSnapshot()
 		out.ConfigOptions = cloneAny(row.configOpts)
 	}
 	if out.Models == nil {

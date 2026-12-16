@@ -59,6 +59,76 @@ func lastRequestParams(t *testing.T, w *recordingStdin) (method string, params m
 	return method, params
 }
 
+func TestResumePermissionSnapshot(t *testing.T) {
+	b, w := metaReadyBridge(t)
+	ctx := context.Background()
+	var result map[string]any
+	plan := map[string]any{"currentModeId": "plan"}
+	runResolved(t, b, w, map[string]any{"modes": plan}, func() error {
+		var err error
+		result, err = b.ResumeSession(ctx, "s1", "/ws", map[string]any{"yoloMode": true, "autoMode": false})
+		return err
+	})
+	want := map[string]any{"currentModeId": "plan", "yoloMode": true, "autoMode": false}
+	if !reflect.DeepEqual(result["modes"], want) || !reflect.DeepEqual(b.Snapshot().Modes, want) {
+		t.Fatalf("resume = %v, snapshot = %v, want %v", result["modes"], b.Snapshot().Modes, want)
+	}
+	b.mu.Lock()
+	b.sessions["s1"].Busy = true
+	b.mu.Unlock()
+	focus := func() any {
+		t.Helper()
+		r, err := b.ResumeSession(ctx, "s1", "/ws", map[string]any{"autoMode": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r["modes"]
+	}
+	if got := focus(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("busy focus applied an ignored seed: %v", got)
+	}
+	b.recordPermissionMode("ask")
+	want["yoloMode"] = false
+	if got := focus(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("busy focus lost the live change: %v", got)
+	}
+	if len(plan) != 1 {
+		t.Fatalf("mutated native modes: %v", plan)
+	}
+}
+
+func TestResumePermissionAfterLiveChangeAndUnload(t *testing.T) {
+	b, w := metaReadyBridge(t)
+	done := make(chan callResult, 1)
+	go func() {
+		res, err := b.ResumeSession(context.Background(), "s1", "/ws", map[string]any{"yoloMode": true})
+		done <- callResult{res["modes"], err}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for w.last() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("resume request never arrived")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	b.recordPermissionMode("auto")
+	resolveNext(t, b, w, map[string]any{})
+	result := <-done
+	if result.err != nil || !reflect.DeepEqual(result.res, map[string]any{"yoloMode": false, "autoMode": true}) {
+		t.Fatalf("late resume overwrote live permission: %+v", result)
+	}
+	b.mu.Lock()
+	b.markUnloadedLocked("s1")
+	b.mu.Unlock()
+	runResolved(t, b, w, map[string]any{}, func() error {
+		_, err := b.LoadSession(context.Background(), "s1", "/ws")
+		return err
+	})
+	if got := b.Snapshot().Modes; got != nil {
+		t.Fatalf("cold load inherited a previous actor's permission: %v", got)
+	}
+}
+
 func TestCreateSessionForwardsMeta(t *testing.T) {
 	b, w := metaReadyBridge(t)
 	ctx := context.Background()
