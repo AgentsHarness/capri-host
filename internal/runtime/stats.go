@@ -215,10 +215,6 @@ type sessionUsage interface {
 	SessionUsage(context.Context, string) (any, error)
 }
 
-type usageReporter interface {
-	UsageReport(context.Context, string, string, int64, int64) (*capri.UsageReport, error)
-}
-
 func (manager *Manager) SessionStats(ctx context.Context, cwd, id string) (*capri.Stats, error) {
 	owner, err := manager.owner(id, true)
 	if err != nil {
@@ -292,73 +288,6 @@ func (current *session) SessionUsage(ctx context.Context, _ string) (any, error)
 	return m.Usage(), nil
 }
 
-func (manager *Manager) UsageReport(ctx context.Context, cwd, id string, from, to int64) (*capri.UsageReport, error) {
-	report := capri.NewUsageReport(from, to)
-	if id != "" {
-		if cwd == "" {
-			return nil, protocol.ErrInvalid
-		}
-		owner, err := manager.owner(id, true)
-		if err != nil {
-			return nil, err
-		}
-		if state := owner.state(); state != nil && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
-			return nil, missing
-		}
-		reader, ok := owner.records.(usageReporter)
-		if !ok || !owner.driver.Info().Capabilities[capri.SessionUsage] {
-			return nil, unsupported
-		}
-		return reader.UsageReport(ctx, cwd, id, report.From, report.To)
-	}
-	merge := func(reader usageReporter, sid string) {
-		data, err := reader.UsageReport(ctx, cwd, sid, report.From, report.To)
-		if err != nil || data == nil {
-			report.UsageIsIncomplete = true
-		} else {
-			report.Merge(data)
-		}
-	}
-	for _, store := range manager.stores {
-		if reader, ok := store.(usageReporter); ok && store.Info().Capabilities[capri.SessionUsage] {
-			merge(reader, "")
-		} else {
-			report.UsageIsIncomplete = true
-		}
-	}
-	for _, current := range manager.all() {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		state, _, _ := current.snapshot()
-		if cwd != "" && filepath.Clean(cwd) != state.Cwd {
-			continue
-		}
-		// A global report must not open every native thread on the device.
-		if !current.driver.Info().Capabilities[capri.SessionUsage] || current.coldArchive() {
-			report.UsageIsIncomplete = true
-			continue
-		}
-		merge(current, state.SessionID)
-	}
-	return report, ctx.Err()
-}
-
-func (current *session) UsageReport(ctx context.Context, cwd, _ string, from, to int64) (*capri.UsageReport, error) {
-	metrics, _, err := current.metrics(ctx, cwd, from, to, false)
-	if err != nil {
-		return nil, err
-	}
-	report := capri.NewUsageReport(from, to)
-	report.UsageIsIncomplete = metrics.Incomplete
-	if metrics.Report != nil {
-		report.Merge(metrics.Report)
-	}
-	return report, ctx.Err()
-}
-
-// Restored sessions may predate persisted window sizes. Only use an exact
-// match from the already-requested model catalog, never its first/default row.
 func (current *session) applyCatalogWindow(model string, catalog capri.ModelCatalog) {
 	for _, item := range catalog.AvailableModels {
 		if model == "" || item.ModelID != model {

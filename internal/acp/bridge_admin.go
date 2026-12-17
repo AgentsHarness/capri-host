@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// ── admin extension methods (billing / memory / plan / permissions / MCP) ─
+// ── admin extension methods (memory / plan / permissions / MCP) ─
 
 // resolveSessionID returns the given sessionId, or the active session's id
 // when empty ("" when no session is active).
@@ -34,19 +34,6 @@ func (b *Bridge) acquireSession(ctx context.Context, id string) (string, error) 
 		return "", err
 	}
 	return id, nil
-}
-
-// Billing calls x.ai/billing: {sessionId} → account billing/quota info
-// (sessionId defaults to the active session).
-func (b *Bridge) Billing(ctx context.Context, sessionID string) (map[string]any, error) {
-	sessionID, err := b.acquireSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer b.unpinProcess()
-	return b.request(ctx, "_x.ai/billing", map[string]any{
-		kSessionID: sessionID,
-	}, 30*time.Second)
 }
 
 // MemoryFlush calls x.ai/memory/flush: {session_id} — persists the session's

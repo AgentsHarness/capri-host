@@ -14,7 +14,7 @@
 | 会话目标 | `host.goal`、`host.goal.manage` | 高级区域填目标与独立 Token 预算，或 `/goal 完成检查 --budget 12345`。`/goal status`、`/goal pause`、`/goal resume`、`/goal clear` 查看、暂停、恢复和停止。会话所属驱动实现 `protocol.Goals`。Grok 在 `internal/acp/goal.go` 中使用原生会话发送后续 prompt，按 usage 估算预算 |
 | Grok 会话与本机配置 | `grok.agents`、`grok.personas`、`grok.memory`、`grok.settings`、`grok.models` | 高级功能、原生偏好与自定义模型。管理分别追加 `.manage`。项目人格须与目标项目一致，创建采用独占写入，删除需二次确认 |
 | Grok 工具 | `grok.mcp`、`grok.skills`、`grok.hooks`、`grok.workflows` 各有 `.manage`，`grok.plugins` 只读 | `/mcps`、`/skills`、`/hooks`、`/workflows`、`/plugins` 按标签取数。MCP 调用与授权分别还需 `grok.mcp.call`、`grok.mcp.auth`。`/workflow` 启动和运行控制走 prompt，按 `workflow_updated` 校正 |
-| Grok 额度与权限 | `grok.billing` 依赖 `billing`，`grok.mode` 依赖 `permissions` | 账号额度、权限模式与重置。写入原生设置中的模式还需设置管理权。工具应答按独立 `clientResponse` 处理 |
+| Grok 权限 | `grok.mode` 依赖 `permissions` | 权限模式与重置。写入原生设置中的模式还需设置管理权。工具应答按独立 `clientResponse` 处理 |
 | Grok 搜索与原生维护 | `grok.historySearch`、`grok.sessions`、`grok.git`、`grok.fs` | 名册全文检索、原生会话与工作区维护。后三者的管理动作另需 `.manage` |
 | Grok 单项操作 | `grok.plan`、`grok.btw`、`grok.recap`、`grok.loop`、`grok.media`、`grok.scheduler`、`grok.feedback`、`grok.restart` | `/view-plan`、旁问、回顾、循环、媒体命令、计划任务删除、反馈和重启。循环和媒体命令按普通 prompt 传递 |
 
@@ -60,7 +60,7 @@ Pi 和 DSH 的工具结果可分别标记 `toolFormat=pi.text.v1` 和 `toolForma
 | 设备设置与模型配置 | `GET settings`、`settings`、`models/{list,filters,set-default,upsert,delete,set-filters}` | 分别检查 `grok.settings`、`grok.models`，写入另需 `.manage`。设置 `permission_mode` 还需 `grok.mode` |
 | 插件、技能与钩子 | `GET plugins`、`skills/{list,toggle}`、`hooks/{list,action}` | 清单按 `grok.plugins`、`grok.skills`、`grok.hooks` 分别过滤，启停和执行动作另需对应 `.manage` |
 | MCP | `GET mcp/list`、`mcp/{read-resource,auth-status,call,auth-trigger,add,remove,toggle,toggle-tool,setup}` | `grok.mcp`。调用、发起授权和管理分别另需 `.call`、`.auth`、`.manage` |
-| 原生额度与模式 | `billing`、`mode/{set,toggle-plan,reset}` | 额度需 `grok.billing` 和 `billing`。模式需 `grok.mode` 和 `permissions` |
+| 原生模式 | `mode/{set,toggle-plan,reset}` | 模式需 `grok.mode` 和 `permissions` |
 
 ## 接入与验证
 
@@ -84,4 +84,4 @@ Pi 和 DSH 的工具结果可分别标记 `toolFormat=pi.text.v1` 和 `toolForma
 - 线上四台设备经过两次独立 WebSocket 握手、九次订阅和状态查询，目标设备 ID 一致。临时 Hub 同时连接 `dev-c2350e5` 和新版 Host，覆盖旧版设置降级、断线后按序号补拉、两条 Pi 原生会话的重启恢复及访客隔离。访客请求同设备未授权会话的普通历史时，Hub 将目标固定到授权会话。跨设备、配置、探测、发送以及伪造父会话的请求返回 403。
 - Codex CLI 0.177.4 与 DSH 0.2.2-rc.5 使用隔离配置和本地合成模型，覆盖模型与强度、图片、工具命令、拒绝审批、立即取消和恢复后的上下文。DSH 先写入 prompt 再异步等待结果，审批只含工具 ID 时补上当前会话的命令和权限范围。`TestNativeRPCSession` 使用 `CAPRI_TEST_CODEX_BIN` 与 `CAPRI_TEST_DSH_BIN` 指定真实可执行文件。
 
-后续验证可补充其他设备的直连调用窗口、真实账号额度、自定义模型写入、MCP OAuth 和付费模型长回合。分支和文件回退按[分支契约](branches.md)单独核对。
+后续验证可补充其他设备的直连调用窗口、自定义模型写入、MCP OAuth 和付费模型长回合。分支和文件回退按[分支契约](branches.md)单独核对。

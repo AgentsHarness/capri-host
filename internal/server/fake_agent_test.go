@@ -347,9 +347,6 @@ func runFakeAgent() {
 				"taskId":  params["taskId"],
 				"outcome": outcome,
 			}}
-		case "_x.ai/billing":
-			// ExtMethodResult envelope with billing/quota payload.
-			result = map[string]any{"result": map[string]any{"plan": "pro", "credits": "42.50"}}
 		case "_x.ai/memory/flush":
 			result = map[string]any{"ok": true}
 		case "_x.ai/memory/rewrite":

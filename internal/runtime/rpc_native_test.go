@@ -22,6 +22,37 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+func TestResumeModeWithoutOpeningPeer(t *testing.T) {
+	for _, tt := range []struct{ runtime, permission, want string }{
+		{"codex", "", "workspace-write"},
+		{"codex", "read-only", "read-only"},
+		{"codex", "danger-full-access", "danger-full-access"},
+		{"dsh", "", ""},
+	} {
+		current := &session{driver: &rpc.Driver{Kind: tt.runtime}, record: Record{ID: "saved", Runtime: tt.runtime, Permission: tt.permission}}
+		if tt.permission != "" {
+			current.record.Plan = new(true)
+		}
+		res, err := current.ResumeSession(t.Context(), "saved", "")
+		if err != nil || current.peer != nil {
+			t.Fatalf("replay attached a peer or failed: %v", err)
+		}
+		mode, _ := res["modes"].(*capri.ModePatch)
+		state := current.SessionStateOf("saved")
+		if tt.want == "" {
+			if mode != nil || state.RuntimeMode != nil {
+				t.Fatal("unexpected permission for a native preset")
+			}
+			continue
+		}
+		for _, got := range []*capri.ModePatch{mode, state.RuntimeMode} {
+			if got == nil || got.Permission != tt.want || tt.permission != "" && (got.Plan == nil || !*got.Plan) {
+				t.Fatalf("saved mode %q returned %+v", tt.permission, got)
+			}
+		}
+	}
+}
+
 // Run the installed CLIs against a loopback model, with neither the user's
 // credentials nor their native sessions available to the child processes.
 func TestNativeRPCSession(t *testing.T) {

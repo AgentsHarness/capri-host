@@ -56,7 +56,6 @@ type Sessions interface {
 	SetModel(ctx context.Context, sessionID, modelID, reasoningEffort string, contextWindow uint64) (warning string, err error)
 	SessionDetails(ctx context.Context, sessionID string) (any, error)
 	SessionUsage(ctx context.Context, sessionID string) (any, error)
-	UsageReport(ctx context.Context, cwd, sessionID string, from, to int64) (*capri.UsageReport, error)
 	SessionStats(ctx context.Context, cwd, sessionID string) (*capri.Stats, error)
 	GitInfo(ctx context.Context, sessionID, cwd string) (map[string]any, error)
 }

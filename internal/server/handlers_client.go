@@ -73,6 +73,9 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if state := s.bridge.SessionStateOf(sid); state != nil && state.RuntimeID != "" {
 		out["runtimeId"], out["cwd"] = state.RuntimeID, state.Cwd
+		if state.RuntimeMode != nil {
+			out["modes"] = state.RuntimeMode
+		}
 	}
 	writeJSON(w, 200, out)
 }

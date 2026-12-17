@@ -23,7 +23,6 @@ func TestSensitiveEndpointRejectsCrossOrigin(t *testing.T) {
 		"/api/shell",
 		"/api/local/dirs",
 		"/api/local/mkdir",
-		capri.GrokBillingPath,
 		capri.GrokMCPAuthTriggerPath,
 		"/api/hub/pair",
 		"/api/host/rename",

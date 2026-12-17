@@ -274,3 +274,52 @@ func TestSelectRequiresOptionIDOrExplicitInput(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestQuestionLimitFollowsPromptAndLeavesPermissionsAlone(t *testing.T) {
+	for _, seconds := range []float64{0, 1} {
+		dir := t.TempDir()
+		driver := &testDriver{kind: "example"}
+		m := newTestManager(dir, driver)
+		defer m.Shutdown()
+		sid := createForTest(t, m, driver.kind, dir)
+		blocks := []capri.ContentBlock{{"type": "text", "text": "ask"}}
+		for _, invalid := range []any{-1.0, 0.5, 86401.0, "0"} {
+			_, _, err := m.PromptWithOpts(t.Context(), sid, blocks, capri.PromptOpts{Meta: map[string]any{"questionTimeoutSecs": invalid}})
+			if !errors.Is(err, protocol.ErrInvalid) {
+				t.Fatal(invalid, err)
+			}
+		}
+		_, _, err := m.PromptWithOpts(t.Context(), sid, blocks, capri.PromptOpts{Meta: map[string]any{"promptId": "one", "questionTimeoutSecs": seconds}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := driver.get(sid)
+		answers := make(chan protocol.Answer, 2)
+		reply := func(a protocol.Answer) error { answers <- a; return nil }
+		p.ask(protocol.Interaction{Kind: protocol.Question, Title: "choose", Options: []protocol.Option{{ID: "opt-1", Label: "one"}}}, reply)
+		card := m.Snapshot().PendingRequests[0]
+		if seconds == 0 {
+			if card.DeadlineAt != 0 {
+				t.Fatal(card)
+			}
+			if err := m.RespondInteraction(answerFor(card, map[string]any{"outcome": "accepted", "optionId": "opt-1"})); err != nil {
+				t.Fatal(err)
+			}
+		} else if card.DeadlineAt-card.ReceivedAt != 1000 {
+			t.Fatal(card)
+		}
+		select {
+		case answer := <-answers:
+			if answer.Cancelled != (seconds > 0) {
+				t.Fatal(answer)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing question resolution")
+		}
+		p.ask(protocol.Interaction{Kind: protocol.Permission, Title: "allow?", Options: []protocol.Option{{ID: "yes", Label: "yes"}}}, reply)
+		permission := m.Snapshot().PendingRequests[0]
+		if permission.DeadlineAt-permission.ReceivedAt != 900000 {
+			t.Fatal(permission)
+		}
+	}
+}

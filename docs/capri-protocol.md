@@ -52,6 +52,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `session/rewind` | `sessionId`、`runtimeId`、`cwd`、`action`，按动作传 `entryId`、`mode` 和确认字段 | `list` 返回 `points`，`preview` 返回 `previewId` 和文件影响，`execute` 返回实际 `mode`、`targetPromptIndex`、可选 `promptText`、`revertedFiles` 及 `warning` |
 | `session/compact` | `sessionId`、可选 `customInstructions` | `result` 为压缩结果；压缩期间和结束后通过 `auto_compact_*` 通知客户端 |
 | `workspace/search` | `cwd`、可选 `sessionId`、`query`、可选 `limit` | `result.matches` 为工作区相对路径及匹配位置 |
+| `workspace/file` | `sessionId`、`cwd`、相对路径 `path`、可选 `imageOnly`、`chunkSize`、`offset`、`version` | 仅限会话工作区内的普通文件，拒绝符号链接。返回 `mimeType`、Base64 `data`、文件字节数 `size`、`offset` 和 `version`。分段请求每段最多 4 MiB，非零偏移须携带版本，版本变化返回 409。自动显示图片时传 `imageOnly:true` 校验类型。省略 `chunkSize` 的旧客户端只接收可放入单次中转的完整文件。 |
 | `workspace/git/status`、`workspace/git/diff` | `cwd`、可选 `sessionId`，diff 带 `path` 和 `staged` | 当前目录只读 Git 状态和单文件补丁 |
 | `queue/status` | `sessionId` | `queue`，没有队列快照时为 `null` |
 | `client-response` | 所有交互回传 `sessionId`、`requestId`、`receivedAt`、`interactionKind`，另带 `result` 或 `error` 之一 | `ok:true` 表示原连接写入成功 |
@@ -63,7 +64,6 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `session/usage` | `sessionId` | `result`，含累计消耗、调用、费用和可选模型分项 |
 | `session-stats` | `sessionId`、`cwd` | `stats`，含轮数、工具步数、时长、吞吐、命中率和窗口 |
 | `git-info` | `cwd`、可选 `sessionId` | `branch`、`isWorktree`、`mainRepo` |
-| `usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`。指定会话时同时传 `cwd` | `result`，含会话数、总计、模型分项和数据覆盖区间 |
 
 发送、取消、队列、应答和其他会话操作都需要显式指定 `sessionId`。创建会话时，浏览器优先使用该设备上仍可用的偏好。Host 优先选择已配置且可用的 `default_runtime`，否则按运行时 ID 升序选择第一个可用项。已有会话按原运行时分派。
 
@@ -82,7 +82,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 清空 | `queueClear` 交给原生队列 | `queueClear` 清除待发消息 | 清除尚未送达的部分 |
 | 锁定与释放 | `queueEditLock` 控制 `hold-edit`、`release-edit` | 无 | 无 |
 
-`POST /api/prompt` 的 `meta.promptId` 与幂等键一致，单次引导带 `meta.streamingBehavior: "steer"`。只支持一种忙时行为时选用该行为，两种都支持时按设备与运行时保存偏好，`nativeFollowUpPreference` 使用原生设置。均未声明时保留草稿。Ctrl+Enter 先取消当前回合，确认原回合结束且视图仍匹配后才发新输入。托管队列在取消和失败时暂停。Host 只在运行时明确清退尚未送达的引导后，才可按能力转成普通待发消息。清空与实际送达交错时，按原先的 FIFO 身份关联 `session_interjection.interjectionId` 和实际送达的图片块。
+`POST /api/prompt` 的 `meta.promptId` 与幂等键一致，单次引导带 `meta.streamingBehavior: "steer"`。只支持一种忙时行为时选用该行为，两种都支持时按 Capri 通用设置选择，`nativeFollowUpPreference` 使用原生设置。均未声明时保留草稿。Ctrl+Enter 先取消当前回合，确认原回合结束且视图仍匹配后才发新输入。托管队列在取消和失败时暂停。Host 只在运行时明确清退尚未送达的引导后，才可按能力转成普通待发消息。清空与实际送达交错时，按原先的 FIFO 身份关联 `session_interjection.interjectionId` 和实际送达的图片块。
 
 `POST /api/queue/status` 与 `queue_changed` 使用相同快照，`queue: null` 表示尚无权威快照，`entries: []` 表示队列为空。`queueRevision` 在同一进程和会话内递增。切换设备、连接代次、运行时、会话或目录后重新对账。托管条目有 `behavior`、`version`、`imageCount` 和 `editable`，多正文块及命令行仅保留原内容。新回合先广播 `runningPromptId`，再发 `busy` 和输入回显。托管快照的 `settledPromptIds` 只保留最近 64 个已处理的身份。Host 内存队列随进程结束清除。
 
@@ -118,7 +118,7 @@ FE 先按角色、能力和会话状态筛选。已注册的本地处理器及�
 直连 `hello`、`GET /api/status` 和 `GET /api/runtimes` 在顶层返回相同的 `workspace`，见 `wire/session/workspace.go`。Hub 的注册表 `hello` 用于选择设备，客户端在选定设备或恢复连接后读取该设备的 `status`。工作区版本独立于运行时 `capabilityVersion`。
 
 ```json
-{"workspace":{"version":1,"dirs":true,"mkdir":true,"pathSearch":true,"contentSearch":true,"gitRead":true,"gitWrite":true,"gitSync":true,"worktree":true}}
+{"workspace":{"version":1,"dirs":true,"mkdir":true,"pathSearch":true,"contentSearch":true,"filePreview":true,"gitRead":true,"gitWrite":true,"gitSync":true,"worktree":true}}
 ```
 
 版本 1 仅启用值为 `true` 的字段。设备握手未完成、目录所属设备失配或声明不支持时关闭相关入口。缺少工作区声明时，工作区入口关闭。
@@ -129,6 +129,7 @@ FE 先按角色、能力和会话状态筛选。已注册的本地处理器及�
 | --- | --- | --- | --- |
 | 浏览目录、创建单层目录 | Host 文件系统 | `local/dirs`、`local/mkdir` | 分别需 `dirs`、`mkdir`，沿用设备原生路径和主目录语义 |
 | `@` 路径补全 | Host | `workspace/search` | `pathSearch`，输入框引用还需运行时声明 `fileReferences:true` |
+| 助手图片及文件预览与下载 | Host | `workspace/file` | `filePreview`，访客不可用 |
 | `/search` 正文检索 | Host | `workspace/content` | `contentSearch`，独立于路径补全 |
 | 状态栏分支、工作树 | Host Git | `git-info` | `gitRead`，访客用上述投影 |
 | 状态、工作区及暂存区预览 | Host Git | `workspace/git/{status,diff}` | `gitRead`，单文件 `path`，`staged` 区分索引和工作区 |
@@ -240,7 +241,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 运行时显式声明 `clientResponse:true` 后，客户端才允许应答。握手未完成、设备或目录过期、运行时不可用、会话未锚定和访客视图都隐藏交互入口。`permissions` 表示该运行时提供工具审批策略，`interactiveQuestions` 描述原生提问能力。Pi 未安装审批扩展时，普通 `ctx.ui.confirm` 仍可应答。
 
 1. 驱动通过 `Sink.Ask(Interaction, reply)` 给出选项、文本限制和原连接回调。可提供在该连接内唯一的 `NativeID`，重复投递在连接换代前只处理一次。原生后端直接关联其 JSON-RPC ID、会话和原进程的写端。浏览器只使用 Host 分配的不透明 `requestId`。
-2. Host 在待答表登记后发布 `client_request`。实时事件和 `pendingRequests` 快照共用 `PendingReq`，包含 `sessionId`、`requestId`、`interactionKind`、`receivedAt`、可选 `deadlineAt`和 `params`。按 `interactionKind` 展示卡片，原生请求还可携带 `method` 和 `permissionMeta`。时间均为 Unix 毫秒，重连保留原起点和截止时间。普通请求默认 15 分钟，最长 24 小时。原生权限默认 15 分钟，Grok 提问沿用 `[toolset.ask_user_question]`，默认 30 分钟。关闭超时后，类型化请求的截止时间为空或零。
+2. Host 在待答表登记后发布 `client_request`。实时事件和 `pendingRequests` 快照共用 `PendingReq`，包含 `sessionId`、`requestId`、`interactionKind`、`receivedAt`、可选 `deadlineAt`和 `params`。按 `interactionKind` 展示卡片，原生请求还可携带 `method` 和 `permissionMeta`。时间均为 Unix 毫秒，重连保留原起点和截止时间。审批默认 15 分钟。托管提问和输入卡片读取当前回合的 `meta.questionTimeoutSecs`，默认 1800 秒，最大 86400 秒，0 关闭 Host 计时。驱动显式指定的更短期限仍然生效。Grok Build 的原生提问从通用设置同步到 `[toolset.ask_user_question]`。
 3. FE 按设备、连接代次、运行时、会话和工作目录核对结果。实时、重连和状态快照沿用同一组卡片。客户端跳过过期和已解决的请求，补拉事件通过 `status` 对账。历史回放只展示记录。未知类型显示错误或由驱动安全取消。
 4. Host 按实际归属和创建时间定位请求，校验选项和载荷后原子认领。多标签、取消、计时器和退出共享结算路径。移除待答项、更新 `awaitingInput`、广播 `client_request_resolved` 后才对原连接写一次。原进程退出时直接撤销待答项。写失败也终止认领，托管回合失败时保留后续普通待发。客户端断线期间仍可由其他标签应答。
 5. 成功返回 HTTP 200 和 `ok:true`。非法载荷或交互类型不符返回 400 并保留原请求，错误归属、旧时间戳、过期或已被认领返回 404，缺能力返回 422，原连接写入失败返回 502。使用相同 URI、请求体与 `Idempotency-Key` 的重试回放首次结果。回执丢失或不完整时先查询 `status`，只有仍待答的同一请求才可手动重试。
@@ -267,18 +268,16 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 #### 统计能力与读数边界
 
-`sessionInfo`、`sessionStats`、`contextUsage` 和 `sessionUsage` 分别显式声明。提供者额度同时需要 `billing:true` 和 `grok.billing:true`。握手未完成、目录与所选设备不匹配、运行时不可用时暂停相关读取。
+`sessionInfo`、`sessionStats`、`contextUsage` 和 `sessionUsage` 分别显式声明。握手未完成、目录与所选设备不匹配、运行时不可用时暂停相关读取。
 
 | 读数 | 来源和单位 | 合并方式 |
 | --- | --- | --- |
 | 当前窗口 | `usage.used/size`、`session_status.context_window`、`stats.context`、`session/info.context`，单位 token | 当前分支快照覆盖旧值。`used:null` 表示待更新，`used:0` 是真实零。压缩成功后丢弃先前占用。`tokens_after` 可能是估算值 |
 | 会话统计 | `session-stats` 含用户轮数、工具步数、耗时毫秒、吞吐 token/s、会话 token 和可用的美元 `costUsd` | `NativeStats` 按历史聚合，`LiveStats` 以累计快照替换对应字段。原生 Bridge 的历史统计按当前保留的回合计算 |
 | 会话用量 | `session/usage` 的累计 `modelCalls`、`turns` 或原生 `numTurns`、`modelUsage`、`costUsdTicks` | 一次提问可触发多次模型调用。总量与分项口径不同步时省略分项。1 美元为 10¹⁰ ticks。缺失费用为未知，估算带 `costEstimated`，部分费用带 `costIsPartial` |
-| 设备报表 | `usage-report` 读取可归属的历史消耗，按模型和闭区间 `[from,to]` 汇总，接受 Unix 秒或毫秒，输出秒 | 以实际消耗计入已回退的分支。`coverageFrom/To` 为命中记录的起止时间。缺来源、读取失败或已知缺项可标 `usageIsIncomplete`，客户端不推断保留期限 |
-| 提供者额度 | 私有 `POST /api/extensions/grok/billing`，余额 `prepaidBalance.val` 为美分 | Host 核对原生提供者，传 `sessionId` 时核对会话归属。失败单独处理 |
 | 设备性能 | `GET /api/host/performance` 的 Host CPU、内存、进程与 RSS | 仅由可见性能面板拉取。统计接口不启动系统采样 |
 
-`UsageDelta` 表示一次调用消耗。`inputTokens` 包含缓存读和写，`outputTokens` 包含 `reasoningTokens`，总计不重复加分项。命中率按汇总后的缓存读除以汇总输入，限制在 0 到 1。缺模型归 `unknown`。Bridge 将 `turn_completed` 和 `response_completed` 上的 usage 视为每轮累计，同一个会话和 prompt 只取首条有效用量。无 prompt 标识时按文件内用量序号区分，台账 v2 保存该序号，v1 按原记录顺序恢复并重新索引可读源文件。已删除且无标识的历史只能沿用现存记录。
+`UsageDelta` 表示一次调用消耗。`inputTokens` 包含缓存读和写，`outputTokens` 包含 `reasoningTokens`，总计不重复加分项。命中率按汇总后的缓存读除以汇总输入，限制在 0 到 1。缺模型归 `unknown`。Bridge 将 `turn_completed` 和 `response_completed` 上的 usage 视为每轮累计，同一个会话和 prompt 只取首条有效用量。
 
 托管会话从 `usageSeq:0` 起步，只为带调用增量的实时 `usage` 递增，`modelId` 指示归属。统计快照可带 `stats.usageSeq`，表示已覆盖的最后一次调用。Host 读取期间跨越调用、原生文件或在线 RPC 在运行中可能领先事件流时省略该边界。序号仅在同一 Host 进程和会话内有效。FE 按设备、连接代次、运行时、会话切换代次和工作目录隔离，只把与快照连续的调用加入累计。历史 `msgSeq`、整轮累计 usage 和仅有窗口的通知均不推进累计。重连后重新取基准，缺号时等待校正。完整刷新策略和实验见[阶段 06 请求回放](metrics-replay.md)。
 

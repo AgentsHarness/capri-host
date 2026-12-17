@@ -63,12 +63,6 @@ type Config struct {
 	ResidentCap int
 	// GrokProcessIdleTimeout controls the whole shared process. Zero disables it.
 	GrokProcessIdleTimeout time.Duration
-	// UsageLedger picks the usage ledger mode read from USAGE_LEDGER:
-	// "" / "1" / "on" = default (enabled), "0" / "off" = disabled. The
-	// ledger copies per-turn usage into ~/.capri-host/usage-ledger.jsonl
-	// before the agent's session cleanup can delete the session directory,
-	// so /usage history outlives that cleanup.
-	UsageLedger string
 	// IdemFile 是 relay 幂等日志（JSONL）的路径，RELAY_IDEMPOTENCY_FILE
 	// 可覆盖。空值表示只用内存（测试与嵌入方）：重启后丢失幂等结果。
 	IdemFile string
@@ -156,7 +150,6 @@ func merge(file File) Config {
 		HubQUICDisable:      envFlag("HUB_QUIC_DISABLE", file.HubQUICDisable),
 		AccessToken:         firstNonEmpty(os.Getenv("FE_TOKEN"), os.Getenv("ACCESS_TOKEN"), strings.TrimSpace(file.FEToken)),
 		ResidentCap:         envResidentCap(),
-		UsageLedger:         strings.TrimSpace(os.Getenv("USAGE_LEDGER")),
 		IdemFile:            envOr("RELAY_IDEMPOTENCY_FILE", filepath.Join(Dir(), "relay-idempotency.jsonl")),
 		Proxy:               proxyURL(os.Getenv("PROXY"), file.Proxy),
 		NoProxy:             envOr("NO_PROXY", strings.TrimSpace(file.NoProxy)),
@@ -182,17 +175,6 @@ func proxyURL(envVal, fileVal string) string {
 		v = "http://" + v
 	}
 	return v
-}
-
-// UsageLedgerDisabled reports whether USAGE_LEDGER explicitly turns the
-// ledger off ("0" / "off" / "false" / "no"). Unset means enabled: the
-// ledger is what keeps /usage history past the agent's session cleanup.
-func (c Config) UsageLedgerDisabled() bool {
-	switch strings.ToLower(strings.TrimSpace(c.UsageLedger)) {
-	case "0", "off", "false", "no", "disable", "disabled":
-		return true
-	}
-	return false
 }
 
 // GROK_PROCESS_IDLE_TIMEOUT accepts Go durations (e.g. 15m) or 0 to disable.

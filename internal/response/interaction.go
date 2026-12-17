@@ -95,7 +95,10 @@ func Pending(sessionID, id string, req protocol.Interaction, now time.Time) capr
 		}
 		questions = append(questions, question)
 	}
-	deadline := now.Add(req.Timeout).UnixMilli()
+	var deadline int64
+	if req.Timeout > 0 {
+		deadline = now.Add(req.Timeout).UnixMilli()
+	}
 	params := map[string]any{"questions": questions, "allowInput": req.AllowInput}
 	if req.AllowInput {
 		if req.Multiline {

@@ -87,7 +87,6 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 		{Path: capri.GrokPlanPath, Capability: capri.GrokPlan, SessionRequired: true, Run: d.handleSessionPlan},
 		{Path: capri.GrokModeSetPath, Capability: capri.GrokMode, ActiveSession: active, Run: d.handleSetMode},
 		{Path: capri.GrokSchedulerDeletePath, Capability: capri.GrokScheduler, SessionRequired: true, Run: d.handleSchedulerDelete},
-		{Path: capri.GrokBillingPath, Capability: capri.GrokBilling, ActiveSession: active, Run: d.handleBilling},
 		{Path: capri.GrokModeTogglePlanPath, Capability: capri.GrokMode, ActiveSession: active, Run: d.handleTogglePlanMode},
 		{Path: capri.GrokModeResetPath, Capability: capri.GrokMode, ActiveSession: active, Run: d.handlePermissionsReset},
 		{Path: capri.GrokMCPListPath, Capability: capri.GrokMcp, Get: true, ActiveSession: workspace, Run: d.handleMCPList},

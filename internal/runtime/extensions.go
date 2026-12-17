@@ -82,7 +82,7 @@ func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.Runt
 	caps[capri.HostGoal] = info.Available && goals && caps[capri.HostGoal]
 	caps[capri.HostGoalManage] = caps[capri.HostGoal] && caps[capri.HostGoalManage]
 	implemented := m.extensions[info.ID].implemented
-	billing := false
+	delete(caps, capri.Billing)
 	for key, enabled := range caps {
 		if !enabled || key == capri.HostGoal || key == capri.HostGoalManage || !strings.Contains(key, ".") {
 			continue
@@ -90,13 +90,6 @@ func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.Runt
 		dep := capri.NativeExtensionDependency(key)
 		bound := implemented[key] && (!strings.Contains(dep, ".") || implemented[dep])
 		caps[key] = info.Available && bound && capri.NativeExtensionAllowed(info.Capabilities, key)
-		if dep == capri.Billing && caps[key] {
-			billing = true
-		}
-	}
-	// Only advertise a billing grant together with its bound operation.
-	if caps[capri.Billing] {
-		caps[capri.Billing] = billing
 	}
 }
 

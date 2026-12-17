@@ -30,7 +30,6 @@ func (s *Server) routeMux() *http.ServeMux {
 	s.registerGitRoutes(mux)
 	mux.HandleFunc("POST "+capri.CommandsPath, s.handleSessionCommands)
 	s.registerStatsRoutes(mux)
-	s.registerUsageRoutes(mux)
 	s.registerProviderExtensions(mux)
 	s.registerLocalFSRoutes(mux)
 	// 嵌入的 capri-fe SPA（web/dist）：兜底 GET 路由，静态文件 +

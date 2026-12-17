@@ -45,15 +45,30 @@ func (current *session) request(generation uint64, req protocol.Interaction, rep
 		return
 	}
 	id := uniqueID("dialog")
-	if req.Timeout <= 0 {
-		req.Timeout = 15 * time.Minute
+	switch req.Kind {
+	case protocol.Question, protocol.Questions, protocol.Input:
+		limit := 30 * time.Minute
+		if current.active != nil && current.active.QuestionTimeout != nil {
+			limit = *current.active.QuestionTimeout
+		}
+		// A provider can withdraw its own dialog sooner (e.g. Pi's explicit timeout).
+		if req.Timeout <= 0 || (limit > 0 && limit < req.Timeout) {
+			req.Timeout = limit
+		}
+	default:
+		if req.Timeout <= 0 {
+			req.Timeout = 15 * time.Minute
+		}
 	}
 	req.Timeout = min(req.Timeout, 24*time.Hour)
 	wire := response.Pending(current.record.ID, id, req, time.Now())
-	timer := time.AfterFunc(time.Until(time.UnixMilli(wire.DeadlineAt)), func() {
-		current.RespondInteraction(capri.ClientResponse{RequestID: id, SessionID: wire.SessionID,
-			ReceivedAt: wire.ReceivedAt, InteractionKind: wire.InteractionKind, Error: "timeout"})
-	})
+	var timer *time.Timer
+	if wire.DeadlineAt > 0 {
+		timer = time.AfterFunc(time.Until(time.UnixMilli(wire.DeadlineAt)), func() {
+			current.RespondInteraction(capri.ClientResponse{RequestID: id, SessionID: wire.SessionID,
+				ReceivedAt: wire.ReceivedAt, InteractionKind: wire.InteractionKind, Error: "timeout"})
+		})
+	}
 	current.pending[id] = dialog{wire: wire, request: req, reply: reply, timer: timer}
 	current.publish(wire.Event())
 	current.mu.Unlock()
@@ -76,7 +91,9 @@ func (current *session) withdrawInteraction(generation uint64, nativeID string) 
 
 func (current *session) resolve(id string, cancelled bool) {
 	item := current.pending[id]
-	item.timer.Stop()
+	if item.timer != nil {
+		item.timer.Stop()
+	}
 	delete(current.pending, id)
 	current.publish(capri.Event{"type": "client_request_resolved", "requestId": id,
 		"receivedAt": item.wire.ReceivedAt, "interactionKind": item.wire.InteractionKind, "cancelled": cancelled})
@@ -108,7 +125,7 @@ func (current *session) RespondInteraction(body capri.ClientResponse) error {
 		current.mu.Unlock()
 		return protocol.ErrInvalid
 	}
-	expired := time.Now().UnixMilli() >= item.wire.DeadlineAt
+	expired := item.wire.DeadlineAt > 0 && time.Now().UnixMilli() >= item.wire.DeadlineAt
 	answer := protocol.Answer{Cancelled: true}
 	if !expired && !current.cancelSettled && !current.settling {
 		var err error

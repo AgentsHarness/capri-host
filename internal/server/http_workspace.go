@@ -20,7 +20,7 @@ func (s *Server) workspaceCapabilities() *capri.WorkspaceCapabilities {
 	write := err == nil && !s.cfg.WorkspaceReadOnly
 	return &capri.WorkspaceCapabilities{
 		Version: capri.WorkspaceVersion, Dirs: true, Mkdir: !s.cfg.WorkspaceReadOnly,
-		PathSearch: true, ContentSearch: true, GitRead: err == nil,
+		PathSearch: true, ContentSearch: true, FilePreview: true, GitRead: err == nil,
 		GitWrite: write, GitSync: write && !s.cfg.WorkspaceOffline, Worktree: write,
 	}
 }
@@ -39,6 +39,10 @@ type workspaceRequest struct {
 	Query     string `json:"query"`
 	Limit     int    `json:"limit"`
 	Path      string `json:"path"`
+	ImageOnly bool   `json:"imageOnly,omitempty"`
+	Offset    int64  `json:"offset,omitempty"`
+	ChunkSize int    `json:"chunkSize,omitempty"`
+	Version   string `json:"version,omitempty"`
 	Staged    bool   `json:"staged"`
 }
 
@@ -79,6 +83,7 @@ func (s *Server) registerWorkspaceRoutes(mux *http.ServeMux) {
 		})
 	}
 	register("POST "+capri.WorkspaceContentPath, 5*time.Second, searchContent)
+	register("POST "+capri.WorkspaceFilePath, 5*time.Second, readWorkspaceArtifact)
 	register("POST "+capri.WorkspaceSearchPath, 1500*time.Millisecond, searchWorkspace)
 	register("POST "+capri.WorkspaceGitStatusPath, 4*time.Second, workspaceGitStatus)
 	register("POST "+capri.WorkspaceGitDiffPath, 4*time.Second, workspaceGitDiff)

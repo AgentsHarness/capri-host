@@ -43,11 +43,13 @@ type OpenResult struct {
 }
 
 type Prompt struct {
-	ID        string
-	Blocks    []capri.ContentBlock
-	Behavior  string
-	MessageID string
-	Meta      map[string]any
+	// QuestionTimeout applies only to host-managed questions. Zero disables the host deadline.
+	QuestionTimeout *time.Duration
+	ID              string
+	Blocks          []capri.ContentBlock
+	Behavior        string
+	MessageID       string
+	Meta            map[string]any
 }
 
 // A driver may emit during Open. The sink belongs to this connection only.

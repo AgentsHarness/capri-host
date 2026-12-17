@@ -12,6 +12,12 @@ type ModePreviewer interface {
 	PreviewModes(context.Context) (capri.RuntimeModes, error)
 }
 
+// RestoredMode reports the effective settings from the saved overrides without
+// opening a peer. Leave permission empty if only the native session knows it.
+type RestoredMode interface {
+	RestoredMode(capri.ModePatch) capri.ModePatch
+}
+
 // Per-turn overrides survive idle eviction. Profiles that persist their
 // own mode choices return an empty patch.
 type ModeOverrides interface {

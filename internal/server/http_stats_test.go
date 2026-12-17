@@ -3,9 +3,32 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/AgentsHarness/capri-host/internal/acp"
+	"github.com/AgentsHarness/capri-host/internal/config"
 )
+
+func usageServer(t *testing.T, home string) *Server {
+	t.Helper()
+	b := acp.NewBridge(acp.GrokConfig{Bin: "grok", HostID: "h", HostName: "host", GrokHome: home})
+	return New(config.Config{Port: 0}, b)
+}
+
+// writeUsageSession 在临时 grok home 里落一个会话的 updates.jsonl。
+func writeUsageSession(t *testing.T, home, cwd, sid, line string) {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", acp.EncodeCwdDirname(cwd), sid)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "updates.jsonl"), []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // ── POST /api/session-stats ──────────────────────────────────────────
 // 单会话聚合统计：手写真实格式的信封（_meta 毫秒时间戳 + usage

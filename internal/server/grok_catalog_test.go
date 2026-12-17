@@ -38,7 +38,7 @@ func TestGrokColdStartAndNativeLists(t *testing.T) {
 	t.Setenv(ACPHostFakeAgentEnv, "1")
 	recorded := filepath.Join(home, "requests.jsonl")
 	t.Setenv(ACPHostFakeAgentRecordRequests, recorded)
-	cfg := config.Config{GrokBin: os.Args[0], ResidentCap: -1, UsageLedger: "off", AgentEnvVars: map[string]string{"GROK_HOME": home}}
+	cfg := config.Config{GrokBin: os.Args[0], ResidentCap: -1, AgentEnvVars: map[string]string{"GROK_HOME": home}}
 	d := grok.New(cfg, acp.NewEventBus())
 	t.Cleanup(d.Shutdown)
 	// With both periodic workers disabled, startup returns synchronously.

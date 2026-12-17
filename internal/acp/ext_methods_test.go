@@ -218,7 +218,6 @@ func TestExtensionMethodsNoActiveSession(t *testing.T) {
 		{"rewind/points", func() error { _, err := b.Rewind(ctx, capri.RewindRequest{Action: "list"}); return err }},
 		{"rewind/execute", func() error { _, err := b.Rewind(ctx, capri.RewindRequest{Action: "execute"}); return err }},
 		{"scheduler/delete", func() error { _, err := b.SchedulerDelete(ctx, "", "t-1"); return err }},
-		{"billing", func() error { _, err := b.Billing(ctx, ""); return err }},
 		{"memory/flush", func() error { _, err := b.MemoryFlush(ctx, ""); return err }},
 		{"memory/rewrite", func() error { _, err := b.MemoryRewrite(ctx, "", "t", "s"); return err }},
 		{"memory/list", func() error { _, err := b.MemoryList(ctx, ""); return err }},
@@ -255,18 +254,6 @@ func TestAdminExtensionMethodsWirePayloads(t *testing.T) {
 		method string
 		params map[string]any
 	}{
-		{
-			name:   "billing defaults to active",
-			call:   func(b *Bridge) (map[string]any, error) { return b.Billing(ctx, "") },
-			method: "_x.ai/billing",
-			params: map[string]any{"sessionId": "s1"},
-		},
-		{
-			name:   "billing explicit sessionId",
-			call:   func(b *Bridge) (map[string]any, error) { return b.Billing(ctx, "other") },
-			method: "_x.ai/billing",
-			params: map[string]any{"sessionId": "other"},
-		},
 		{
 			name:   "memory/flush",
 			call:   func(b *Bridge) (map[string]any, error) { return b.MemoryFlush(ctx, "") },

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -24,7 +25,7 @@ func liteDetailLine(t *testing.T, sid string, n int, ts int64, update map[string
 			"update":    update,
 			"_meta": map[string]any{
 				"agentTimestampMs": float64(ts),
-				"eventId":          "e-" + itoa(int64(n)),
+				"eventId":          "e-" + strconv.Itoa(n),
 			},
 		},
 	})

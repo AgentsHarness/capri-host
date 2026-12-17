@@ -511,6 +511,9 @@ func (current *session) LoadSession(_ context.Context, id, cwd string, _ ...map[
 	if current.record.Model != "" {
 		result["models"] = map[string]any{"currentModelId": current.record.Model, "reasoningEffort": current.record.Effort}
 	}
+	if mode := current.restoredModeLocked(); mode != nil {
+		result["modes"] = mode
+	}
 	return result, nil
 }
 

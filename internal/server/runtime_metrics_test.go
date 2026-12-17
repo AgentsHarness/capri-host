@@ -58,10 +58,6 @@ func TestCapriPiSessionReads(t *testing.T) {
 	if usage["costUsdTicks"] != 4200000000.0 || usage["cacheCreationTokens"] != 20.0 || usage["reasoningTokens"] != 4.0 || usage["modelCalls"] != 2.0 || usage["costEstimated"] != true {
 		t.Fatal(usage)
 	}
-	report := read(capri.ReportPath, "result", 25, 30)
-	if report["sessions"] != 1.0 || report["total"].(map[string]any)["totalTokens"] != 130.0 || report["byModel"].(map[string]any)["demo/new"] == nil {
-		t.Fatal(report)
-	}
 	thin := read(capri.InfoPath, "session", 0, 0)
 	if thin["hostId"] != "home" || thin["contextUsed"] != 130.0 || len(manager.Snapshot().Roster) != 0 {
 		t.Fatal(thin)

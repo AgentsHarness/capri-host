@@ -107,10 +107,6 @@ func TestCapriHostWithoutNativeBackend(t *testing.T) {
 	if _, exists := page["updates"]; exists || page["projected"] != "meta" || page["totalCount"] != 4.0 || len(page["promptStarts"].([]any)) != 1 {
 		t.Fatal(page)
 	}
-	report, err := restored.UsageReport(t.Context(), "", "", 0, 0)
-	if err != nil || report.Sessions != 1 || report.Total.TotalTokens != 12 || len(restored.Snapshot().Roster) != 0 {
-		t.Fatal(report, err)
-	}
 }
 
 func createActiveSessionIn(t *testing.T, s *Server, cwd, runtimeID string) string {
@@ -166,13 +162,13 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	if rec := postJSON(t, s, capri.RuntimeModelsPath, target); rec.Code != 200 || decodeBody(t, rec)["models"] == nil {
 		t.Fatal(rec.Body)
 	}
-	if rec := postJSON(t, s, capri.GrokBillingPath, target); rec.Code != 200 || decodeBody(t, rec)["ok"] != true {
+	if rec := postJSON(t, s, capri.GrokMemoryFlushPath, target); rec.Code != 200 || decodeBody(t, rec)["ok"] != true {
 		t.Fatal(rec.Body)
 	}
-	if rec := postJSON(t, s, capri.GrokBillingPath, `{"sessionId":"unowned"}`); rec.Code != 404 {
+	if rec := postJSON(t, s, capri.GrokMemoryFlushPath, `{"sessionId":"unowned"}`); rec.Code != 404 {
 		t.Fatal(rec.Body)
 	}
-	for _, path := range []string{capri.GrokBillingPath, capri.CompactPath, "/api/queue/clear", capri.GrokModeSetPath} {
+	for _, path := range []string{capri.GrokMemoryFlushPath, capri.CompactPath, "/api/queue/clear", capri.GrokModeSetPath} {
 		rec := postJSON(t, s, path, `{"sessionId":"`+other+`","modeId":"auto"}`)
 		if rec.Code != 422 {
 			t.Fatalf("wrong provider received %s: %s", path, rec.Body)

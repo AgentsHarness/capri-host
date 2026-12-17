@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -76,7 +77,8 @@ func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool
 	defer current.mu.Unlock()
 	record := current.record
 	state := capri.SessionState{SessionID: record.ID, RuntimeID: record.Runtime, Cwd: record.Cwd, Title: cmp.Or(record.Title, current.preview),
-		Context: record.Context, CurrentModelID: record.Model, ReasoningEffort: record.Effort,
+		RuntimeMode: current.restoredModeLocked(),
+		Context:     record.Context, CurrentModelID: record.Model, ReasoningEffort: record.Effort,
 		CreatedAt: record.Created, LastActiveAt: record.Updated, UpdatedAt: time.UnixMilli(record.Updated).UTC().Format(time.RFC3339Nano),
 		Compacting: current.manual != nil && !current.compactAt.IsZero(), Busy: current.active != nil || !current.compactAt.IsZero(), AwaitingInput: len(current.pending) > 0}
 	var pending []capri.PendingReq
@@ -623,6 +625,16 @@ func (manager *Manager) startPrompt(ctx context.Context, owner sessionOwner, blo
 	pid, _ := opts.Meta["promptId"].(string)
 	behavior, _ := opts.Meta["streamingBehavior"].(string)
 	prompt := protocol.Prompt{ID: cmp.Or(pid, opts.MessageID), Blocks: blocks, Behavior: behavior, MessageID: opts.MessageID, Meta: opts.Meta}
+	if value, exists := opts.Meta["questionTimeoutSecs"]; exists {
+		seconds, ok := value.(float64)
+		if !ok || seconds < 0 || seconds > 86400 || seconds != float64(int(seconds)) {
+			return protocol.ErrInvalid
+		}
+		timeout := time.Duration(seconds) * time.Second
+		prompt.QuestionTimeout = &timeout
+		prompt.Meta = maps.Clone(opts.Meta)
+		delete(prompt.Meta, "questionTimeoutSecs")
+	}
 	turns, err := owner.turns(ctx)
 	if err == nil {
 		err = turns.Start(ctx, prompt)

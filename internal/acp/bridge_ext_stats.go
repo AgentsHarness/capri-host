@@ -48,7 +48,7 @@ import (
 //     保证有数据就出数。
 //   - cacheHitRate     Σ cachedReadTokens / Σ inputTokens（钳制 [0,1]）；
 //   - inputTokens / outputTokens / totalTokens / cachedReadTokens /
-//     modelCalls：Σ usage（与 usage-report 同源同口径）。
+//     modelCalls：Σ usage。
 
 // SessionStats 是一次单会话聚合的结果（字段全 optional 语义：老数据
 // 缺 _meta 时 toolDurationMs / firstTokenAvgMs 省略，前端显示 '—'）。
@@ -545,6 +545,44 @@ func statsInt64(raw json.RawMessage) int64 {
 	var n int64
 	if json.Unmarshal(raw, &n) == nil {
 		return n
+	}
+	return 0
+}
+
+const maxUsageLineBytes = 64 << 20
+
+func storedPromptID(update, meta map[string]json.RawMessage) string {
+	if id := jsonStr(update["prompt_id"]); id != "" {
+		return id
+	}
+	if id := jsonStr(update["promptId"]); id != "" {
+		return id
+	}
+	return jsonStr(meta["promptId"])
+}
+
+// usageInts 提取 usage 对象的七个核心计数（camelCase 优先，兼容
+// snake_case 老版本）。
+func usageInts(u map[string]any) (in, out, tot, cr, cc, rk, mc int64) {
+	in = usageInt(u, "inputTokens", "input_tokens")
+	out = usageInt(u, "outputTokens", "output_tokens")
+	tot = usageInt(u, "totalTokens", "total_tokens")
+	if u["totalTokens"] == nil && u["total_tokens"] == nil {
+		tot = in + out
+	}
+	cr = usageInt(u, "cachedReadTokens", "cached_read_tokens")
+	cc = usageInt(u, "cacheCreationTokens", "cache_creation_tokens")
+	rk = usageInt(u, "reasoningTokens", "reasoning_tokens")
+	mc = usageInt(u, "modelCalls", "model_calls")
+	return
+}
+
+// usageInt 按候选键顺序取第一个有效值，保留零值。
+func usageInt(u map[string]any, keys ...string) int64 {
+	for _, k := range keys {
+		if v, ok := asInt(u[k]); ok && v >= 0 {
+			return v
+		}
 	}
 	return 0
 }

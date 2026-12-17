@@ -164,8 +164,9 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 	if err != nil {
 		return nil, protocol.OpenResult{}, err
 	}
-	connection := &peer{publicID: record.ID, cwd: record.Cwd, permission: "workspace-write", driver: driver, client: client, sink: sink, id: record.NativeID, model: record.Model, effort: record.Effort, images: driver.images}
+	connection := &peer{publicID: record.ID, cwd: record.Cwd, driver: driver, client: client, sink: sink, id: record.NativeID, model: record.Model, effort: record.Effort, images: driver.images}
 	if driver.Kind == "codex" {
+		connection.permission = defaultCodexPermission
 		if record.Permission != "" || record.Plan != nil {
 			_, err = connection.Modes(ctx, capri.ModePatch{Permission: record.Permission, Plan: record.Plan})
 		}

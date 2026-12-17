@@ -94,7 +94,7 @@ Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均�
 ## 支持范围
 
 - 输入 `/` 打开共用命令菜单。已有会话会加载 Pi 的扩展、提示模板和技能（`/skill:名称`）。`/model` 和 `/effort` 使用 Pi 的目录和支持的推理档位。勾选「设为新对话默认」只影响当前浏览器中这台设备的 Pi 新会话。可在同一菜单恢复默认。扩展的 `editor` 保留多行预填和缩进。
-- 忙时 Enter 排队，Ctrl+L 引导一次。设置和队列上的「下条」切换后续输入偏好。Host 暂存普通待发消息，可编辑正文、删除、排序、立即发送，编辑保留附图。当前回合运行中立即发送会转为原生引导。已交给 Pi 的引导只能整体清空未送达部分。`/clear-queue` 清空队列；取消或失败暂停后续消息。未发队列只保存在 Host 内存中。
+- 忙时 Enter 按通用偏好排队或引导，Ctrl+L 引导一次。设置和队列上的「下条」切换后续输入偏好。Host 暂存普通待发消息，可编辑正文、删除、排序、立即发送，编辑保留附图。当前回合运行中立即发送会转为原生引导。已交给 Pi 的引导只能整体清空未送达部分。`/clear-queue` 清空队列；取消或失败暂停后续消息。未发队列只保存在 Host 内存中。
 - 在空输入框按 `!` 进入直接命令模式，空闲时通过 Pi 的 `bash` 执行，可中止并回放。此操作以 Host 用户身份运行，经过 Pi 的 `user_bash` 钩子。随附的 `tool_call` 审批扩展只覆盖模型工具。
 - 工具使用现有工具卡。支持运行中输出、耗时、截断提示、图片放大、Edit 行号与增删统计、搜索和目录列表。过程中只广播限频预览，结束时保存结果。旧版已保存的工具记录无法补回当时丢弃的内容。
 - 点击底栏运行时名称进入会话信息。`/clone` 复制当前分支，`/fork` 选择历史提问并在新会话回填草稿，`/tree` 查看分支树并可从提问派生新会话。源会话保持原位置。`/compact [说明]` 手动压缩，`/rename 标题` 同步原生名称。`/export` 沿用已加载内容的 Markdown 导出。
@@ -125,9 +125,8 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 | `/api/session/compact` | `sessionId`、可选 `customInstructions` | `result` 为原生压缩结果。支持的会话可从会话信息面板或 `/compact [说明]` 发起 |
 | `/api/session-stats` | `sessionId`、`cwd` | `stats` 含轮数、工具步数、耗时、吞吐和缓存命中率。`context` 为当前窗口快照 |
 | `/api/git-info` | `sessionId`、`cwd` | `branch`、`isWorktree`、`mainRepo` |
-| `/api/usage-report` | 可选 `cwd`、`sessionId`、`from`、`to`，指定会话时需带 `cwd` | `result` 为主机、工作区或单会话按时间和模型的汇总，仅对有设备访问权限的非访客开放 |
 
-统计入口按驱动显式声明的能力开放，包括 `sessionInfo` 和 `sessionStats`。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。设备用量面板独立查询报表，只有同时声明 `billing:true` 和 `grok.billing:true` 的提供者会话才显示额度。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)和[验证记录](metrics-replay.md)。
+统计入口按驱动显式声明的能力开放，包括 `sessionInfo` 和 `sessionStats`。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)和[验证记录](metrics-replay.md)。
 
 ### 接入新 Agent
 
@@ -139,8 +138,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 
 1. 实现 `internal/protocol.Driver`、`Peer`，在 `Info()` 中声明可选能力。Host 从普通消息、工具开始和完成事件计算基础统计。模型控制实现 `Models`，支持离线模型目录时声明 `modelPreview` 并实现 `ModelPreviewer`。
 2. ACP 的 `usage_update` 或 RPC 的回复结束事件均可发出 `protocol.Event{Type: protocol.Usage, Context: window, Usage: call, Model: modelID}`。`Context` 是窗口快照，`Usage` 是单次调用增量 `*protocol.UsageDelta`，两者可独立提供。Host 负责会话归属、广播和回放。压缩后未知的已用量传 `Used: nil`，零占用传指向 0 的指针。
-3. 具备累计快照的 RPC 实现 `LiveStats.RefreshStats`，用快照覆盖对应总量。具备原生历史的驱动实现 `NativeStats.Statistics`，按会话、时间范围聚合。相同消费只取一个来源。声明 `sessionUsage:true` 后才能读取会话用量并参与跨会话报表，支持窗口详情时声明 `contextUsage:true`。驱动应在发出事件前按原生调用标识去重，保留已知零费用和估算标志。缺少实时统计接口时可由 Host 汇总标准历史。
-4. `billing` 目前由原生扩展处理。普通驱动的 `Driver` 和 `Peer` 仍只需六个方法。接入另一种额度来源需要给通用 Host 增加可选额度接口与按归属分派的实现，现有 `LiveStats` 只描述会话统计。
+3. 具备累计快照的 RPC 实现 `LiveStats.RefreshStats`，用快照覆盖对应总量。具备原生历史的驱动实现 `NativeStats.Statistics`，按会话、时间范围聚合。相同消费只取一个来源。声明 `sessionUsage:true` 后才能读取会话用量，支持窗口详情时声明 `contextUsage:true`。驱动应在发出事件前按原生调用标识去重，保留已知零费用和估算标志。缺少实时统计接口时可由 Host 汇总标准历史。
 
 ### 接入后台任务与子代理
 

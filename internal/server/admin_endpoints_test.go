@@ -15,37 +15,6 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// ── POST /api/extensions/grok/billing ───────────────────────────────────────────────
-
-func TestBillingEndpoint(t *testing.T) {
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, capri.GrokBillingPath, `{"sessionId":"sess-1"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	m := decodeBody(t, rec)
-	if m["ok"] != true {
-		t.Fatalf("resp = %s, want ok:true", rec.Body.String())
-	}
-	// The agent's ExtMethodResult envelope ({result:{plan, credits}}) is
-	// passed through verbatim under "result".
-	res, _ := m["result"].(map[string]any)
-	inner, _ := res["result"].(map[string]any)
-	if inner["plan"] != "pro" || inner["credits"] != "42.50" {
-		t.Fatalf("result = %v, want {result:{plan:pro credits:42.50}}", m["result"])
-	}
-
-	// No sessionId and no active session → 404 (task/list convention).
-	rec2 := postJSON(t, s, capri.GrokBillingPath, `{}`)
-	if rec2.Code != http.StatusNotFound {
-		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
-	}
-	if m := decodeBody(t, rec2); !strings.Contains(m["error"].(string), "暂无活动会话") {
-		t.Fatalf("resp = %s, want 暂无活动会话", rec2.Body.String())
-	}
-}
-
 // ── POST /api/extensions/grok/memory/flush ──────────────────────────────────────────
 
 func TestMemoryFlushEndpoint(t *testing.T) {
@@ -606,10 +575,10 @@ func TestMCPAuthTriggerEndpoint(t *testing.T) {
 // 200 + {ok:false, error:"「<method>」不受支持: …"} — so the frontend can
 // render an error row instead of a hard failure.
 func TestAgentMethodUnsupportedDegradesTo200(t *testing.T) {
-	t.Setenv(ACPHostFakeAgentErrorMethod, "_x.ai/billing")
+	t.Setenv(ACPHostFakeAgentErrorMethod, "_x.ai/memory/flush")
 	s, _ := newFakeAgentServer(t)
 
-	rec := postJSON(t, s, capri.GrokBillingPath, `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.GrokMemoryFlushPath, `{"sessionId":"sess-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s — unsupported must degrade to 200", rec.Code, rec.Body.String())
 	}
@@ -618,7 +587,7 @@ func TestAgentMethodUnsupportedDegradesTo200(t *testing.T) {
 		t.Fatalf("resp = %s, want ok:false", rec.Body.String())
 	}
 	msg, _ := m["error"].(string)
-	if !strings.Contains(msg, "不受支持") || !strings.Contains(msg, "_x.ai/billing") {
-		t.Fatalf("error = %q, want 「_x.ai/billing」不受支持: …", msg)
+	if !strings.Contains(msg, "不受支持") || !strings.Contains(msg, "_x.ai/memory/flush") {
+		t.Fatalf("error = %q, want 「_x.ai/memory/flush」不受支持: …", msg)
 	}
 }

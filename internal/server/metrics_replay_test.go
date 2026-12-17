@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -138,21 +137,13 @@ func replayMetrics(t *testing.T, legacy bool) {
 		post("sessions")
 	}
 	for range panels {
-		rec := postJSON(t, s, capri.ReportPath, `{}`)
-		if body := decodeBody(t, rec); rec.Code != 200 || body["ok"] != true || body["result"].(map[string]any)["total"].(map[string]any)["totalTokens"] != 180.0 {
-			t.Fatal(body)
-		}
 		post("session/usage")
 		if !legacy {
 			continue
 		}
 		post("session-info")
 		post("session/info")
-		rec = postJSON(t, s, capri.GrokBillingPath, `{}`)
-		if rec.Code != http.StatusMethodNotAllowed {
-			t.Fatal(rec.Body)
-		}
-		rec = httptest.NewRecorder()
+		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1/api/status", nil))
 		if rec.Code != 200 || decodeBody(t, rec)["hostId"] != "h" {
 			t.Fatal(rec.Body)
@@ -162,7 +153,7 @@ func replayMetrics(t *testing.T, legacy bool) {
 	for _, counts := range s.counts {
 		executed += counts.direct + counts.relay
 	}
-	if legacy && (executed != 40 || d.rpc != 24 || d.scans != 20) || !legacy && (executed != 9 || d.rpc != 6 || d.scans != 5) {
+	if legacy && (executed != 34 || d.rpc != 24 || d.scans != 14) || !legacy && (executed != 8 || d.rpc != 6 || d.scans != 3) {
 		t.Errorf("reads=%d live=%d scans=%d", executed, d.rpc, d.scans)
 	}
 	for route, counts := range s.counts {

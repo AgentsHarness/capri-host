@@ -40,16 +40,6 @@ func normalizeMCPServers(res map[string]any) []any {
 	return out
 }
 
-// handleBilling — POST /api/extensions/grok/billing {sessionId?} → _x.ai/billing.
-// sessionId defaults to the active session.
-func (d *Driver) handleBilling(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	res, err := d.Billing(ctx, req.SessionID)
-	if err != nil {
-		return nil, &protocol.MethodError{Method: "_x.ai/billing", Err: err}
-	}
-	return map[string]any{"ok": true, "result": res}, nil
-}
-
 // handleTogglePlanMode — POST /api/extensions/grok/mode/toggle-plan {sessionId?} →
 // _x.ai/toggle_plan_mode (sent as a fire-and-forget notification; the
 // agent has no request branch for it). The frontend applies its local

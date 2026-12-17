@@ -8,6 +8,18 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+func (current *session) restoredModeLocked() *capri.ModePatch {
+	provider, ok := current.driver.(protocol.RestoredMode)
+	if !ok {
+		return nil
+	}
+	mode := provider.RestoredMode(capri.ModePatch{Permission: current.record.Permission, Plan: current.record.Plan})
+	if mode.Permission == "" {
+		return nil
+	}
+	return &mode
+}
+
 func (manager *Manager) RuntimeModes(ctx context.Context, req capri.RuntimeModesRequest, patch *capri.ModePatch) (capri.RuntimeModes, error) {
 	var empty capri.RuntimeModes
 	if req.RuntimeID == "" || patch != nil && (req.SessionID == "" || patch.Permission == "" && patch.Plan == nil) {

@@ -11,6 +11,18 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+const defaultCodexPermission = "workspace-write"
+
+func (driver *Driver) RestoredMode(saved capri.ModePatch) capri.ModePatch {
+	if driver.Kind != "codex" {
+		return capri.ModePatch{}
+	}
+	if saved.Permission == "" {
+		saved.Permission = defaultCodexPermission
+	}
+	return saved
+}
+
 func (driver *Driver) PreviewModes(ctx context.Context) (capri.RuntimeModes, error) {
 	if driver.Kind == "codex" {
 		client, _, err := driver.spawn(ctx)
@@ -32,7 +44,7 @@ func (driver *Driver) PreviewModes(ctx context.Context) (capri.RuntimeModes, err
 }
 
 func codexModes(ctx context.Context, client *stdio.Client) (capri.RuntimeModes, error) {
-	modes := capri.RuntimeModes{Permission: "workspace-write", Options: []capri.ModeOption{
+	modes := capri.RuntimeModes{Permission: defaultCodexPermission, Options: []capri.ModeOption{
 		{Value: "read-only", Name: "Read Only", Description: "只读工作区，变更需要审批"},
 		{Value: "workspace-write", Name: "Workspace Write", Description: "可写入工作区，额外权限按需审批"},
 		{Value: "danger-full-access", Name: "Full Access", Unrestricted: true, Description: "不限制文件和网络访问，不再询问审批"},
