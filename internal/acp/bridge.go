@@ -70,7 +70,7 @@ var ErrPromptStalled = errors.New("session/prompt 启动超时: agent 进程无�
 type Bridge struct {
 	cfg GrokConfig
 
-	// Lock order: agentMessageMu → clientReqMu → mu.
+	// Lock order: agentMessageMu → clientReqMu → goal.mu → mu.
 	branchTargets  sync.Map   // reserved native IDs during child-only reconstruction
 	fileRewind     sync.Mutex // serialize preview and force across sessions sharing a directory
 	modelConfigMu  sync.Mutex // serialize config.toml model read-modify-write operations
@@ -80,6 +80,13 @@ type Bridge struct {
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
 	cancelRd       context.CancelFunc
+
+	// Admission and idle-stop commitment share mu. A non-nil stopping
+	// channel closes only after Wait has reaped the old process.
+	stopping     chan struct{}
+	standby      bool
+	processUsers int
+	idleSince    time.Time
 
 	ready   bool
 	booting bool
@@ -128,7 +135,7 @@ type Bridge struct {
 	// permMode is the host's process-global view of the agent's canonical
 	// permission mode (ask / auto / always-approve). Written on every
 	// client-initiated toggle (SetPermissionMode) and every agent echo of
-	// yolo_mode_changed; reset to "ask" on agent (re)spawn. Surfaced on
+	// yolo_mode_changed; preserved across idle stops. Surfaced on
 	// hello so a connecting client restores its badge from the agent's
 	// real state instead of stale browser storage.
 	permMode string
@@ -216,7 +223,7 @@ type GrokConfig struct {
 	// so tests can inject a temp path without touching the real home.
 	LastSessionFile string
 	// GrokHome overrides the grok data dir (~/.grok) used to locate
-	// session updates files (task timeline / [bg] badge scans).
+	// native session summaries, history and activity files.
 	GrokHome string
 	// UsageLedgerFile overrides the default ~/.capri-host/usage-ledger.jsonl
 	// so tests can inject a temp path without touching the real home.
@@ -230,6 +237,8 @@ type GrokConfig struct {
 	// process. Zero = DefaultResidentCap (4). Negative = disable the
 	// idle-unload supervisor (tests, or RESIDENT_CAP=0).
 	ResidentCap int
+	// Independent of ResidentCap. The host supplies 15m by default, 0 disables.
+	GrokProcessIdleTimeout time.Duration
 	// SpawnEnv 叠加到 agent 子进程的环境变量（KEY=VALUE，后者覆盖先者）。
 	// 用于「Agent 代理」开关：关掉时传空的 HTTPS_PROXY 等，覆盖 host 从
 	// 自身环境继承来的代理变量。
@@ -290,7 +299,17 @@ func NewBridge(cfg GrokConfig) *Bridge {
 
 func NewBridgeOn(cfg GrokConfig, bus *EventBus) *Bridge {
 	homeDir, _ := os.UserHomeDir()
+	if cfg.GrokHome == "" {
+		cfg.GrokHome = os.Getenv("GROK_HOME")
+		for _, entry := range cfg.SpawnEnv {
+			if dir, ok := strings.CutPrefix(entry, "GROK_HOME="); ok {
+				cfg.GrokHome = dir
+			}
+		}
+	}
+	_, binErr := exec.LookPath(cfg.Bin)
 	b := &Bridge{
+		standby:       !cfg.Disabled && binErr == nil,
 		bus:           bus,
 		cfg:           cfg,
 		hostID:        cfg.HostID,
@@ -534,11 +553,12 @@ func (b *Bridge) trackUsage(sid string, used, size int64) {
 	}
 }
 
-// RestartAgent 由用户显式调用（host 从不自动杀 agent —— 假设 agent
-// 可靠，有问题只报错；但保留手动重启通道）：杀掉当前 agent 进程（如
-// 有）、清理状态、重新 Boot 并恢复上次会话。任一环节失败都返回错误，
-// 由调用方报给用户。
+// RestartAgent explicitly replaces the agent and restores the last session.
 func (b *Bridge) RestartAgent(ctx context.Context) error {
+	if err := b.pinProcess(ctx); err != nil {
+		return err
+	}
+	defer b.unpinProcess()
 	// 先摘掉引用再杀，waitProcess 醒来时 b.cmd 已置 nil，走防御分支
 	// 只补一条 reap 日志，不会误发"连接HOST异常"广播。
 	b.mu.Lock()

@@ -245,9 +245,10 @@ func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, 
 			return nil, err
 		}
 	}
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	raw, err := b.request(ctx, "_x.ai/session/fork", p, 60*time.Second)
 	if err != nil {
 		return nil, err
@@ -299,9 +300,10 @@ func (b *Bridge) ResumeWorktree(ctx context.Context, req capri.WorktreeResumeReq
 	if req.GitRef != "" {
 		params["gitRef"] = req.GitRef
 	}
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	raw, err := b.request(ctx, "_x.ai/git/worktree/resume_session", params, 90*time.Second)
 	if err != nil {
 		return nil, err

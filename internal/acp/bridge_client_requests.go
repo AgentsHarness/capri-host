@@ -119,6 +119,14 @@ func (b *Bridge) askUserQuestionBudget() (time.Duration, bool) {
 	return time.Duration(secs) * time.Second, true
 }
 
+// clientReqMu excludes idle-stop commitment until the pending card is
+// replaced by this reservation. Never hold clientReqMu during a pipe write.
+func (b *Bridge) pinClientReply() {
+	b.mu.Lock()
+	b.processUsers++
+	b.mu.Unlock()
+}
+
 func (b *Bridge) expireClientRequest(reqID string, cr *clientRequest) {
 	b.clientReqMu.Lock()
 	if v, ok := b.clientReqs.Load(reqID); !ok || v != cr {
@@ -131,6 +139,8 @@ func (b *Bridge) expireClientRequest(reqID string, cr *clientRequest) {
 		cr.errMsg = "提问超时"
 	}
 	cr.cancel = cr.isPermission
+	b.pinClientReply()
+	defer b.unpinProcess()
 	msg := b.resolveClientRequestLocked(reqID, cr)
 	b.clientReqMu.Unlock()
 	if msg != nil {
@@ -252,6 +262,8 @@ func (b *Bridge) RespondInteraction(body capri.ClientResponse) error {
 		b.clientReqMu.Unlock()
 		return err
 	}
+	b.pinClientReply()
+	defer b.unpinProcess()
 	msg := b.resolveClientRequestLocked(body.RequestID, cr)
 	b.clientReqMu.Unlock()
 	return writeAgentMessage(cr.stdin, msg)

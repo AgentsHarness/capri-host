@@ -58,6 +58,10 @@ func (b *Bridge) publishCompact(id string, kind protocol.Kind, update map[string
 }
 
 func (b *Bridge) CompactSession(ctx context.Context, id, instructions string) (map[string]any, error) {
+	if err := b.pinProcess(ctx); err != nil {
+		return nil, err
+	}
+	defer b.unpinProcess()
 	b.mu.Lock()
 	s := b.sessions[id]
 	if s == nil {
@@ -71,10 +75,9 @@ func (b *Bridge) CompactSession(ctx context.Context, id, instructions string) (m
 	job := &manualCompact{update: map[string]any{}}
 	s.compact = job
 	if s.unloaded {
-		cwd := s.Cwd
 		b.mu.Unlock()
 		// Idle eviction keeps the roster row. Restore that same actor before use.
-		_, err := b.LoadSession(ctx, id, cwd)
+		err := b.ensureResident(ctx, id)
 		b.mu.Lock()
 		if b.sessions[id] != s {
 			b.mu.Unlock()

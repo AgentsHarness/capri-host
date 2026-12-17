@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DefaultBindAddr 是默认监听地址：Capri-host 的 /api/* 能驱动 agent 进程，
@@ -60,6 +61,8 @@ type Config struct {
 	// ResidentCap is passed to the grok bridge idle-unload supervisor.
 	// 0 = use the bridge default (4). Negative = disable (RESIDENT_CAP=0).
 	ResidentCap int
+	// GrokProcessIdleTimeout controls the whole shared process. Zero disables it.
+	GrokProcessIdleTimeout time.Duration
 	// UsageLedger picks the usage ledger mode read from USAGE_LEDGER:
 	// "" / "1" / "on" = default (enabled), "0" / "off" = disabled. The
 	// ledger copies per-turn usage into ~/.capri-host/usage-ledger.jsonl
@@ -160,6 +163,8 @@ func merge(file File) Config {
 		AgentEnvVars:        file.AgentEnv,
 		AgentProxy:          boolPtr(envFlag("AGENT_PROXY", file.ShouldAgentProxy())),
 		HubProxy:            boolPtr(envFlag("HUB_PROXY", file.ShouldHubProxy())),
+
+		GrokProcessIdleTimeout: grokProcessIdleTimeout(),
 	}
 }
 
@@ -188,6 +193,15 @@ func (c Config) UsageLedgerDisabled() bool {
 		return true
 	}
 	return false
+}
+
+// GROK_PROCESS_IDLE_TIMEOUT accepts Go durations (e.g. 15m) or 0 to disable.
+func grokProcessIdleTimeout() time.Duration {
+	timeout, err := time.ParseDuration(strings.TrimSpace(os.Getenv("GROK_PROCESS_IDLE_TIMEOUT")))
+	if err != nil || timeout < 0 {
+		return 15 * time.Minute
+	}
+	return timeout
 }
 
 // envResidentCap reads RESIDENT_CAP. Unset → 0 (bridge default of 4).

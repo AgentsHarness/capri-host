@@ -87,42 +87,6 @@ func TestPromptDoneOmitsMetaWhenAbsent(t *testing.T) {
 	}
 }
 
-// ── POST /api/sessions：nextCursor + `_meta` → 响应透传 ──────────────
-
-func TestSessionsResponseCarriesCursorAndMeta(t *testing.T) {
-	t.Setenv(ACPHostFakeAgentSessionListCur, "c2")
-	t.Setenv(ACPHostFakeAgentSessionListMeta, `{"has_more":true}`)
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/sessions", `{}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/api/sessions status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	m := decodeBody(t, rec)
-	if m["nextCursor"] != "c2" {
-		t.Errorf("nextCursor = %v, want c2", m["nextCursor"])
-	}
-	if !reflect.DeepEqual(m["meta"], map[string]any{"has_more": true}) {
-		t.Errorf("meta = %v, want {has_more:true}", m["meta"])
-	}
-}
-
-func TestSessionsResponseOmitsCursorAndMetaWhenAbsent(t *testing.T) {
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/sessions", `{}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/api/sessions status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	m := decodeBody(t, rec)
-	if _, ok := m["nextCursor"]; ok {
-		t.Errorf("response must not carry nextCursor when absent: %v", m)
-	}
-	if _, ok := m["meta"]; ok {
-		t.Errorf("response must not carry meta when absent: %v", m)
-	}
-}
-
 // ── GET /api/status：authenticate / session 响应 `_meta` ─────────────
 
 // getStatus fetches GET /api/status and decodes it.
@@ -139,11 +103,9 @@ func getStatus(t *testing.T, s *Server) map[string]any {
 
 func TestStatusCarriesAuthMeta(t *testing.T) {
 	t.Setenv(ACPHostFakeAgentAuthMeta, `{"email":"a@b.c","subscription_tier":"pro"}`)
-	s, _ := newFakeAgentServer(t)
-
-	// Boot the agent (authenticate returns the injected `_meta`).
-	if rec := postJSON(t, s, "/api/sessions", `{}`); rec.Code != http.StatusOK {
-		t.Fatalf("/api/sessions status = %d, body=%s", rec.Code, rec.Body.String())
+	s, b := newFakeAgentServer(t)
+	if err := b.Boot(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	m := getStatus(t, s)
 	want := map[string]any{"email": "a@b.c", "subscription_tier": "pro"}

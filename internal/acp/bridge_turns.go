@@ -102,6 +102,7 @@ func (b *Bridge) noteTurnEnd(sid string) {
 	})
 	b.mu.Lock()
 	b.closeTurnLocked(sid)
+	b.idleSince = time.Now()
 	flipped := false
 	if s := b.sessions[sid]; s != nil {
 		flipped = b.syncBusyLocked(s)
@@ -380,6 +381,10 @@ const StopReasonDuplicate = "duplicate"
 // PromptWithOpts sends to the specified session and blocks until the turn
 // finishes. Grok owns mid-turn queuing and returns the stop reason and _meta.
 func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []ContentBlock, opts PromptOpts) (stopReason string, meta map[string]any, err error) {
+	if err := b.pinProcess(ctx); err != nil {
+		return "", nil, err
+	}
+	defer b.unpinProcess()
 	if sessionID == "" {
 		return "", nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
@@ -426,9 +431,8 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// 为 true，避免 FE 点空闲会话发 prompt 吃 404）。prompt 前先
 	// session/load 灌回去。
 	if s.unloaded {
-		cwd := s.Cwd
 		b.mu.Unlock()
-		if _, err := b.LoadSession(ctx, sessionID, cwd); err != nil {
+		if err := b.ensureResident(ctx, sessionID); err != nil {
 			b.broadcastPromptError(sessionID, err)
 			return "", nil, err
 		}
@@ -724,6 +728,10 @@ func (b *Bridge) CancelWithMeta(sessionID string, meta map[string]any) {
 		sid = s.SessionID
 	}
 	stdin := b.stdin
+	if sid != "" && stdin != nil {
+		b.processUsers++
+		defer b.unpinProcess()
+	}
 	b.mu.Unlock()
 	if sid == "" {
 		b.clientReqMu.Unlock()

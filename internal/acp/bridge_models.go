@@ -221,11 +221,15 @@ func (b *Bridge) handleModelSwitchKind(sid string, update map[string]any, tag fu
 // SetMode calls session/set_mode on the given session (empty sessionId
 // resolves to the active one).
 func (b *Bridge) SetMode(ctx context.Context, sessionID, modeID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
 		return nil, errors.New("没有活跃会话")
+	}
+	if err := b.ensureResident(ctx, sessionID); err != nil {
+		return nil, err
 	}
 	res, err := b.request(ctx, "session/set_mode", map[string]any{
 		kSessionID: sessionID,
@@ -260,14 +264,18 @@ func (b *Bridge) SetMode(ctx context.Context, sessionID, modeID string) (map[str
 // Supports configId="model" (value=modelId) and configId="reasoning_effort" (value=effort).
 // Returns the updated configOptions array/object from the agent.
 func (b *Bridge) SetConfigOption(ctx context.Context, sessionID, configID, value string) (any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	if sessionID == "" {
 		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
 	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
 		return nil, errors.New("没有活跃会话")
+	}
+	if err := b.ensureResident(ctx, sessionID); err != nil {
+		return nil, err
 	}
 	params := map[string]any{
 		kSessionID: sessionID,
@@ -350,9 +358,10 @@ func (b *Bridge) SetConfigOption(ctx context.Context, sessionID, configID, value
 // A native change notification can precede the RPC response. Keep its
 // effective value and publish only the missing fallback when no event came.
 func (b *Bridge) SetModel(ctx context.Context, sessionID, modelID, reasoningEffort string, contextWindow uint64) (string, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return "", err
 	}
+	defer b.unpinProcess()
 	// 无 sessionId 直接拒绝，绝不回退到 active 会话：FE 空状态（未锚定）
 	// 下发的切换请求落到别的会话上就失去了会话隔离（同 handleSetDefaultModel
 	// 的双动作语义）。
@@ -370,11 +379,11 @@ func (b *Bridge) SetModel(ctx context.Context, sessionID, modelID, reasoningEffo
 		return "", protocol.ErrBusy
 	}
 	state.switchingModel = true
-	unloaded, cwd := state.unloaded, state.Cwd
+	unloaded := state.unloaded
 	b.mu.Unlock()
 	defer func() { b.mu.Lock(); state.switchingModel = false; b.mu.Unlock() }()
 	if unloaded {
-		if _, err := b.LoadSession(ctx, sessionID, cwd); err != nil {
+		if err := b.ensureResident(ctx, sessionID); err != nil {
 			return "", err
 		}
 	}

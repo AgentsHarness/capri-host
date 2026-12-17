@@ -137,12 +137,12 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	defer host.Shutdown()
 	s := New(config.Config{}, host)
 	id := createActiveSessionIn(t, s, dir, "grok")
-	// The native provider wraps its own result. Even before the second
-	// runtime creates a session, its presence makes opaque IDs ambiguous.
+	writeGrokSummary(t, dir, "/tmp", id)
+	// Even before the second runtime creates a session, its presence makes opaque IDs ambiguous.
 	first := decodeBody(t, postJSON(t, s, capri.RecentPath, `{"limit":10}`))
-	wrapped := first["result"].(map[string]any)["result"].([]any)
-	if len(wrapped) != 1 || wrapped[0].(map[string]any)["runtimeId"] != "grok" {
-		t.Fatal("single catalog lost its envelope or owner", first)
+	rows := first["result"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["runtimeId"] != "grok" {
+		t.Fatal("single catalog lost its owner", first)
 	}
 	other := createActiveSessionIn(t, s, dir, "example")
 	if id != "sess-new" || host.Snapshot().DefaultRuntimeID != "grok" {

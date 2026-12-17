@@ -1,14 +1,12 @@
 package rpc
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -25,84 +23,43 @@ func (driver *Driver) ArchiveID(nativeID string) string {
 	return publicSessionID(driver.Kind, nativeID)
 }
 
-// Keep reads off the writable connection. Listing and paging history must
-// never resume a thread, subscribe to its events, or interrupt a live turn
-// when a browser abandons a large read. Reuse the process across a burst.
-type archiveClient struct {
-	mu     sync.Mutex
-	client *stdio.Client
-	idle   *time.Timer
-	home   string
-	closed bool
+func (driver *Driver) CloseArchive() { driver.archiveClosed.Store(true) }
+
+func (driver *Driver) env(key string) string {
+	for i := len(driver.Env) - 1; i >= 0; i-- {
+		if value, ok := strings.CutPrefix(driver.Env[i], key+"="); ok {
+			return value
+		}
+	}
+	return os.Getenv(key)
 }
 
-func (driver *Driver) CloseArchive() {
-	reader := &driver.archive
-	reader.mu.Lock()
-	reader.closed = true
-	client := reader.client
-	reader.client = nil
-	if reader.idle != nil {
-		reader.idle.Stop()
+// Match the child process environment, including explicit per-agent overrides.
+func (driver *Driver) archiveHome() (string, error) {
+	if driver.archiveClosed.Load() {
+		return "", context.Canceled
 	}
-	reader.mu.Unlock()
-	if client != nil {
-		client.Close()
+	if driver.Kind != "codex" && driver.Kind != "dsh" {
+		return "", protocol.ErrUnsupported
 	}
-}
-
-func (driver *Driver) archiveReader(ctx context.Context) (*stdio.Client, func(), error) {
-	reader := &driver.archive
-	reader.mu.Lock()
-	if reader.closed || ctx.Err() != nil {
-		reader.mu.Unlock()
-		return nil, nil, cmp.Or(ctx.Err(), context.Canceled)
-	}
-	if reader.idle != nil {
-		reader.idle.Stop()
-	}
-	if reader.client != nil {
-		select {
-		case <-reader.client.Done():
-			reader.client = nil
-		default:
+	dir := driver.env(strings.ToUpper(driver.Kind) + "_HOME")
+	if filepath.IsAbs(dir) {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return real, nil
 		}
+		return filepath.Clean(dir), nil
 	}
-	if reader.client == nil {
-		var args []string
-		if driver.Kind == "dsh" {
-			patch, cleanup, err := harnessPatch()
-			if err != nil {
-				reader.mu.Unlock()
-				return nil, nil, err
-			}
-			defer cleanup()
-			args = []string{"--patch", patch}
-		}
-		client, reply, err := driver.spawnInitialized(ctx, args...)
-		if err != nil {
-			reader.mu.Unlock()
-			return nil, nil, err
-		}
-		reader.home = stdio.Text(reply["codexHome"])
-		reader.client = client
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
 	}
-	client := reader.client
-	return client, func() {
-		var timer *time.Timer
-		timer = time.AfterFunc(25*time.Second, func() {
-			reader.mu.Lock()
-			if reader.idle != timer || reader.client != client {
-				reader.mu.Unlock()
-				return
-			}
-			reader.client = nil
-			reader.mu.Unlock()
-			client.Close()
-		})
-		reader.idle = timer
-		reader.mu.Unlock()
-	}, nil
+	if dir != "" {
+		return filepath.Join(home, dir), nil
+	}
+	if override := driver.env("HOME"); filepath.IsAbs(override) {
+		home = override
+	}
+	return filepath.Join(home, "."+driver.Kind), nil
 }
 
 func number(value any) int64 {
@@ -115,103 +72,51 @@ func codexRoot(thread object) bool {
 	return thread["parentThreadId"] == nil && thread["ephemeral"] != true && source["subagent"] == nil && source["subAgent"] == nil && source["internal"] == nil
 }
 
+func (driver *Driver) discovered(id, cwd, name, preview string, created, updated int64) protocol.DiscoveredSession {
+	title := strings.TrimSpace(name)
+	if title == "" {
+		text := []rune(strings.Join(strings.Fields(preview), " "))
+		title = string(text[:min(len(text), 120)])
+	}
+	return protocol.DiscoveredSession{
+		HistorySource: protocol.HistorySource{ID: driver.ArchiveID(id), NativeID: id, Cwd: filepath.Clean(cwd)},
+		Title:         title, Created: created, Updated: max(created, updated),
+	}
+}
+
 func (driver *Driver) ArchiveSessions(ctx context.Context) ([]protocol.DiscoveredSession, error) {
-	client, release, err := driver.archiveReader(ctx)
+	home, err := driver.archiveHome()
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	var rows []object
-	switch driver.Kind {
-	case "codex":
-		rows, err = codexHistoryPages(ctx, client, "thread/list", object{
-			"archived": false, "modelProviders": []string{}, "sourceKinds": []string{"cli", "vscode", "appServer", "exec"}, "sortKey": "updated_at",
-		})
-		if err != nil {
-			return nil, err
-		}
-	case "dsh":
-		listing, err := call(client, ctx, "_capri/archive/list", object{})
-		if err != nil {
-			return nil, err
-		}
-		items, ok := listing["items"].([]any)
-		if !ok {
-			return nil, protocol.ErrConflict
-		}
-		for _, v := range items {
-			rows = append(rows, stdio.Map(v))
-		}
-	default:
-		return nil, protocol.ErrUnsupported
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	var result []protocol.DiscoveredSession
-	for _, row := range rows {
-		id, cwd := stdio.Text(row["id"]), stdio.Text(row["cwd"])
-		if id == "" || !filepath.IsAbs(cwd) {
-			continue
-		}
-		created, updated := number(row["createdAt"]), number(row["updatedAt"])
-		if driver.Kind == "codex" {
-			if !codexRoot(row) {
-				continue
-			}
-			created *= 1000
-			updated *= 1000
-		}
-		title := strings.TrimSpace(stdio.Text(row["name"]))
-		if title == "" {
-			preview := []rune(strings.Join(strings.Fields(stdio.Text(row["preview"])), " "))
-			title = string(preview[:min(len(preview), 120)])
-		}
-		if title == "" && row["unreadable"] != true {
-			continue
-		}
-		source := protocol.HistorySource{ID: driver.ArchiveID(id), NativeID: id, Cwd: filepath.Clean(cwd)}
-		result = append(result, protocol.DiscoveredSession{HistorySource: source, Title: title, Created: created, Updated: max(created, updated)})
+	if driver.Kind == "codex" {
+		return driver.codexSessions(ctx, home)
 	}
-	return result, nil
+	return driver.dshSessions(ctx, home)
 }
 
 func (driver *Driver) Replay(ctx context.Context, source protocol.HistorySource) ([]object, error) {
 	if source.ID == "" || source.NativeID == "" || !filepath.IsAbs(source.Cwd) {
 		return nil, protocol.ErrInvalid
 	}
-	client, release, err := driver.archiveReader(ctx)
+	home, err := driver.archiveHome()
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	replay := archiveReplay{source: source}
-	switch driver.Kind {
-	case "dsh":
-		reply, err := call(client, ctx, "_capri/archive/read", object{"sessionId": source.NativeID, "cwd": source.Cwd})
-		if err != nil {
-			return nil, err
-		}
-		events, ok := reply["events"].([]any)
-		if !ok || reply["sessionId"] != source.NativeID || !branchDirectory(source.Cwd, stdio.Text(reply["cwd"])) {
-			return nil, protocol.ErrConflict
-		}
-		replay.dshEvents(events)
-	case "codex":
-		info, err := call(client, ctx, "thread/read", object{"threadId": source.NativeID, "includeTurns": false})
-		if err != nil {
-			return nil, err
-		}
-		thread := stdio.Map(info["thread"])
-		if thread["id"] != source.NativeID || !codexRoot(thread) || !branchDirectory(source.Cwd, stdio.Text(thread["cwd"])) {
-			return nil, protocol.ErrConflict
-		}
-		turns, err := codexTurns(ctx, client, source.NativeID)
-		if err != nil {
-			return nil, err
-		}
-		thread["archiveHome"] = driver.archive.home
-		codexArchiveUsage(ctx, thread, turns)
-		replay.codexEvents(turns, number(thread["createdAt"])*1000)
-	default:
-		return nil, protocol.ErrUnsupported
+	if driver.Kind == "codex" {
+		err = driver.replayCodex(ctx, home, &replay)
+	} else {
+		err = driver.replayDSH(ctx, home, &replay)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return replay.rows, ctx.Err()
 }

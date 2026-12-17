@@ -16,15 +16,37 @@ func (b *Bridge) NewSession(ctx context.Context, sc SessionConfig) error {
 }
 
 func (b *Bridge) CreateSession(ctx context.Context, sc SessionConfig) (string, error) {
-	if err := b.ensureBooted(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return "", err
 	}
+	defer b.unpinProcess()
 	return b.createSession(ctx, sc)
+}
+
+// Grok applies permission notifications only to resident actors. Restore the
+// mode on the actual attach, unless the caller supplied a newer choice.
+func (b *Bridge) attachMeta(id string, seed map[string]any) (map[string]any, uint64) {
+	meta := withUserMessageEcho(seed)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var mode string
+	if s := b.sessions[id]; s != nil {
+		mode = s.restorePermission
+	} else if len(b.sessions) == 0 && b.permMode != "ask" {
+		// A client may have set permissions before creating the first actor.
+		mode = b.permMode
+	}
+	if mode != "" && pick([]map[string]any{seed}, "yoloMode", "autoMode", "auto_mode", "yolo_mode", "permissionMode", "permission_mode") == nil {
+		meta["yoloMode"] = mode == "always-approve"
+		meta["autoMode"] = mode == "auto"
+	}
+	return meta, b.permRevision
 }
 
 // Grok applies positive permission seeds on both cold and warm attach. A
 // focus-only request never reaches the actor. Called under b.mu after success.
 func (b *Bridge) applyPermissionSeedLocked(s *SessionState, meta map[string]any, revision uint64) {
+	s.restorePermission = ""
 	switch {
 	case revision != b.permRevision:
 		s.permissionMode = b.permMode
@@ -32,6 +54,8 @@ func (b *Bridge) applyPermissionSeedLocked(s *SessionState, meta map[string]any,
 		s.permissionMode = "always-approve"
 	case meta["autoMode"] == true || meta["auto_mode"] == true:
 		s.permissionMode = "auto"
+	case meta["yoloMode"] == false && meta["autoMode"] == false:
+		s.permissionMode = "ask"
 	case s.unloaded:
 		s.permissionMode = ""
 	}
@@ -60,11 +84,8 @@ func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) (string, e
 	// Client-supplied session seeds (permission mode flags etc.) ride the
 	// params `_meta`, exactly like the TUI's SessionFlags.to_meta().
 	// 回显开关（clientUserMessageEcho）无条件带上，与 seeds 合并。
-	params[kMeta] = withUserMessageEcho(sc.Meta)
-
-	b.mu.Lock()
-	permissionRevision := b.permRevision
-	b.mu.Unlock()
+	seed, permissionRevision := b.attachMeta("", sc.Meta)
+	params[kMeta] = seed
 	sessRes, err := b.request(ctx, "session/new", params, bootTimeout)
 	if err != nil {
 		// 假设 agent 可靠：创建失败直接报错，不杀进程、不自愈。
@@ -91,7 +112,7 @@ func (b *Bridge) createSession(ctx context.Context, sc SessionConfig) (string, e
 		b.sessions[sid] = s
 	}
 	s.Cwd = cwd
-	b.applyPermissionSeedLocked(s, sc.Meta, permissionRevision)
+	b.applyPermissionSeedLocked(s, seed, permissionRevision)
 	s.unloaded = false
 	s.modes = sessRes["modes"]
 	s.configOpts = sessRes[kConfigOptions]
@@ -228,10 +249,56 @@ func (b *Bridge) SessionDone(id string) <-chan struct{} {
 // the TUI's SessionFlags.to_meta() analog. Omitted = current behavior
 // exactly (no `_meta` key on the wire).
 func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ...map[string]any) (map[string]any, error) {
+	return b.loadSession(ctx, sessionID, cwd, false, meta...)
+}
+
+// Concurrent operations on an evicted actor share one cold attach. The
+// native prompt queue can accept overlapping prompts once that attach ends.
+func (b *Bridge) ensureResident(ctx context.Context, id string) error {
+	_, err := b.loadSession(ctx, id, "", true)
+	return err
+}
+
+func (b *Bridge) loadSession(ctx context.Context, sessionID, cwd string, implicit bool, meta ...map[string]any) (map[string]any, error) {
 	if sessionID == "" {
 		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
+	if err := b.pinProcess(ctx); err != nil {
+		return nil, err
+	}
+	defer b.unpinProcess()
 	b.mu.Lock()
+	for {
+		s := b.sessions[sessionID]
+		if s == nil || !s.unloaded {
+			if implicit {
+				b.mu.Unlock()
+				return nil, nil
+			}
+			break
+		}
+		if s.restoring == nil {
+			s.restoring = make(chan struct{})
+			defer func() {
+				b.mu.Lock()
+				close(s.restoring)
+				s.restoring = nil
+				b.mu.Unlock()
+			}()
+			if implicit {
+				cwd = s.Cwd
+			}
+			break
+		}
+		done := s.restoring
+		b.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		b.mu.Lock()
+	}
 	if _, reserved := b.branchTargets.Load(sessionID); reserved {
 		b.mu.Unlock()
 		return nil, &HTTPError{Code: 409, Msg: "正在生成子会话"}
@@ -289,7 +356,6 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 	// than after the response.
 	prevEffort := ""
 	b.mu.Lock()
-	permissionRevision := b.permRevision
 	if s := b.sessions[sessionID]; s != nil {
 		if m, ok := s.models.(map[string]any); ok {
 			if e, ok := m["reasoningEffort"].(string); ok {
@@ -299,7 +365,7 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 	}
 	b.mu.Unlock()
 
-	if err := b.Boot(ctx); err != nil {
+	if err := b.ensureBooted(ctx); err != nil {
 		return nil, err
 	}
 	params := map[string]any{
@@ -312,7 +378,8 @@ func (b *Bridge) LoadSession(ctx context.Context, sessionID, cwd string, meta ..
 		seed = meta[0]
 	}
 	// 回显开关始终带上，包括没有权限种子的请求。
-	params[kMeta] = withUserMessageEcho(seed)
+	seed, permissionRevision := b.attachMeta(sessionID, seed)
+	params[kMeta] = seed
 	// Multi-tab: agent session/load REPLAYS the full conversation as
 	// session/update over the shared SSE bus. The tab that called
 	// /api/session-load drops those via historyLoading + HTTP history;
@@ -420,6 +487,10 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 	if sessionID == "" {
 		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
+	if err := b.pinProcess(ctx); err != nil {
+		return nil, err
+	}
+	defer b.unpinProcess()
 	b.mu.Lock()
 	if _, reserved := b.branchTargets.Load(sessionID); reserved {
 		b.mu.Unlock()
@@ -474,7 +545,6 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 	// the session's last-known value.
 	prevEffort := ""
 	b.mu.Lock()
-	permissionRevision := b.permRevision
 	if s := b.sessions[sessionID]; s != nil {
 		if m, ok := s.models.(map[string]any); ok {
 			if e, ok := m["reasoningEffort"].(string); ok {
@@ -484,7 +554,7 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 	}
 	b.mu.Unlock()
 
-	if err := b.Boot(ctx); err != nil {
+	if err := b.ensureBooted(ctx); err != nil {
 		return nil, err
 	}
 	params := map[string]any{
@@ -497,7 +567,8 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 	if len(meta) > 0 {
 		seed = meta[0]
 	}
-	params[kMeta] = withUserMessageEcho(seed)
+	seed, permissionRevision := b.attachMeta(sessionID, seed)
+	params[kMeta] = seed
 	sessRes, err := b.request(ctx, "session/resume", params, bootTimeout)
 	if err != nil {
 		return nil, err
@@ -558,20 +629,28 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 	return sessRes, nil
 }
 
-// CloseSession is the explicit client close: session/close then drop the
-// row from the live roster (forgetSessionLocked). Disk history is left
-// intact. Idle-unload (SweepIdleUnload) is a different path — it also
-// calls session/close but keeps the roster row so FE can still list and
-// later session/load the conversation.
+// CloseSession forgets an attachment. An evicted actor is already closed.
 func (b *Bridge) CloseSession(ctx context.Context, sessionID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.pinProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	release, err := b.reserveClose(sessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	b.mu.Lock()
+	if s := b.sessions[sessionID]; s != nil && s.unloaded && s.loading == 0 {
+		b.forgetSessionLocked(sessionID)
+		b.mu.Unlock()
+		b.broadcastRosterChange()
+		return map[string]any{}, nil
+	}
+	b.mu.Unlock()
+	if err := b.ensureBooted(ctx); err != nil {
+		return nil, err
+	}
 	sessRes, err := b.request(ctx, "session/close", map[string]any{
 		kSessionID: sessionID,
 	}, 30*time.Second)

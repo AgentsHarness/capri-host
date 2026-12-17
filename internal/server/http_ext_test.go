@@ -207,19 +207,6 @@ func TestExtWireKeys(t *testing.T) {
 		t.Errorf("session/rehydrate params = %v, want %v", params, want)
 	}
 
-	// 会话摘要：SNAKE_CASE。
-	params = recordedParams(t, s, recordPath, capri.GrokSessionSummariesSessionListPath, `{"workspaceDirectory":"/ws"}`, "_x.ai/session_summaries/session_list")
-	want = map[string]any{"workspace_directory": "/ws"}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("session_summaries/session_list params = %v, want %v", params, want)
-	}
-
-	params = recordedParams(t, s, recordPath, "/api/session-summaries/workspace-list-recent", `{"limit":50}`, "_x.ai/session_summaries/workspace_list_recent")
-	want = map[string]any{"limit": float64(50)}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("session_summaries/workspace_list_recent params = %v, want %v", params, want)
-	}
-
 	// Git。
 	params = recordedParams(t, s, recordPath, capri.GrokGitCheckoutSessionHeadPath, `{"sessionId":"sess-new","cwd":"/ws","stashIfDirty":true}`, "_x.ai/git/checkout_session_head")
 	want = map[string]any{"sessionId": "sess-new", "gitRoot": "/ws", "stashIfDirty": true}

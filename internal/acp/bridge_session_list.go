@@ -7,48 +7,18 @@ import (
 	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// ListSessionsOpts carries the optional official session/list params the
-// host forwards on the wire: cwd (scope), cursor (pagination), and Meta
-// (→ `_meta`, the ACP list request's meta — read by the agent at
-// handlers/session.rs:310 as `args.meta`). Zero values are omitted, so the
-// default wire shape stays `{}` exactly.
 type ListSessionsOpts = session.ListSessionsOpts
 
-// ListSessions calls session/list if supported and enriches every session
-// item with the host-side live status (dashboard active/idle/awaiting).
-// Optional opts forward the official request fields (cwd/cursor/`_meta`);
-// the local enrichment is untouched. Returns the sessions plus the
-// response's pagination cursor (nextCursor / next_cursor, "" = no more
-// pages) and `_meta` (nil when absent) for passthrough to the browser.
-func (b *Bridge) ListSessions(ctx context.Context, opts ...ListSessionsOpts) (sessions []any, nextCursor string, meta map[string]any, err error) {
-	if err := b.Boot(ctx); err != nil {
-		return nil, "", nil, err
-	}
-	params := map[string]any{}
+// ListSessions enriches Grok's local Build history with live state and task badges.
+func (b *Bridge) ListSessions(ctx context.Context, opts ...ListSessionsOpts) ([]any, string, map[string]any, error) {
+	var opt ListSessionsOpts
 	if len(opts) > 0 {
-		if opts[0].Cwd != "" {
-			params["cwd"] = opts[0].Cwd
-		}
-		if opts[0].Cursor != "" {
-			params["cursor"] = opts[0].Cursor
-		}
-		if len(opts[0].Meta) > 0 {
-			params[kMeta] = opts[0].Meta
-		}
+		opt = opts[0]
 	}
-	res, err := b.request(ctx, "session/list", params, 30*time.Second)
+	sessions, nextCursor, meta, err := b.sessionPage(ctx, opt)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	sessions, _ = res["sessions"].([]any)
-	// 分页游标：agent 可能回 camelCase `nextCursor` 或 snake_case
-	// `next_cursor`，两个都兼容；空串 = 没有更多页。
-	nextCursor, _ = res["nextCursor"].(string)
-	if nextCursor == "" {
-		nextCursor, _ = res["next_cursor"].(string)
-	}
-	// 响应 `_meta` 原样透传（仅非空才发，absent key ≠ off）。
-	meta, _ = res[kMeta].(map[string]any)
 
 	// Snapshot the live per-session state under the lock (cheap), then run
 	// the census file reads and the lsof probe OUTSIDE it: sessionTaskCensus
@@ -87,7 +57,7 @@ func (b *Bridge) ListSessions(ctx context.Context, opts ...ListSessionsOpts) (se
 			st.turnSeenAt = w.seenAt
 			st.turnKnown = true
 		}
-		if s := b.sessions[sid]; s != nil {
+		if s := b.sessions[sid]; s != nil && !s.unloaded {
 			state := s.public()
 			st.live = true
 			st.state = state.State()

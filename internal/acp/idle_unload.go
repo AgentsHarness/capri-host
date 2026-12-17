@@ -32,11 +32,9 @@ func (b *Bridge) residentCap() int {
 	return b.cfg.ResidentCap
 }
 
-// RunIdleUnload runs the LRU supervisor until ctx is done. A non-positive
-// cap (ResidentCap < 0, or RESIDENT_CAP=0) is a no-op. The first sweep
-// waits one interval so boot / last-session restore can settle.
+// RunIdleUnload shares one ticker between independent process and session limits.
 func (b *Bridge) RunIdleUnload(ctx context.Context) {
-	if b.residentCap() <= 0 {
+	if b.residentCap() <= 0 && b.cfg.GrokProcessIdleTimeout <= 0 {
 		return
 	}
 	ticker := time.NewTicker(idleUnloadSweepInterval)
@@ -46,6 +44,7 @@ func (b *Bridge) RunIdleUnload(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			b.sweepIdleProcess(ctx, time.Now())
 			if n := b.SweepIdleUnload(ctx); n > 0 {
 				log.Printf("[Capri-host] idle-unload: 卸掉 %d 个空闲会话（grok resident 上限 %d）", n, b.residentCap())
 			}
@@ -65,7 +64,7 @@ func (b *Bridge) SweepIdleUnload(ctx context.Context) int {
 		return 0
 	}
 	b.mu.Lock()
-	ready := (b.ready || b.bootOK) && b.stdin != nil
+	ready := (b.ready || b.bootOK) && b.stdin != nil && b.stopping == nil
 	b.mu.Unlock()
 	if !ready {
 		return 0
@@ -123,6 +122,10 @@ func (b *Bridge) SweepIdleUnload(ctx context.Context) int {
 func (b *Bridge) pinnedGoalSessionIDs() map[string]bool {
 	b.goal.mu.Lock()
 	defer b.goal.mu.Unlock()
+	return b.pinnedGoalSessionIDsLocked()
+}
+
+func (b *Bridge) pinnedGoalSessionIDsLocked() map[string]bool {
 	if len(b.goal.runs) == 0 {
 		return nil
 	}
@@ -166,8 +169,26 @@ func (b *Bridge) idleUnloadPoolLocked(goalSIDs map[string]bool) (resident int, u
 	return resident, unpinned
 }
 
+func hasRunningTask(tasks []any) bool {
+	for _, raw := range tasks {
+		if task, ok := raw.(map[string]any); ok && task["status"] == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SessionState) hasWork() bool {
+	return s.Busy || s.busyCount > 0 || s.AwaitingInput || s.compact != nil ||
+		s.historyWrite || s.switchingModel || s.loading > 0 || s.closing ||
+		len(s.liveTasks) != 0 || hasRunningTask(s.backgroundTasks)
+}
+
 func (b *Bridge) sessionPinnedLocked(id string, s *SessionState, goalSIDs map[string]bool) bool {
-	if s.Busy || s.AwaitingInput {
+	if s.hasWork() {
+		return true
+	}
+	if tools := b.liveTools[id]; tools != nil && len(tools.openCalls) > 0 {
 		return true
 	}
 	if w := b.turns[id]; w != nil && w.open {
@@ -199,7 +220,7 @@ func queueHoldsWork(q map[string]any) bool {
 			return true
 		}
 	}
-	for _, k := range []string{"entries", "items"} {
+	for _, k := range []string{"entries", "items", "queue"} {
 		if arr, ok := q[k].([]any); ok && len(arr) > 0 {
 			return true
 		}
@@ -219,6 +240,10 @@ func (b *Bridge) sessionHasLiveBg(cwd, sessionID string) bool {
 // the host row (keep listed, HasSession stays true). It refuses if the
 // session became pinned between pick and close.
 func (b *Bridge) unloadResident(ctx context.Context, sessionID string) error {
+	if err := b.pinProcess(ctx); err != nil {
+		return err
+	}
+	defer b.unpinProcess()
 	goalSIDs := b.pinnedGoalSessionIDs()
 	b.mu.Lock()
 	s := b.sessions[sessionID]
@@ -258,6 +283,8 @@ func (b *Bridge) markUnloadedLocked(sessionID string) {
 		return
 	}
 	s.unloaded = true
+	s.liveTasks = nil
+	s.backgroundTasks = nil
 	s.Busy = false
 	s.busyCount = 0
 	s.AwaitingInput = false

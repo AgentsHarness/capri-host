@@ -10,7 +10,7 @@ import (
 )
 
 // align_full_test.go — A 部分 wire 对齐（server 层）：initialize/authenticate
-// `_meta` 种子、session/cancel `_meta`、session/list + session/resume +
+// `_meta` 种子、session/cancel `_meta`、session/resume +
 // session/updates + workspaces/list 可选字段。全部经 fake agent
 // 录制 host→agent 请求逐键核对。
 
@@ -23,12 +23,9 @@ func TestInitializeCarriesMetaAndCaps(t *testing.T) {
 	t.Setenv("ACP_INIT_SYSTEM_PROMPT_OVERRIDE", "BE HELPFUL")
 	t.Setenv("ACP_INIT_MCP_APPS", "1")
 	t.Setenv("ACP_CAP_FS_NOTIFY", "true")
-	s, _ := newFakeAgentServer(t)
-
-	// 触发 boot（/api/sessions 会 ensureBooted）。
-	rec := postJSON(t, s, "/api/sessions", `{}`)
-	if rec.Code != 200 {
-		t.Fatalf("/api/sessions status = %d, body=%s", rec.Code, rec.Body.String())
+	_, b := newFakeAgentServer(t)
+	if err := b.Boot(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 
 	req := findRequest(t, readRecordedRequests(t, recordPath), "initialize")
@@ -84,11 +81,9 @@ func TestInitializeOmitsEnvSeedsWhenAbsent(t *testing.T) {
 	} {
 		t.Setenv(env, "")
 	}
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/sessions", `{}`)
-	if rec.Code != 200 {
-		t.Fatalf("/api/sessions status = %d", rec.Code)
+	_, b := newFakeAgentServer(t)
+	if err := b.Boot(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	req := findRequest(t, readRecordedRequests(t, recordPath), "initialize")
 	params, _ := req["params"].(map[string]any)
@@ -115,11 +110,9 @@ func TestAuthenticateCarriesEnvMeta(t *testing.T) {
 	t.Setenv("ACP_AUTH_USE_OAUTH", "true")
 	t.Setenv("ACP_AUTH_FORCE_INTERACTIVE", "1")
 	t.Setenv("ACP_AUTH_REQUEST_SEQ", "42")
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/sessions", `{}`)
-	if rec.Code != 200 {
-		t.Fatalf("/api/sessions status = %d", rec.Code)
+	_, b := newFakeAgentServer(t)
+	if err := b.Boot(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	req := findRequest(t, readRecordedRequests(t, recordPath), "authenticate")
 	params, _ := req["params"].(map[string]any)
@@ -211,25 +204,6 @@ func TestCancelOmitsMetaWhenAbsent(t *testing.T) {
 	params, _ := found["params"].(map[string]any)
 	if _, ok := params["_meta"]; ok {
 		t.Errorf("bare cancel must not carry _meta: %v", params)
-	}
-}
-
-// ── A5: POST /api/sessions 可选字段 ─────────────────────────────────
-
-func TestSessionsForwardsOpts(t *testing.T) {
-	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
-	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/sessions", `{"cwd":"/ws","cursor":"c1","meta":{"clientType":"pager"}}`)
-	if rec.Code != 200 {
-		t.Fatalf("/api/sessions status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	req := findRequest(t, readRecordedRequests(t, recordPath), "session/list")
-	params, _ := req["params"].(map[string]any)
-	want := map[string]any{"cwd": "/ws", "cursor": "c1", "_meta": map[string]any{"clientType": "pager"}}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("session/list params = %v, want %v", params, want)
 	}
 }
 

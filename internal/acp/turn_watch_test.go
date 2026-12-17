@@ -66,23 +66,6 @@ func statusOf(t *testing.T, sessions []any, sid string) map[string]any {
 	return nil
 }
 
-// runListSessions resolves the session/list the bridge writes with the
-// given agent-side rows.
-func runListSessions(t *testing.T, b *Bridge, w *recordingStdin, rows ...map[string]any) []any {
-	t.Helper()
-	sessions := make([]any, 0, len(rows))
-	for _, r := range rows {
-		sessions = append(sessions, r)
-	}
-	var got []any
-	runResolved(t, b, w, map[string]any{"sessions": sessions}, func() error {
-		var err error
-		got, _, _, err = b.ListSessions(context.Background())
-		return err
-	})
-	return got
-}
-
 // 观察腿的正题：host 的 prompt 计数因传输失败（超时）释放后，仍在流式输出
 // 的会话必须保持 busy；回合真正结束（turn_completed）才翻回 idle。
 func TestObservedTurnSurvivesPromptTimeout(t *testing.T) {
@@ -330,15 +313,16 @@ func TestAwaitingInputArmsObservedTurn(t *testing.T) {
 // roster 外的会话（agent 列表里有、本进程从未 create/load）此前被硬编码成
 // idle；现在按观察到的回合上报。
 func TestListSessionsObservedForUnrosteredSession(t *testing.T) {
-	b, w := metaReadyBridge(t)
-
+	b, _ := metaReadyBridge(t)
+	b.cfg.GrokHome = t.TempDir()
 	feedUpdate(t, b, "s2", "agent_message_chunk")
-
-	rows := []map[string]any{
-		{kSessionID: "s1", "cwd": "/ws"},
-		{kSessionID: "s2", "cwd": "/ws"},
+	for _, id := range []string{"s1", "s2"} {
+		writeCatalogSummary(t, b.grokHome(), "/ws", id, nil)
 	}
-	sessions := runListSessions(t, b, w, rows...)
+	sessions, _, _, err := b.ListSessions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	live := statusOf(t, sessions, "s1")
 	if live["state"] != "idle" || live["busy"] != false {

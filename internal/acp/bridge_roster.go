@@ -275,10 +275,10 @@ func (b *Bridge) Snapshot() Status {
 		AuthMeta:    authMeta,
 		SessionMeta: sessionMeta,
 		HostSnapshot: session.HostSnapshot{
-			// ready 对外的含义是「agent 可用」，与 idle_unload 的判据一致。
+			// Ready 表示可用。首次启动前和空闲停机后均能接收请求并按需启动。
 			// b.ready 只在会话建立/加载后置位，boot 完成但一台会话都没有时
 			// 恒为 false——只报它会让空机在客户端一直停在「连接中/启动中」。
-			Ready:           b.ready || b.bootOK,
+			Ready:           b.ready || b.bootOK || (b.standby && !b.booting && b.bootError == ""),
 			Busy:            busy,
 			Booting:         b.booting,
 			ReadySnapshot:   b.readySnapshotLocked(act),
@@ -396,6 +396,7 @@ func (b *Bridge) resetProcessRoster(reason string, expected *exec.Cmd) (string, 
 	b.stdin = nil
 	b.ready = false
 	b.bootOK = false
+	b.standby = false
 	b.agentInfo = nil
 	b.authMeta = nil
 	for _, s := range b.sessions {

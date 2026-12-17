@@ -69,17 +69,11 @@ const ACPHostFakeAgentModelsUpdate = "ACP_HOST_FAKE_AGENT_MODELS_UPDATE"
 // which fires during restore (before the load response).
 const ACPHostFakeAgentLoadNotif = "ACP_HOST_FAKE_AGENT_LOAD_NOTIF"
 
-// ACPHostFakeAgentPromptMeta / SessionNewMeta / SessionListCursor /
-// SessionListMeta / AuthMeta: JSON strings injected into the fake agent's
-// canned responses (`_meta` / pagination cursor) so tests can assert the
-// host's meta/cursor passthrough to the browser. Unset = the canned
-// response carries no such keys (absent key ≠ off).
+// Optional response metadata for HTTP passthrough tests.
 const (
-	ACPHostFakeAgentPromptMeta      = "ACP_HOST_FAKE_AGENT_PROMPT_META"
-	ACPHostFakeAgentSessionNewMeta  = "ACP_HOST_FAKE_AGENT_SESSION_NEW_META"
-	ACPHostFakeAgentSessionListCur  = "ACP_HOST_FAKE_AGENT_SESSION_LIST_CURSOR"
-	ACPHostFakeAgentSessionListMeta = "ACP_HOST_FAKE_AGENT_SESSION_LIST_META"
-	ACPHostFakeAgentAuthMeta        = "ACP_HOST_FAKE_AGENT_AUTH_META"
+	ACPHostFakeAgentPromptMeta     = "ACP_HOST_FAKE_AGENT_PROMPT_META"
+	ACPHostFakeAgentSessionNewMeta = "ACP_HOST_FAKE_AGENT_SESSION_NEW_META"
+	ACPHostFakeAgentAuthMeta       = "ACP_HOST_FAKE_AGENT_AUTH_META"
 	// ACPHostFakeAgentTasks (a JSON array of task snapshots) canned for
 	// x.ai/task/list, and ACPHostFakeAgentKillOutcome canned for
 	// x.ai/task/kill ("killed" | "already_exited" | "not_found") — the UI
@@ -113,20 +107,6 @@ func fakeAgentMeta(env string) map[string]any {
 		return nil
 	}
 	return m
-}
-
-// fakeAgentSessionRows 是 E2E 浏览器验证用的 canned 会话摘要行：指向临时
-// HOME 里预置的 sess-new 会话（updates.jsonl 由验证流程手工写入），FE
-// 侧边栏据此列出会话并可点击恢复。
-func fakeAgentSessionRows() []any {
-	return []any{map[string]any{
-		"info": map[string]any{
-			"id":  "sess-new",
-			"cwd": "/tmp",
-		},
-		"session_summary": "E2E 五轮会话",
-		"num_messages":    float64(15),
-	}}
 }
 
 // fakeMemoryTopicBody is the canned body of the topic note the /memory modal
@@ -305,21 +285,6 @@ func runFakeAgent() {
 				map[string]any{"name": "off", "enabled": false, "scope": "user", "path": "private", "body": "private"},
 				map[string]any{"name": "private", "user_invocable": false, "enabled": false},
 			}}}
-		case "_x.ai/session_summaries/workspace_list_recent":
-			// E2E 浏览器验证用：把预置在临时 HOME 里的会话暴露给 FE 侧边栏。
-			result = map[string]any{"result": fakeAgentSessionRows()}
-		case "_x.ai/session_summaries/workspace_list":
-			result = map[string]any{"result": map[string]any{
-				"all_sessions": map[string]any{"/tmp": fakeAgentSessionRows()},
-			}}
-		case "session/list":
-			result = map[string]any{"sessions": []any{}}
-			if v := os.Getenv(ACPHostFakeAgentSessionListCur); v != "" {
-				result["nextCursor"] = v
-			}
-			if m := fakeAgentMeta(ACPHostFakeAgentSessionListMeta); m != nil {
-				result["_meta"] = m
-			}
 		case "session/prompt":
 			if d := os.Getenv(ACPHostFakeAgentPromptDelayMs); d != "" {
 				if ms, err := strconv.Atoi(d); err == nil && ms > 0 {
@@ -527,6 +492,7 @@ func newFakeAgentServer(t *testing.T) (*Server, *acp.Bridge) {
 	t.Setenv(ACPHostFakeAgentEnv, "1")
 	b := acp.NewBridge(acp.GrokConfig{
 		Bin:             os.Args[0],
+		GrokHome:        t.TempDir(),
 		HostID:          "h",
 		HostName:        "host",
 		LastSessionFile: filepath.Join(t.TempDir(), "last-session.json"),

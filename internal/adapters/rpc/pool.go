@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -26,11 +27,11 @@ type Driver struct {
 	peers  map[string]*peer
 	images bool
 
-	archive      archiveClient
-	previewMu    sync.Mutex
-	previewAt    time.Time
-	preview      capri.ModelCatalog
-	previewModes capri.RuntimeModes
+	archiveClosed atomic.Bool
+	previewMu     sync.Mutex
+	previewAt     time.Time
+	preview       capri.ModelCatalog
+	previewModes  capri.RuntimeModes
 }
 
 type peer struct {

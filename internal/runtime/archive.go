@@ -93,7 +93,7 @@ func (manager *Manager) scanArchivesLocked(notify bool) chan struct{} {
 }
 
 // Poll only after a catalog was requested. Foregrounding the web app starts
-// a new observation window, so idle Hosts do not launch CLI processes.
+// a new observation window, so idle Hosts can stop scanning native storage.
 func (manager *Manager) watchArchives(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()

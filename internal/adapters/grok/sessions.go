@@ -256,11 +256,16 @@ func (d *Driver) handleSessionRehydrate(ctx context.Context, req protocol.Extens
 	return d.xaiCall(ctx, "x.ai/session/rehydrate", params)
 }
 
+func (d *Driver) handleRosterList(ctx context.Context, _ protocol.ExtensionRequest) (map[string]any, error) {
+	result, err := d.RosterList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "result": result}, nil
+}
+
 // ── 会话摘要（x.ai/session_summaries/*）───────────────────────────────
 
-// handleSessionSummariesSessionList — POST /api/extensions/grok/session-summaries/session-list
-// {workspaceDirectory} → x.ai/session_summaries/session_list
-// {workspace_directory}（SNAKE_CASE — 结构体无 rename 属性）。
 func (d *Driver) handleSessionSummariesSessionList(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	var body struct {
 		WorkspaceDirectory string `json:"workspaceDirectory"`
@@ -271,7 +276,9 @@ func (d *Driver) handleSessionSummariesSessionList(ctx context.Context, req prot
 	if body.WorkspaceDirectory == "" {
 		return nil, badRequest("需要 workspaceDirectory")
 	}
-	return d.xaiCall(ctx, "x.ai/session_summaries/session_list", map[string]any{
-		"workspace_directory": body.WorkspaceDirectory,
-	})
+	rows, err := d.SessionSummaries(ctx, body.WorkspaceDirectory)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "result": map[string]any{"session_summaries": rows}}, nil
 }

@@ -22,9 +22,10 @@ import (
 // methods return an object, but workspace_list_recent returns a bare
 // array — coercing it to a map would swallow the data into {}.
 func (b *Bridge) XaiCall(ctx context.Context, method string, params map[string]any) (any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -63,9 +64,10 @@ func (b *Bridge) XaiCall(ctx context.Context, method string, params map[string]a
 // agent's authoritative state comes back via its re-broadcasts (e.g. queue
 // → x.ai/queue/changed).
 func (b *Bridge) XaiNotify(ctx context.Context, method string, params map[string]any) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -122,9 +124,10 @@ func (b *Bridge) RenameSession(ctx context.Context, sid, title string) (map[stri
 	if sid == "" {
 		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	res, err := b.request(ctx, "_x.ai/session/rename", map[string]any{
 		kSessionID: sid,
 		kTitle:     title,
@@ -147,12 +150,11 @@ func (b *Bridge) RenameSession(ctx context.Context, sid, title string) (map[stri
 // Recap calls x.ai/recap: {sessionId, auto} — triggers a session recap.
 // Empty sessionId resolves to the active session (404 when none is active).
 func (b *Bridge) Recap(ctx context.Context, sessionID string, auto bool) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/recap", map[string]any{
 		kSessionID: sessionID,
 		"auto":     auto,
@@ -164,9 +166,10 @@ func (b *Bridge) SubagentCancel(ctx context.Context, sessionID, subagentID strin
 	if sessionID == "" {
 		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/subagent/cancel", map[string]any{
 		kSessionID:   sessionID,
 		"subagentId": subagentID,
@@ -182,9 +185,10 @@ func (b *Bridge) TaskKill(ctx context.Context, sessionID, taskID, source string)
 	if sessionID == "" {
 		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	params := map[string]any{
 		kSessionID: sessionID,
 		"taskId":   taskID,
@@ -202,17 +206,19 @@ func (b *Bridge) TaskList(ctx context.Context, sessionID string) (map[string]any
 	if sessionID == "" {
 		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
 	}
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/task/list", map[string]any{kSessionID: sessionID}, 30*time.Second)
 }
 
 // SessionDelete allows time for native worktree cleanup.
 func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	release, err := b.reserveClose(sessionID)
 	if err != nil {
 		return nil, err
@@ -235,9 +241,10 @@ func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[strin
 // SchedulerDelete calls x.ai/scheduler/delete: {sessionId, taskId} — stops
 // a scheduled task (sessionId defaults to the active one).
 func (b *Bridge) SchedulerDelete(ctx context.Context, sessionID, taskID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	b.mu.Lock()
 	act := b.activeSessionLocked()
 	if sessionID == "" && act != nil {

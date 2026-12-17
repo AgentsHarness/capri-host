@@ -11,9 +11,7 @@ import (
 // A history cursor belongs to the native server. Never resume partway through
 // a failed read using a different paging mode or a caller-supplied offset.
 func codexHistoryPages(ctx context.Context, client *stdio.Client, method string, params object) ([]object, error) {
-	if method != "thread/list" {
-		params["sortDirection"] = "asc"
-	}
+	params["sortDirection"] = "asc"
 	params["limit"] = 50
 	var rows []object
 	seen := map[string]bool{}
@@ -45,8 +43,8 @@ func codexHistoryPages(ctx context.Context, client *stdio.Client, method string,
 	}
 }
 
-// Both native replay and the branch picker use this chronological view. A
-// legacy or not-yet-materialized thread may reject the first paged request.
+// Branch operations need the live server’s chronological view. Legacy
+// threads may reject the first paged request.
 func codexTurns(ctx context.Context, client *stdio.Client, id string) ([]object, error) {
 	if id == "" {
 		return nil, protocol.ErrInvalid

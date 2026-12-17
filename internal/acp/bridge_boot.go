@@ -22,7 +22,11 @@ import (
 // auto-create a new conversation. Sessions are created on demand: the
 // first prompt (Prompt), or explicitly via NewSession / session/new.
 func (b *Bridge) Boot(ctx context.Context) error {
-	return b.ensureBooted(ctx)
+	if err := b.acquireProcess(ctx); err != nil {
+		return err
+	}
+	b.unpinProcess()
+	return nil
 }
 
 // ensureBooted starts the grok agent process (if needed) and completes
@@ -169,6 +173,7 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 	// from createSession / LoadSession when one becomes active.
 	b.mu.Lock()
 	b.bootOK = true
+	b.idleSince = time.Now()
 	var ready Event
 	if len(b.sessions) == 0 {
 		ready = b.readySnapshotLocked(nil).Event()
@@ -373,9 +378,11 @@ func (b *Bridge) ensureProcess() error {
 	b.stdin = stdin
 	b.cancelRd = cancelRd
 	b.agentStartedAt = time.Now().UnixMilli()
-	// Fresh agent process: its in-memory permission mode is the default
-	// ask (the agent never persists it), so the host's mirror resets too.
-	b.permMode = "ask"
+	// An idle stop preserves permission intent for the next attach.
+	if !b.standby || b.permMode == "" {
+		b.permMode = "ask"
+	}
+	b.standby = false
 	b.mu.Unlock()
 
 	go b.readStdout(rdCtx, stdout)
@@ -396,6 +403,17 @@ func (b *Bridge) waitProcess(cmd *exec.Cmd) {
 	}
 	b.mu.Lock()
 	same := b.cmd == cmd
+	if same && b.stopping != nil {
+		b.finishIdleStopLocked()
+		b.mu.Unlock()
+		log.Printf("[Capri-host] idle grok process exited (pid=%d, code=%d)", cmd.Process.Pid, code)
+		return
+	}
+	// Do not admit an idle stop in the gap before the crash reset takes
+	// agentMessageMu. There would be no remaining Wait to close stopping.
+	if same {
+		b.stdin = nil
+	}
 	b.mu.Unlock()
 	if !same {
 		// 进程已被外部清理取代（host 不再主动 killProcess，此分支仅
@@ -440,6 +458,9 @@ func (b *Bridge) readStdout(ctx context.Context, r io.Reader) {
 		default:
 		}
 		line, err := br.ReadBytes('\n')
+		if ctx.Err() != nil {
+			return
+		}
 		if len(line) > maxLineBytes {
 			log.Printf("[Capri-host] stdout 单行超过 %dMB 上限（%d 字节），agent 输出通道已损坏", maxLineBytes>>20, len(line))
 			b.failAllPending(fmt.Errorf("agent 输出通道已损坏: 单行 %d 字节超上限", len(line)))

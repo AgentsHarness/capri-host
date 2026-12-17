@@ -85,6 +85,10 @@ func supplementalSkills(rows []any, hasCatalog bool) []protocol.Command {
 }
 
 func (b *Bridge) CommandCatalog(ctx context.Context, id string, includeSkills bool) ([]protocol.Command, error) {
+	if err := b.pinProcess(ctx); err != nil {
+		return nil, err
+	}
+	defer b.unpinProcess()
 	b.mu.Lock()
 	s := b.sessions[id]
 	if s == nil {
@@ -103,7 +107,7 @@ func (b *Bridge) CommandCatalog(ctx context.Context, id string, includeSkills bo
 	read := previous.read
 	b.mu.Unlock()
 	if unloaded {
-		if _, err := b.LoadSession(ctx, id, cwd); err != nil {
+		if err := b.ensureResident(ctx, id); err != nil {
 			return nil, err
 		}
 	}

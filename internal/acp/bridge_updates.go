@@ -2,9 +2,32 @@ package acp
 
 import (
 	"strings"
+	"time"
 
 	"github.com/AgentsHarness/capri-hub/wire/events"
 )
+
+// Track live task deltas until the next complete background_tasks snapshot.
+// Older Grok versions can emit only the individual start / finish events.
+func (b *Bridge) observeTask(sid, kind string, fields map[string]any) {
+	snapshot, _ := pick([]map[string]any{fields}, "task_snapshot", "taskSnapshot").(map[string]any)
+	id, _ := pick([]map[string]any{snapshot, fields}, "task_id", "taskId").(string)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.idleSince = time.Now()
+	s := b.sessions[sid]
+	if s == nil || id == "" {
+		return
+	}
+	if kind == taskEventCompleted {
+		delete(s.liveTasks, id)
+		return
+	}
+	if s.liveTasks == nil {
+		s.liveTasks = make(map[string]bool)
+	}
+	s.liveTasks[id] = true
+}
 
 // dispatchSessionUpdateKind routes one sessionUpdate `update` to its typed
 // events. Returns whether the kind is modeled (handled): true → the caller
@@ -256,9 +279,14 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		}
 		b.mu.Lock()
 		if s := b.sessions[sid]; s != nil {
+			if !replay && (len(s.liveTasks) > 0 || hasRunningTask(rawTasks) || hasRunningTask(s.backgroundTasks)) {
+				b.idleSince = time.Now()
+			}
 			s.backgroundTasks = rawTasks
 			if update["truncated"] == true {
 				s.backgroundTasks = nil
+			} else if !replay && rawTasks != nil {
+				s.liveTasks = nil
 			}
 		}
 		b.mu.Unlock()
@@ -273,6 +301,9 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		b.Broadcast(tag(ev))
 		return true
 	case "task_backgrounded", "task_completed", "monitor_event":
+		if !replay && kind != taskEventMonitor {
+			b.observeTask(sid, kind, update)
+		}
 		// 形状与其它 kind typed 事件统一：{type, update, sessionId}
 		// （update = 原始 update 对象）。x.ai standalone 通知通道
 		// （x.ai/task_backgrounded / x.ai/task_completed /
@@ -488,10 +519,12 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 				}
 			}
 		}
-	case "x.ai/task_backgrounded":
-		b.Broadcast(withSid(Event{kType: "task_backgrounded", kParams: params}))
-	case "x.ai/task_completed":
-		b.Broadcast(withSid(Event{kType: "task_completed", kParams: params}))
+	case "x.ai/task_backgrounded", "x.ai/task_completed":
+		kind := strings.TrimPrefix(method, "x.ai/")
+		if !replay {
+			b.observeTask(sid, kind, params)
+		}
+		b.Broadcast(withSid(Event{kType: kind, kParams: params}))
 	case "x.ai/monitor_event":
 		b.Broadcast(withSid(Event{kType: "monitor_event", kParams: params}))
 	case "x.ai/git_head_changed":
@@ -574,6 +607,9 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 				b.queueRevision++
 				snap["queueRevision"] = b.queueRevision
 				params = cloneAny(snap).(map[string]any)
+				if queueHoldsWork(snap) || queueHoldsWork(b.queueSnapshots[sid]) {
+					b.idleSince = time.Now()
+				}
 				b.queueSnapshots[sid] = snap
 				for id, version := range b.queueEdits[sid] {
 					if v, found := nativeQueueVersion(snap, id); !found || v != version {

@@ -354,6 +354,7 @@ func TestSetModePermissionModeNotification(t *testing.T) {
 	notifPath := filepath.Join(t.TempDir(), "notifs.jsonl")
 	t.Setenv(ACPHostFakeAgentRecordNotifs, notifPath)
 	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 

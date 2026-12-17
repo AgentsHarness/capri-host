@@ -74,7 +74,7 @@ enabled = false
   disabled: true
 `)
 	driver := &rpc.Driver{Kind: kind, Bin: filepath.Join(dir, "cli"), Env: []string{
-		"RPC_HOME=" + dir, "RPC_BIN=" + bin, "RPC_BIN_DIR=" + filepath.Dir(bin),
+		"CODEX_HOME=" + dir, "DSH_HOME=" + dir, "RPC_HOME=" + dir, "RPC_BIN=" + bin, "RPC_BIN_DIR=" + filepath.Dir(bin),
 	}}
 	return driver, dir
 }

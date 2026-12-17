@@ -9,13 +9,6 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-func (b *Bridge) WorkspaceSummaries(ctx context.Context, limit *int) (any, error) {
-	if limit != nil {
-		return b.XaiCall(ctx, "x.ai/session_summaries/workspace_list_recent", map[string]any{"limit": *limit})
-	}
-	return b.XaiCall(ctx, "x.ai/session_summaries/workspace_list", map[string]any{})
-}
-
 // SessionExtensions binds the provider's typed operations at construction.
 // Never take an ACP method or a native session ID from the action payload.
 func (b *Bridge) SessionExtensions() []protocol.Extension {

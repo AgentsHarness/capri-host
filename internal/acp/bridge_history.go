@@ -366,9 +366,10 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 			return UpdatesPage{}, err
 		}
 	}
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return UpdatesPage{}, err
 	}
+	defer b.unpinProcess()
 	params := map[string]any{kSessionID: sessionID, "cwd": cwd}
 	{
 		if o.Offset != nil {
@@ -440,9 +441,10 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 // the `.git/grok-worktree-source` back-pointer for standalone clones, then
 // `rev-parse --git-dir` vs `--git-common-dir` for linked worktrees.
 func (b *Bridge) GitInfo(ctx context.Context, sessionID, cwd string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	out := map[string]any{"branch": "", "isWorktree": false, "mainRepo": ""}
 	// GitInfoRequest is camelCase on the wire: {sessionId?, gitRoot?}.
 	// The response is an ExtMethodResult envelope {"result": GitInfoData,

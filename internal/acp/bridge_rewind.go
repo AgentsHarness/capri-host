@@ -21,9 +21,10 @@ func (b *Bridge) rewindPoints(ctx context.Context, source protocol.HistorySource
 	if !resident {
 		return nil, fmt.Errorf("%w，请先重新打开会话", protocol.ErrConflict)
 	}
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	raw, err := b.request(ctx, "_x.ai/rewind/points", map[string]any{kSessionID: source.ID}, 60*time.Second)
 	if err != nil {
 		return nil, err

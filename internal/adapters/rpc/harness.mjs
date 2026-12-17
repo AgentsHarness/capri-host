@@ -6,7 +6,6 @@ import { pathToFileURL } from 'node:url'
 
 import { activity, watchActivity } from './harness_activity.mjs'
 import { commands, skills, commandInput, runCommand, watchCommands, modelInfo } from './harness_commands.mjs'
-import { archive } from './harness_archive.mjs'
 import { branch } from './harness_branch.mjs'
 import { catalog } from './harness_catalog.mjs'
 import { registerSteering } from './harness_steer.mjs'
@@ -89,7 +88,6 @@ function watchApprovals(ctx) {
 }
 
 async function dispatch(ctx, method, params, input, active, send, steer) {
-  if (method.startsWith('_capri/archive/')) return archive(ctx, method, params)
   const agent = ctx.agents.get(params.sessionId)
   if (!agent || agent.session.header.origin === 'subagent') throw new Error('会话不可用')
   if (method === '_capri/steer' || method === '_capri/clearQueue') return steer(agent, method, params)

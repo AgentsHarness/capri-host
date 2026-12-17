@@ -19,15 +19,31 @@ func (b *Bridge) resolveSessionID(sessionID string) string {
 	return sessionID
 }
 
+// Session-scoped commands require a resident actor as well as a live pipe.
+func (b *Bridge) acquireSession(ctx context.Context, id string) (string, error) {
+	if err := b.acquireProcess(ctx); err != nil {
+		return "", err
+	}
+	id = b.resolveSessionID(id)
+	if id == "" {
+		b.unpinProcess()
+		return "", &HTTPError{Code: 404, Msg: "暂无活动会话"}
+	}
+	if err := b.ensureResident(ctx, id); err != nil {
+		b.unpinProcess()
+		return "", err
+	}
+	return id, nil
+}
+
 // Billing calls x.ai/billing: {sessionId} → account billing/quota info
 // (sessionId defaults to the active session).
 func (b *Bridge) Billing(ctx context.Context, sessionID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/billing", map[string]any{
 		kSessionID: sessionID,
 	}, 30*time.Second)
@@ -41,12 +57,11 @@ func (b *Bridge) Billing(ctx context.Context, sessionID string) (map[string]any,
 // the pager's own /flush waits for the same reply without a deadline. A 30s
 // cap returned "memory flush 超时" while the flush was still running.
 func (b *Bridge) MemoryFlush(ctx context.Context, sessionID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/memory/flush", map[string]any{
 		kSessionIDS: sessionID,
 	}, 0)
@@ -59,12 +74,11 @@ func (b *Bridge) MemoryFlush(ctx context.Context, sessionID string) (map[string]
 // No host deadline, same as flush/dream: the rewrite is an LLM call and the
 // pager runs it through the same no-deadline memory command helper.
 func (b *Bridge) MemoryRewrite(ctx context.Context, sessionID, rawText, contextSummary string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/memory/rewrite", map[string]any{
 		kSessionID:       sessionID,
 		"rawText":        rawText,
@@ -77,12 +91,11 @@ func (b *Bridge) MemoryRewrite(ctx context.Context, sessionID, rawText, contextS
 // The agent's request struct is camelCase here — unlike flush/dream — so the
 // host must send `sessionId`, not `session_id`.
 func (b *Bridge) MemoryList(ctx context.Context, sessionID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/memory/list", map[string]any{
 		kSessionID: sessionID,
 	}, 30*time.Second)
@@ -94,12 +107,11 @@ func (b *Bridge) MemoryList(ctx context.Context, sessionID string) (map[string]a
 // a default), so it is a plain bool here and the HTTP layer rejects a body
 // that omits it.
 func (b *Bridge) MemoryToggle(ctx context.Context, sessionID string, enabled bool) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/memory/toggle", map[string]any{
 		kSessionID: sessionID,
 		"enabled":  enabled,
@@ -113,12 +125,11 @@ func (b *Bridge) MemoryToggle(ctx context.Context, sessionID string, enabled boo
 // No host deadline, same as MemoryFlush: consolidation is model work and the
 // pager waits for it without a cap.
 func (b *Bridge) MemoryDream(ctx context.Context, sessionID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/memory/dream", map[string]any{
 		kSessionIDS: sessionID,
 	}, 0)
@@ -131,12 +142,11 @@ func (b *Bridge) MemoryDream(ctx context.Context, sessionID string) (map[string]
 // (the pager does the same in views/memory_modal.rs). camelCase, unlike
 // flush/dream.
 func (b *Bridge) MemoryForget(ctx context.Context, sessionID, path, expectedContentHash string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/memory/forget", map[string]any{
 		kSessionID:            sessionID,
 		"path":                path,
@@ -151,12 +161,11 @@ func (b *Bridge) MemoryForget(ctx context.Context, sessionID, path, expectedCont
 // JSON-RPC id and returns a bare ok — the frontend applies its local
 // desired state. SessionId defaults to the active session.
 func (b *Bridge) TogglePlanMode(ctx context.Context, sessionID string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if sessionID = b.resolveSessionID(sessionID); sessionID == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	res, err := b.XaiNotify(ctx, "x.ai/toggle_plan_mode", map[string]any{kSessionID: sessionID})
 	if err != nil {
 		return nil, err
@@ -213,9 +222,10 @@ func (b *Bridge) PermissionsReset(ctx context.Context, sessionID string) (map[st
 // together. 'normal' maps to the agent's 'ask' canonical; the
 // unknown-id fallback is 'ask' too, so a stale frontend never dead-ends.
 func (b *Bridge) SetPermissionMode(ctx context.Context, mode string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.pinProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	params := map[string]any{"yolo_mode": false, "auto_mode": false}
 	switch mode {
 	case "auto":
@@ -227,14 +237,24 @@ func (b *Bridge) SetPermissionMode(ctx context.Context, mode string) (map[string
 	default: // normal / ask / anything unknown → 普通（ask）模式
 		params["permission_mode"] = "ask"
 	}
-	if err := b.write(map[string]any{
-		kJSONRPC: "2.0",
-		kMethod:  "_x.ai/yolo_mode_changed",
-		kParams:  params,
-	}); err != nil {
-		return nil, err
+	// Reconnecting clients may reseed permissions before the first actor exists.
+	// Commit under the boot lock so a concurrent attach sees the new seed.
+	permission := permissionModeFromParams(params)
+	b.mu.Lock()
+	cold := b.standby && !b.booting && b.bootError == ""
+	if cold {
+		b.recordPermissionModeLocked(permission)
 	}
-	b.recordPermissionMode(permissionModeFromParams(params))
+	b.mu.Unlock()
+	if !cold {
+		if err := b.ensureBooted(ctx); err != nil {
+			return nil, err
+		}
+		if err := b.write(map[string]any{kJSONRPC: "2.0", kMethod: "_x.ai/yolo_mode_changed", kParams: params}); err != nil {
+			return nil, err
+		}
+		b.recordPermissionMode(permission)
+	}
 	// Broadcast to all connected FE clients so every tab/device converges
 	// immediately (the agent notification is fire-and-forget and does not echo).
 	b.Broadcast(Event{kType: "yolo_mode_changed", kParams: params})
@@ -268,18 +288,23 @@ func permissionModeFromParams(params map[string]any) string {
 // This is the host's process-global view of the agent's permission mode:
 // it is written on every client-initiated toggle AND on every agent echo
 // (agent-internal changes, e.g. /yolo, the enable-always-approve option),
-// and reset to "ask" whenever the agent process is (re)spawned — the
-// agent's permission state lives in its process memory only.
+// and re-applied on attach after a process idle stop.
 func (b *Bridge) recordPermissionMode(mode string) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.recordPermissionModeLocked(mode)
+}
+
+func (b *Bridge) recordPermissionModeLocked(mode string) {
 	b.permMode = mode
 	b.permRevision++
 	for _, s := range b.sessions {
 		if !s.unloaded {
 			s.permissionMode = mode
+		} else if s.restorePermission != "" {
+			s.restorePermission = mode
 		}
 	}
-	b.mu.Unlock()
 }
 
 // MCPList calls x.ai/mcp/list: {sessionId?} → the agent's MCP server
@@ -288,11 +313,15 @@ func (b *Bridge) recordPermissionMode(mode string) {
 // absence of an active session is not an error (the agent returns the
 // bare catalog).
 func (b *Bridge) MCPList(ctx context.Context) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	if err := b.acquireProcess(ctx); err != nil {
 		return nil, err
 	}
+	defer b.unpinProcess()
 	params := map[string]any{}
 	if sid := b.resolveSessionID(""); sid != "" {
+		if err := b.ensureResident(ctx, sid); err != nil {
+			return nil, err
+		}
 		params[kSessionID] = sid
 	}
 	return b.request(ctx, "_x.ai/mcp/list", params, 30*time.Second)
@@ -303,13 +332,11 @@ func (b *Bridge) MCPList(ctx context.Context) (map[string]any, error) {
 // snake_case with `session_id`/`server_name` required, so the host resolves
 // the active session and translates the frontend's `{name, enabled}` body.
 func (b *Bridge) MCPToggle(ctx context.Context, name string, enabled bool) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sid, err := b.acquireSession(ctx, "")
+	if err != nil {
 		return nil, err
 	}
-	sid := b.resolveSessionID("")
-	if sid == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/mcp/toggle", map[string]any{
 		kSessionIDS:   sid,
 		"server_name": name,
@@ -323,13 +350,11 @@ func (b *Bridge) MCPToggle(ctx context.Context, name string, enabled bool) (map[
 // object; `name` becomes `server_name`. Config keys are passed through
 // verbatim.
 func (b *Bridge) MCPUpsert(ctx context.Context, server map[string]any) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sid, err := b.acquireSession(ctx, "")
+	if err != nil {
 		return nil, err
 	}
-	sid := b.resolveSessionID("")
-	if sid == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	serverName, _ := server["name"].(string)
 	params := make(map[string]any, len(server)+1)
 	params[kSessionIDS] = sid
@@ -346,13 +371,11 @@ func (b *Bridge) MCPUpsert(ctx context.Context, server map[string]any) (map[stri
 // MCPDelete calls x.ai/mcp/delete: {session_id, server_name} — removes one
 // MCP server. Same snake_case contract as MCPToggle.
 func (b *Bridge) MCPDelete(ctx context.Context, name string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sid, err := b.acquireSession(ctx, "")
+	if err != nil {
 		return nil, err
 	}
-	sid := b.resolveSessionID("")
-	if sid == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/mcp/delete", map[string]any{
 		kSessionIDS:   sid,
 		"server_name": name,
@@ -362,13 +385,11 @@ func (b *Bridge) MCPDelete(ctx context.Context, name string) (map[string]any, er
 // MCPAuthTrigger calls x.ai/mcp/auth_trigger: {session_id, server_name} —
 // starts the OAuth flow for one MCP server. Same snake_case contract.
 func (b *Bridge) MCPAuthTrigger(ctx context.Context, name string) (map[string]any, error) {
-	if err := b.Boot(ctx); err != nil {
+	sid, err := b.acquireSession(ctx, "")
+	if err != nil {
 		return nil, err
 	}
-	sid := b.resolveSessionID("")
-	if sid == "" {
-		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
-	}
+	defer b.unpinProcess()
 	return b.request(ctx, "_x.ai/mcp/auth_trigger", map[string]any{
 		kSessionIDS:   sid,
 		"server_name": name,

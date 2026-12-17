@@ -13,46 +13,79 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
-// The app-server's turn pages omit billing. Read only the rollout belonging
-// to the already authenticated thread, under this app-server's own Codex home.
-func codexRollout(thread object) (*os.File, int64, error) {
+// Open only a native, local rollout. Codex compresses old JSONL logs in
+// place, retaining the original path in the thread index.
+func codexRollout(thread object) (io.Reader, func(), error) {
 	home, path, id := stdio.Text(thread["archiveHome"]), stdio.Text(thread["path"]), stdio.Text(thread["id"])
 	if id == "" || !filepath.IsAbs(home) || !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return nil, 0, protocol.ErrInvalid
+		return nil, nil, protocol.ErrInvalid
 	}
-	rel, err := filepath.Rel(filepath.Join(home, "sessions"), path)
+	folder := "sessions"
+	if thread["historyBase"] == true && filepath.Dir(path) == filepath.Join(home, "archived_sessions") {
+		folder = "archived_sessions"
+	}
+	suffix := "-" + id
+	if rollout := stdio.Text(thread["rolloutID"]); rollout != "" && rollout != id {
+		suffix += "_" + rollout
+	} else if _, rollout, ok := strings.Cut(strings.TrimSuffix(filepath.Base(path), ".jsonl"), suffix+"_"); ok && rollout != "" {
+		// Rewind creates a new immutable rollout for the same logical thread.
+		suffix += "_" + rollout
+	}
+	rel, err := filepath.Rel(filepath.Join(home, folder), path)
+	// The CLI may have recorded either spelling of a symlinked home, e.g.
+	// /var and /private/var. Keep file access confined to the opened root.
+	if err == nil && !filepath.IsLocal(rel) {
+		if dir, e := filepath.EvalSymlinks(filepath.Dir(path)); e == nil {
+			rel, err = filepath.Rel(filepath.Join(home, folder), filepath.Join(dir, filepath.Base(path)))
+		}
+	}
 	if err != nil || !filepath.IsLocal(rel) ||
-		!strings.HasPrefix(filepath.Base(rel), "rollout-") || !strings.HasSuffix(filepath.Base(rel), "-"+id+".jsonl") {
-		return nil, 0, protocol.ErrInvalid
+		!strings.HasPrefix(filepath.Base(rel), "rollout-") || !strings.HasSuffix(filepath.Base(rel), suffix+".jsonl") {
+		return nil, nil, protocol.ErrInvalid
 	}
 	base, err := os.OpenRoot(home)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	defer base.Close()
-	info, err := base.Lstat("sessions")
+	info, err := base.Lstat(folder)
 	if err != nil || !info.IsDir() {
-		return nil, 0, protocol.ErrInvalid
+		return nil, nil, protocol.ErrInvalid
 	}
-	root, err := base.OpenRoot("sessions")
+	root, err := base.OpenRoot(folder)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	defer root.Close()
 	info, err = root.Lstat(rel)
+	compressed := os.IsNotExist(err)
+	if compressed {
+		rel += ".zst"
+		info, err = root.Lstat(rel)
+	}
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, 0, protocol.ErrInvalid
+		return nil, nil, protocol.ErrInvalid
 	}
 	file, err := root.Open(rel)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	current, err := file.Stat()
 	if err != nil || !os.SameFile(info, current) {
 		file.Close()
-		return nil, 0, protocol.ErrConflict
+		return nil, nil, protocol.ErrConflict
 	}
-	return file, current.Size(), nil
+	src := io.LimitReader(file, current.Size())
+	closeFile := func() { file.Close() }
+	if !compressed {
+		return src, closeFile, nil
+	}
+	reader, err := readZstd(src)
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return reader, func() { reader.Close(); file.Close() }, nil
 }
 
 type rolloutTurn struct {
@@ -79,12 +112,12 @@ func codexArchiveUsage(ctx context.Context, thread object, turns []object) {
 	if ctx.Err() != nil {
 		return
 	}
-	file, size, err := codexRollout(thread)
+	file, closeFile, err := codexRollout(thread)
 	if err != nil {
 		return
 	}
-	defer file.Close()
-	if !scanCodexUsage(ctx, io.LimitReader(file, size), thread, bills) {
+	defer closeFile()
+	if !scanCodexUsage(ctx, file, thread, bills) {
 		return
 	}
 	for _, turn := range turns {

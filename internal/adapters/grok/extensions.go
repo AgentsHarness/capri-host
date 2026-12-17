@@ -20,7 +20,7 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 	}
 	return []protocol.ProviderAction{
 		{Path: capri.GrokSessionSearchPath, Capability: capri.GrokHistorySearch, Run: d.handleSessionSearch},
-		{Path: capri.GrokSessionsListPath, Capability: capri.GrokSessions, Run: d.xaiNoArgs("x.ai/sessions/list")},
+		{Path: capri.GrokSessionsListPath, Capability: capri.GrokSessions, Run: d.handleRosterList},
 		{Path: capri.GrokPromptHistoryPath, Capability: capri.GrokSessions, Run: d.handlePromptHistory},
 		{Path: capri.GrokBtwPath, Capability: capri.GrokBtw, SessionRequired: true, Run: d.handleBtw},
 		{Path: capri.GrokWorkspacesListPath, Capability: capri.GrokSessions, Run: d.handleWorkspacesList},

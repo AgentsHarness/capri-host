@@ -49,6 +49,8 @@ type SessionState struct {
 	// Last permission known for this resident actor, from its attach seed or
 	// a later client-wide toggle. Empty when the agent chose its own default.
 	permissionMode string
+	// Preserved only for an actor evicted by a whole-process idle stop.
+	restorePermission string
 
 	// sessionMeta: the `_meta` from the latest session/new | session/load |
 	// session/resume response, exposed only through Status.SessionMeta.
@@ -66,6 +68,8 @@ type SessionState struct {
 	// backgroundTasks: latest snapshot from SessionUpdate::BackgroundTasks;
 	// authoritative replacement for on-disk file scanning / lsof probe.
 	backgroundTasks []any
+	// Incremental task events can precede a full snapshot or its disk flush.
+	liveTasks map[string]bool
 
 	// busyCount: session/prompt turns currently in flight for this session.
 	// Concurrent prompts are forwarded — the agent (xai-grok-shell) queues
@@ -86,8 +90,9 @@ type SessionState struct {
 	// session/list still shows it as idle and a later load/prompt can
 	// session/load it back. Zero value (false) = still resident. Not
 	// serialized.
-	unloaded bool
-	done     chan struct{} // lazily allocated for the lifetime of this roster entry
+	unloaded  bool
+	restoring chan struct{}
+	done      chan struct{} // lazily allocated for the lifetime of this roster entry
 }
 
 // observedTurn is one Bridge.turns entry: whether the agent is working on a

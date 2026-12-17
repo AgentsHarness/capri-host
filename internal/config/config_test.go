@@ -3,6 +3,7 @@ package config
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func isolateConfig(t *testing.T) string {
@@ -12,6 +13,19 @@ func isolateConfig(t *testing.T) string {
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
 	return dir
+}
+
+func TestGrokProcessIdleTimeout(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("RESIDENT_CAP", "0")
+	for raw, want := range map[string]time.Duration{
+		"": 15 * time.Minute, "0": 0, " 2m30s ": 150 * time.Second, "-1m": 15 * time.Minute, "bad": 15 * time.Minute,
+	} {
+		t.Setenv("GROK_PROCESS_IDLE_TIMEOUT", raw)
+		if got := Load().GrokProcessIdleTimeout; got != want {
+			t.Errorf("timeout %q = %v, want %v", raw, got, want)
+		}
+	}
 }
 
 // 默认只听回环；BIND / HOST_BIND 显式改写。
