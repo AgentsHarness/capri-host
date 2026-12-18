@@ -140,7 +140,11 @@ export async function sidechat(ctx, agent, input, write) {
   if (!child(active?.session.header ?? (await ctx.sessionPersistence.stat(id))?.header)) throw new Error('当前会话没有该旁路对话')
   if (!write && input.action === 'read') {
     const { events, inheritedEventCount } = await query.readSession(id)
-    const log = events.slice(inheritedEventCount).filter(event => ['user/message', 'assistant/message', 'turn/end', 'tool/result'].includes(event.type))
+    const log = events.slice(inheritedEventCount).filter(event => {
+      if (!input.visibleOnly) return ['user/message', 'assistant/message', 'turn/end', 'tool/result'].includes(event.type)
+      if (event.type === 'user/message') return event.data.source?.kind === 'user'
+      return event.type === 'assistant/message' || event.type === 'turn/end'
+    })
     return { id, status: active?.status ?? 'idle', ...page(log.reverse(), input) }
   }
   if (write && input.action === 'cancel') {

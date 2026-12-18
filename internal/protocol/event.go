@@ -11,6 +11,7 @@ type Kind string
 const Notice Kind = "notice"
 
 const (
+	RetryStatus       Kind = "retry_status"
 	TaskBackgrounded  Kind = "task_backgrounded"
 	TaskCompleted     Kind = "task_completed"
 	SubagentSpawned   Kind = "subagent_spawned"
@@ -37,6 +38,7 @@ const (
 // Context is a point-in-time window. Usage is one billable call only.
 type Event struct {
 	Type           Kind
+	Retrying       bool
 	Task           *capri.ActivityTask
 	MCP            *MCPStatus
 	Subagent       *capri.ActivitySubagent

@@ -379,6 +379,11 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		return
 	}
 	switch event.Type {
+	case protocol.RetryStatus:
+		if current.active != nil {
+			current.publish(capri.Event{"type": "status", "text": "", "retrying": event.Retrying})
+		}
+		return
 	case protocol.NativeInput:
 		// A native queue may start an idle turn, or deliver several messages
 		// in one step. An explicit Host start already owns its initial input.

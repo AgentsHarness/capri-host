@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { basename, extname, join, resolve, sep } from 'node:path'
@@ -54,19 +55,38 @@ export async function withToolImages(ctx, result, signal) {
 
 // Resolve references from the selected Session only, even if the requester
 // knows another Session's content hash.
-async function attachments(ctx, agent, id, signal) {
+async function attachments(ctx, agent, id, signal, linked) {
   const refs = new Map()
+  const links = []
+  let branchEntryId, callId, role, text
   function visit(value) {
     if (!value || typeof value !== 'object') return
-    if (typeof value.attachmentId === 'string' && Number.isSafeInteger(value.bytes)) refs.set(value.attachmentId, value)
-    else for (const child of Object.values(value)) visit(child)
+    if (typeof value.attachmentId === 'string' && Number.isSafeInteger(value.bytes)) {
+      refs.set(value.attachmentId, value)
+      if (linked && !id) links.push({ ...value, branchEntryId, callId, role, text })
+    } else for (const child of Object.values(value)) visit(child)
   }
   for (const event of await agent.session.readEvents()) {
-    if (event.type === 'user/message') visit(event.data.content)
-    if (event.type === 'assistant/message') visit(event.data.message?.content ?? event.data.content)
-    if (event.type === 'tool/result') visit(event.data.result?.content ?? event.data.content)
+    if (event.type === 'turn/start') branchEntryId = undefined
+    if (!['user/message', 'assistant/message', 'tool/result'].includes(event.type)) continue
+    const data = event.data
+    const message = data.message ?? data.result ?? data
+    role = event.type === 'user/message' ? 'user' : 'assistant'
+    callId = message.toolCallId ?? data.callId
+    text = undefined
+    if (linked && !id) {
+      if (role === 'user' && data.source?.kind !== 'user') continue
+      if (role === 'user' && data.id && !branchEntryId) {
+        // Same per-session anchor as branchEntryID on the replayed reply.
+        branchEntryId = createHash('sha256').update(agent.id + '\0' + data.id).digest('hex')
+      }
+      if (event.type !== 'tool/result' && Array.isArray(message.content)) {
+        text = message.content.find(block => block.type === 'text')?.text?.trim().slice(0, 160)
+      }
+    }
+    visit(message.content)
   }
-  if (!id) return [...refs.values()]
+  if (!id) return linked ? links : [...refs.values()]
   const ref = refs.get(id)
   if (!ref) throw new Error('当前会话没有该附件')
   if (ref.bytes > mediaLimit) throw new Error('附件超过 6 MiB')
@@ -169,7 +189,7 @@ export async function documents(ctx, agent, input, write) {
     return { configured: true, ...await resolvePrimaryRuntime(resolve(process.env.DSH_PRIMARY_RUNTIME)) }
   }
   if (!write && input.action === 'runtime') return { runtime: await (await office(ctx)).discoverRuntime() ?? null }
-  if (!write && input.action === 'attachments') return attachments(ctx, agent, input.attachmentId, signal)
+  if (!write && input.action === 'attachments') return attachments(ctx, agent, input.attachmentId, signal, input.linked)
   const { api, scope } = await fileAccess(ctx, agent)
   if (write) return officeOperation(ctx, agent, input, signal, api, scope)
   const path = required(input.path, '路径')

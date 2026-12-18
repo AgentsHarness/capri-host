@@ -116,6 +116,19 @@ func TestThinkingBlocksLiveAndNativeHistory(t *testing.T) {
 	}
 }
 
+func TestRetryStatus(t *testing.T) {
+	var events []protocol.Event
+	p := &peer{sink: protocol.Sink{Emit: func(event protocol.Event) { events = append(events, event) }}}
+	p.receive(nil, object{"type": "auto_retry_start"})
+	if !p.retrying.Load() || len(events) != 1 || events[0].Type != protocol.RetryStatus || !events[0].Retrying {
+		t.Fatal(events)
+	}
+	p.receive(nil, object{"type": "auto_retry_end"})
+	if p.retrying.Load() || len(events) != 2 || events[1].Type != protocol.RetryStatus || events[1].Retrying {
+		t.Fatal(events)
+	}
+}
+
 func TestSettledAfterRetryAndToolUpdates(test *testing.T) {
 	var events []protocol.Event
 	connection := &peer{sink: protocol.Sink{Emit: func(event protocol.Event) { events = append(events, event) }}}

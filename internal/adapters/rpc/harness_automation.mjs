@@ -195,6 +195,12 @@ export async function schedule(ctx, agent, input, write) {
 }
 
 async function scheduleOperation(ctx, agent, api, input, write) {
+  // Public Capri IDs are opaque. Match native targets before returning rows.
+  const current = task => task.target?.kind === 'session' && task.target.sessionId === agent.id
+  if (input.currentOnly && !write && input.action === 'list') {
+    const items = (await api.catalog()).filter(current)
+    return { items, currentOnly: true, total: items.length }
+  }
   if (!write && input.action === 'list') return api.list({ limit: input.limit, offset: input.offset, active: input.active })
   if (write && input.action === 'create') {
     const request = { title: required(input.title, '日程名称'), prompt: required(input.prompt, '提示'),
@@ -203,6 +209,7 @@ async function scheduleOperation(ctx, agent, api, input, write) {
   }
   if (write && input.action === 'clear') return api.deleteInactive()
   const id = required(input.id, '日程 ID')
+  if (input.currentOnly && !current(await api.view({ id }))) throw new Error('日程已变更，请刷新当前会话')
   if (!write) {
     if (input.action === 'view') return api.view({ id })
     if (input.action === 'history') return api.history({ id, limit: input.limit ?? 20, before: input.before })

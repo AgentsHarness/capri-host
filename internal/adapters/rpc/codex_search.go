@@ -132,6 +132,11 @@ func (p *peer) codexOccurrences(ctx context.Context, input object) (object, erro
 	} else {
 		result, err := p.threadCall(ctx, "thread/searchOccurrences", fields(input, "searchTerm", "cursor", "limit"))
 		if !missingRPCMethod(err) || cursor != "" {
+			for _, raw := range stdio.List(result["data"]) {
+				if hit := stdio.Map(raw); stdio.Text(hit["turnId"]) != "" {
+					hit["branchEntryId"] = branchEntryID(p.id, stdio.Text(hit["turnId"]))
+				}
+			}
 			return result, err
 		}
 	}
@@ -141,7 +146,12 @@ func (p *peer) codexOccurrences(ctx context.Context, input object) (object, erro
 	if err != nil {
 		return nil, err
 	}
-	return findOccurrences(ctx, turns, query, offset, int(limit))
+	result, err := findOccurrences(ctx, turns, query, offset, int(limit))
+	rows, _ := result["data"].([]object)
+	for _, hit := range rows {
+		hit["branchEntryId"] = branchEntryID(p.id, stdio.Text(hit["turnId"]))
+	}
+	return result, err
 }
 
 func findOccurrences(ctx context.Context, turns []object, query string, offset, limit int) (object, error) {

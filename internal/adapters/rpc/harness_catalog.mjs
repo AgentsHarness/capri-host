@@ -68,7 +68,8 @@ async function servers(ctx, agent) {
   await manager?.whenSettled?.(AbortSignal.timeout(2500))
   for (const item of manager?.list() ?? []) {
     const { name, status } = item
-    rows.set(name, { name, status: status.state, toolCount: status.toolCount, tools: [] })
+    rows.set(name, { name, status: status.state, authStatus: item.authorization?.phase,
+      toolCount: status.toolCount, tools: [] })
   }
   const activating = []
   const timeout = delay(1500, 'starting', { ref: false })

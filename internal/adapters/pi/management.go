@@ -168,6 +168,7 @@ func (p *peer) sessionState(ctx context.Context, changed bool) (object, error) {
 	if changed && id != "" {
 		p.sink.Emit(protocol.Event{Type: protocol.Model, Model: id, API: stdio.Text(model["api"]), Effort: &effort, Context: &capri.ContextUsage{Size: count(model["contextWindow"])}})
 	}
+	result["retrying"] = p.retrying.Load()
 	result["model"] = id
 	result["thinkingLevel"] = effort
 	return result, nil

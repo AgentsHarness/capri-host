@@ -91,7 +91,7 @@ function signIns(pi) {
   return async ({ ctx, sdk }, entry, input) => {
     const name = entry.name
     const current = attempts.get(name)
-    if (input.action === 'status') return { name, phase: current?.phase ?? 'idle', url: current?.url, error: current?.error }
+    if (input.action === 'status') return { name, phase: current?.phase ?? 'idle', url: current?.url, error: current?.error, callbackRequired: !!current?.accept }
     if (input.action === 'cancel') {
       current?.controller.abort()
       return { name, cancelled: !!current }

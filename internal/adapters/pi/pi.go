@@ -50,6 +50,7 @@ type peer struct {
 	lastUser         bool
 	batchMode        atomic.Bool
 	streaming        atomic.Bool
+	retrying         atomic.Bool
 	seenUsage        map[string]bool
 	pendingSteers    int
 	pendingFollowUps int
@@ -303,8 +304,18 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 	emit := connection.sink.Emit
 	message := stdio.Map(frame["message"])
 	switch frame["type"] {
-	case "agent_start":
-		connection.streaming.Store(true)
+	case "auto_retry_start":
+		connection.retrying.Store(true)
+		emit(protocol.Event{Type: protocol.RetryStatus, Retrying: true})
+	case "auto_retry_end", "agent_start":
+		// abort_retry only applies to the backoff wait. A new inference
+		// attempt can begin before Pi reports the final retry outcome.
+		if connection.retrying.Swap(false) {
+			emit(protocol.Event{Type: protocol.RetryStatus})
+		}
+		if frame["type"] == "agent_start" {
+			connection.streaming.Store(true)
+		}
 	case "bash_execution_update":
 		connection.bashDelta(frame)
 	case "queue_update":
@@ -387,6 +398,7 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 			emit(event)
 		}
 	case "agent_settled":
+		connection.retrying.Store(false)
 		connection.streaming.Store(false)
 		connection.lastUser = false
 		clear(connection.tools.active)

@@ -54,6 +54,7 @@ export async function share(ctx, agent, input, write) {
   let api = ctx.get('liveshareShares')
   if (!write && input.action === 'status') return { enabled: !!api, relay: api?.relay().effective }
   if (write && input.action === 'enable') api = await enable(ctx)
+  if (!api && !write && input.action === 'list' && input.activeOnly) return []
   if (!api) throw new Error('请先启动 DSH LiveShare')
   if (!write && input.action === 'offers') return capabilityOffers(api)
   if (write && input.action === 'setRelay') {

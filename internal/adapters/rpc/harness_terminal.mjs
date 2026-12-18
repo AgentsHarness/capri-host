@@ -14,6 +14,7 @@ async function terminals(ctx, agent) {
 // The terminal service checks the exact Agent owner on every operation.
 export async function terminal(ctx, agent, input, write) {
   if (input.action?.startsWith('panel')) return panelTerminal(ctx, agent, input, write)
+  if (!write && input.action === 'list' && input.activeOnly && !scoped(ctx, agent, 'terminals')) return []
   const api = await terminals(ctx, agent)
   const id = input.streamId
   const handle = row => ({ kind: 'terminal', streamId: row.sessionId, label: row.name ?? row.type, active: row.status.kind === 'running' })
@@ -74,6 +75,12 @@ async function allowPanel(ctx, agent, enabled) {
 // User terminals have their own native owner and screen buffer.
 async function panelTerminal(ctx, agent, input, write) {
   if (agent.session.header.origin === 'subagent') throw new Error('子代理无法访问用户终端')
+  if (!write && input.action === 'panelList' && input.activeOnly) {
+    const rows = ctx.get('terminalController')?.list(agent.id) ?? []
+    return { tools: panelAccess.has(agent), items: rows.filter(row => row.state === 'running').map(row => ({
+      kind: 'panelTerminal', streamId: row.id, active: true, label: row.title,
+    })) }
+  }
   if (!ctx.get('terminalController')) await mount(ctx, 'dsh-api-terminal-controller')
   const api = service(ctx, 'terminalController')
   const signal = AbortSignal.timeout(16000)

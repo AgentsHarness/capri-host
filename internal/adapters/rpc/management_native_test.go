@@ -160,9 +160,19 @@ func TestNativeHarnessScheduleEdits(t *testing.T) {
 	f := newExtensionFixture(t, driver, cwd)
 	task := f.call("schedule/manage", `{"action":"create","title":"later","kind":"after","seconds":3600,"prompt":"test"}`).(map[string]any)
 	id := task["id"].(string)
-	change := func(revision string) string {
-		return fmt.Sprintf(`{"action":"update","id":%q,"expectedUpdatedAt":%q,"active":false}`, id, revision)
+	query := `{"action":"list","currentOnly":true}`
+	list := f.call("schedule/read", query).(map[string]any)
+	if list["currentOnly"] != true || !strings.Contains(fmt.Sprint(list["items"]), id) {
+		t.Fatal(list)
 	}
+	change := func(revision string) string {
+		return fmt.Sprintf(`{"action":"update","id":%q,"expectedUpdatedAt":%q,"active":false,"currentOnly":true}`, id, revision)
+	}
+	other := f.second()
+	if foreign := other.call("schedule/read", query); strings.Contains(fmt.Sprint(foreign), id) {
+		t.Fatalf("another session's schedule leaked: %v", foreign)
+	}
+	other.reject("schedule/manage", change(task["updatedAt"].(string)))
 	f.reject("schedule/manage", change("2020-01-01T00:00:00.000Z"))
 	paused := f.call("schedule/manage", change(task["updatedAt"].(string))).(map[string]any)
 	if paused["status"] != "paused" {
