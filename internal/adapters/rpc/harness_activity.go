@@ -58,6 +58,10 @@ func harnessSubagent(raw object, nativeID, publicID string) (capri.ActivitySubag
 	row := capri.ActivitySubagent{
 		ParentSessionID: publicID, SubagentID: stdio.Text(raw["subagentId"]),
 		SubagentType: stdio.Text(raw["subagentType"]), Description: stdio.Text(raw["description"]),
+		TaskPreview: protocol.BranchPreview(stdio.Text(raw["taskPreview"])),
+	}
+	if canMessage, ok := raw["canMessage"].(bool); ok {
+		row.CanMessage = &canMessage
 	}
 	if started, ok := raw["startedAtEpochMs"].(float64); ok && started > 0 {
 		row.StartedAtEpochMs = int64(started)
@@ -92,16 +96,25 @@ func activityRows[T any](ctx context.Context, driver *Driver, src protocol.Histo
 }
 
 func (driver *Driver) ActivityTasks(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityTask], error) {
+	if driver.Kind == "codex" {
+		return driver.codexTasks(ctx, src)
+	}
 	return activityRows(ctx, driver, src, capri.TaskList, harnessTask)
 }
 
 func (driver *Driver) ActivitySubagents(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivitySubagent], error) {
+	if driver.Kind == "codex" {
+		return driver.codexChildren(ctx, src)
+	}
 	return activityRows(ctx, driver, src, capri.SubagentList, harnessSubagent)
 }
 
 func (driver *Driver) ActivityLog(ctx context.Context, src protocol.HistorySource, id string) (*capri.TaskLog, error) {
 	if id == "" {
 		return nil, protocol.ErrInvalid
+	}
+	if driver.Kind == "codex" {
+		return driver.codexTaskLog(ctx, src, id)
 	}
 	result, err := driver.activityCall(ctx, src, capri.TaskOutput, object{"taskId": id})
 	if err != nil {
@@ -123,6 +136,9 @@ func (driver *Driver) KillActivityTask(ctx context.Context, src protocol.History
 	if id == "" || source != "" && source != capri.TaskKillClientUI && source != capri.TaskKillTeardown {
 		return killed, protocol.ErrInvalid
 	}
+	if driver.Kind == "codex" {
+		return driver.stopCodexTask(ctx, src, id)
+	}
 	result, err := driver.activityCall(ctx, src, capri.TaskKill, object{"taskId": id, "source": source})
 	if err != nil {
 		return killed, err
@@ -138,6 +154,9 @@ func (driver *Driver) CancelActivitySubagent(ctx context.Context, src protocol.H
 	if id == "" {
 		return nil, protocol.ErrInvalid
 	}
+	if driver.Kind == "codex" {
+		return driver.controlCodexChild(ctx, src, id, nil)
+	}
 	result, err := driver.activityCall(ctx, src, capri.SubagentCancel, object{"subagentId": id})
 	if err != nil {
 		return nil, err
@@ -151,6 +170,9 @@ func (driver *Driver) CancelActivitySubagent(ctx context.Context, src protocol.H
 func (driver *Driver) MessageActivitySubagent(ctx context.Context, src protocol.HistorySource, payload capri.SubagentMessagePayload) (object, error) {
 	if payload.AgentAddress == "" || len(payload.Content) == 0 {
 		return nil, protocol.ErrInvalid
+	}
+	if driver.Kind == "codex" {
+		return driver.controlCodexChild(ctx, src, payload.AgentAddress, &payload)
 	}
 	params := object{"subagentId": payload.AgentAddress, "content": payload.Content, "queue": payload.Queue}
 	if deadline, ok := ctx.Deadline(); ok {
@@ -175,6 +197,10 @@ func (connection *peer) harnessActivity(method string, params object) {
 	if !ok {
 		return
 	}
+	if kind == "resources" {
+		connection.resources.Store(params["busy"] == true)
+		return
+	}
 	event := protocol.Event{Type: protocol.Kind(kind)}
 	switch event.Type {
 	case protocol.TaskBackgrounded, protocol.TaskCompleted:
@@ -183,13 +209,14 @@ func (connection *peer) harnessActivity(method string, params object) {
 			return
 		}
 		event.Task = &task
-	case protocol.SubagentSpawned, protocol.SubagentFinished:
+	case protocol.SubagentSpawned, protocol.SubagentProgress, protocol.SubagentFinished:
 		agent, ok := harnessSubagent(params, connection.id, connection.publicID)
 		if !ok {
 			return
 		}
 		event.Subagent = &agent
 		if event.Type == protocol.SubagentFinished {
+			event.Text = stdio.Text(params["output"])
 			event.SubagentStatus = stdio.Text(params["status"])
 			switch event.SubagentStatus {
 			case "completed", "cancelled", "failed":

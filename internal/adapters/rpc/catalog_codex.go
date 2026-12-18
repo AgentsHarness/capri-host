@@ -54,11 +54,7 @@ func (p *peer) codexHooks(ctx context.Context, _ object) (any, error) {
 		entry := stdio.Map(raw)
 		for _, value := range stdio.List(entry["hooks"]) {
 			item := stdio.Map(value)
-			source := stdio.Text(item["source"])
-			if source == "user" {
-				source = "global"
-			}
-			name := source + "/" + stdio.Text(item["eventName"])
+			name := codexHookName(item)
 			row := object{
 				"name": name, "event": item["eventName"], "handlerType": item["handlerType"],
 				"matcher": item["matcher"], "pinned": item["isManaged"], "disabled": item["enabled"] == false,
@@ -147,6 +143,12 @@ func (p *peer) codexMcpList(ctx context.Context, _ object) (any, error) {
 		return nil, err
 	}
 	rows := make([]object, 0, len(servers))
+	var configured object
+	if len(servers) > 0 {
+		if snapshot, _, err := p.configSnapshot(ctx); err == nil {
+			configured = stdio.Map(stdio.Map(snapshot["config"])["mcp_servers"])
+		}
+	}
 	for _, server := range servers {
 		item := server.raw
 		tools := []object{}
@@ -157,10 +159,11 @@ func (p *peer) codexMcpList(ctx context.Context, _ object) (any, error) {
 			}
 			tools = append(tools, object{"name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"]})
 		}
+		tools = appendDisabledTools(tools, stdio.Map(configured[server.name]))
 		slices.SortFunc(tools, func(a, b object) int { return strings.Compare(stdio.Text(a["name"]), stdio.Text(b["name"])) })
 		rows = append(rows, object{
 			"name": server.name, "source": item["pluginId"], "status": item["runtimeStatus"], "authStatus": item["authStatus"],
-			"url": item["httpOrigin"], "tools": tools, "toolsError": item["toolsError"],
+			"url": item["httpOrigin"], "tools": tools, "toolsError": stdio.RedactText(stdio.Text(item["toolsError"])),
 			"resources": publicResources(item["resources"]), "resourceTemplates": publicResources(item["resourceTemplates"]),
 		})
 	}

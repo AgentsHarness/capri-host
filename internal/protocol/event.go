@@ -11,21 +11,26 @@ type Kind string
 const Notice Kind = "notice"
 
 const (
-	TaskBackgrounded Kind = "task_backgrounded"
-	TaskCompleted    Kind = "task_completed"
-	SubagentSpawned  Kind = "subagent_spawned"
-	SubagentFinished Kind = "subagent_finished"
-	Text             Kind = "chunk"
-	Thought          Kind = "thought"
-	ToolCall         Kind = "tool_call"
-	ToolUpdate       Kind = "tool_call_update"
-	Usage            Kind = "usage"
-	Model            Kind = "model"
-	Dequeue          Kind = "dequeue"
-	SteerDrained     Kind = "steer_drained"
-	Failed           Kind = "error"
-	Cancelled        Kind = "cancelled"
-	Done             Kind = "done"
+	TaskBackgrounded  Kind = "task_backgrounded"
+	TaskCompleted     Kind = "task_completed"
+	SubagentSpawned   Kind = "subagent_spawned"
+	SubagentProgress  Kind = "subagent_progress"
+	SubagentFinished  Kind = "subagent_finished"
+	Text              Kind = "chunk"
+	Thought           Kind = "thought"
+	ToolCall          Kind = "tool_call"
+	ToolUpdate        Kind = "tool_call_update"
+	Usage             Kind = "usage"
+	Model             Kind = "model"
+	MCPServerStatus   Kind = "mcp_server_status"
+	MCPServersUpdated Kind = "mcp_servers_updated"
+	Dequeue           Kind = "dequeue"
+	NativeInput       Kind = "native_input"
+	SteerDrained      Kind = "steer_drained"
+	FollowUpDrained   Kind = "followup_drained"
+	Failed            Kind = "error"
+	Cancelled         Kind = "cancelled"
+	Done              Kind = "done"
 )
 
 // TurnID, when known, is the Capri prompt ID, never the provider's RPC ID.
@@ -33,18 +38,46 @@ const (
 type Event struct {
 	Type           Kind
 	Task           *capri.ActivityTask
+	MCP            *MCPStatus
 	Subagent       *capri.ActivitySubagent
 	SubagentStatus string // SubagentFinished: completed, cancelled or failed
 	TurnID         string
 	Text           string
+	Thought        ThoughtSpan
 	Steered        []capri.ContentBlock
+	BatchMember    bool // Additional user message delivered in the same model request.
+	Submission     *Prompt
 	Drained        int
 	Tool           *Tool
 	Context        *capri.ContextUsage
 	Compaction     *Compaction
 	Usage          *UsageDelta
 	Model          string
+	Effort         *string // Optional replacement when cycling the native model or thinking level.
 	API            string
+}
+
+// ThoughtSpan identifies a single reasoning item within a generation stream.
+// Only the provider's item lifecycle can supply these timestamps.
+type ThoughtSpan struct {
+	ID             string
+	StartMs, EndMs int64
+}
+
+func (s ThoughtSpan) Attach(meta map[string]any) {
+	if s.ID != "" {
+		meta["thoughtId"] = s.ID
+	}
+	if s.StartMs > 0 {
+		meta["thoughtStartMs"] = s.StartMs
+	}
+	if s.EndMs > 0 {
+		meta["thoughtEndMs"] = s.EndMs
+	}
+}
+
+type MCPStatus struct {
+	Name, Status, Detail string
 }
 
 // A delta cannot carry a cumulative model breakdown or another nested delta.

@@ -61,6 +61,14 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 普通驱动在 Peer 实现 `Models`，并声明 `modelCatalog`。只读驱动将 `modelSwitch` 设为假，写方法返回 `ErrUnsupported`。支持切换的驱动应在写入后返回实际目录，即使只成功了一部分。若支持无会话预览，由 Driver 实现 `ModelPreviewer` 并声明 `modelPreview`。按需声明 `reasoningEffort` 和 `modelPreference`。能力版本、作用域及确认方式见[模型协议](capri-protocol.md#模型目录与选择)。
 
+### Agent 操作与额度
+
+打开会话后，点击顶栏的「Agent 操作」，在窄屏上使用「更多」菜单。面板按当前运行时和工作区权限列出可用操作，可以按名称查找。Grok 提供终端、批处理和插件管理，Codex 提供项目、记忆、回合和实时语音，DSH 提供日程、跨会话消息和旁路对话，Pi 提供队列策略、扩展界面、资源管理与导入导出。各项操作由设备上已安装的 CLI 和插件执行。
+
+同一台 Host 配置了 DSH 时，支持交互审批的 Grok 或 Codex 会话可在「MCP → 添加服务器 → stdio」点击「填入 DSH 电脑操作」。检查命令路径后点击「添加」，使用 `--profile cua-mcp` 和 `DSH_CUA_CONSENT=elicit`。桌面操作需要 macOS 或 Windows 上的 DSH 原生服务及对应系统权限。
+
+点击「设置」左侧的「额度」查看当前设备的 Magpie 余额、重置时间和用量，可切换今天、近 7 天或近 30 天。Host 默认读取本机 Magpie 的网关端口，地址与鉴权配置见[统计接口](capri-protocol.md#统计能力与读数边界)。
+
 ### Slash 命令
 
 在会话里输入 `/` 查看当前可用命令，`/help` 列出同一批命令和别名。Tab 补全，Enter 执行。Pi 的扩展命令、提示模板和 `/skill:名称` 来自 `get_commands`。Grok 的 `/workflow 名称 参数` 启动工作流，`/workflow runs` 打开运行面板，`/workflows` 浏览目录。扩展面板按标签加载已安装插件、技能、hooks 和工作流，支持技能启停与 hooks 热重载。
@@ -94,7 +102,7 @@ Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均�
 ## 支持范围
 
 - 输入 `/` 打开共用命令菜单。已有会话会加载 Pi 的扩展、提示模板和技能（`/skill:名称`）。`/model` 和 `/effort` 使用 Pi 的目录和支持的推理档位。勾选「设为新对话默认」只影响当前浏览器中这台设备的 Pi 新会话。可在同一菜单恢复默认。扩展的 `editor` 保留多行预填和缩进。
-- 忙时 Enter 按通用偏好排队或引导，Ctrl+L 引导一次。设置和队列上的「下条」切换后续输入偏好。Host 暂存普通待发消息，可编辑正文、删除、排序、立即发送，编辑保留附图。当前回合运行中立即发送会转为原生引导。已交给 Pi 的引导只能整体清空未送达部分。`/clear-queue` 清空队列；取消或失败暂停后续消息。未发队列只保存在 Host 内存中。
+- 忙时 Enter 按通用偏好排队或引导，Ctrl+L 引导一次。设置和队列上的「下条」切换后续输入偏好。Host 暂存普通待发消息，可编辑正文、删除、排序、立即发送，编辑保留附图。当前回合运行中立即发送会转为原生引导。Pi 的跟进策略选为「一次投递全部」后，运行中的跟进消息交由 Pi 排队。已交给 Pi 的引导及跟进消息只能整体清空未送达部分。`/clear-queue` 清空队列；取消或失败暂停后续消息。未发队列只保存在 Host 内存中。
 - 在空输入框按 `!` 进入直接命令模式，空闲时通过 Pi 的 `bash` 执行，可中止并回放。此操作以 Host 用户身份运行，经过 Pi 的 `user_bash` 钩子。随附的 `tool_call` 审批扩展只覆盖模型工具。
 - 工具使用现有工具卡。支持运行中输出、耗时、截断提示、图片放大、Edit 行号与增删统计、搜索和目录列表。过程中只广播限频预览，结束时保存结果。旧版已保存的工具记录无法补回当时丢弃的内容。
 - 点击底栏运行时名称进入会话信息。`/clone` 复制当前分支，`/fork` 选择历史提问并在新会话回填草稿，`/tree` 查看分支树并可从提问派生新会话。源会话保持原位置。`/compact [说明]` 手动压缩，`/rename 标题` 同步原生名称。`/export` 沿用已加载内容的 Markdown 导出。
@@ -103,7 +111,7 @@ Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均�
 - DSH 使用 `dsh --profile acp`。Codex 使用 `codex app-server`，启用工作区写入和按需审批。两者各自复用一个进程，支持创建、恢复、发送、取消和基本模型控制。DSH 图片按握手能力判断。Codex 支持单问题交互、命令和文件变更审批，额外权限申请默认不授予。两者尚未用真实付费模型验证完整回合。
 - Pi 对话只保存在 Pi 的原生 JSONL 文件里。Host 用 Pi 返回的文件路径恢复本机创建的会话。配置 `pi_sessions_dir` 后，启动时还会发现该目录下的会话，包括由其他 Host 创建的 Pi 会话。终端追加的消息在下次读取空闲会话历史时可见。避免两个进程同时写同一份会话。
 - `CAPRI_HOME/sessions` 下的 Pi 索引保存会话 ID、工作目录、原生文件路径、模型和统计等元数据。已保存会话的标题从 Pi 文件恢复。生成期间，Host 在内存中暂存当前回合，供断线重连。重启后可回放 Pi 已写入的内容。旧版 `pi_*.jsonl` 副本仍留在原处，Host 回放时忽略它们。
-- 在 Capri 删除 Pi 会话会移除本机索引和旧副本，并隐藏对应的原生会话。原生文件由 Pi 管理。DSH、Codex 仅列出经此 Host 创建的会话，索引和归一化历史分别保存在 `CAPRI_HOME/sessions` 下的 JSON 和 JSONL 文件里。
+- 在 Capri 删除 Pi 会话会移除本机索引和旧副本，并隐藏对应的原生会话。原生文件由 Pi 管理。DSH 和 Codex 支持发现、搜索和回放原生会话。侧栏的删除操作隐藏对应记录，归档操作在原生端生效，可以在归档列表恢复。Codex 的归档列表还支持永久删除。
 
 ## 开发约定
 
@@ -156,13 +164,13 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 
 驱动以 `HistorySource.NativeID` 查本地对象，向外使用 `ID`。单次读取遵守 `context`，能给出部分结果时设 `Partial`。原生后端可另外实现 `StoredActivity`，核对未驻留会话的存储归属。读取沿用原生生命周期，避免为历史启动进程。驱动在绑定的 `Sink` 上提交 `TaskBackgrounded`、`TaskCompleted`、`SubagentSpawned` 或 `SubagentFinished`，分别携带 `Task` 或 `Subagent`。跨轮事件省略 `TurnID`，子代理终态用 `SubagentStatus`，取值 `completed`、`failed`、`cancelled`。Host 继续按连接代次过滤并使用已有事件载体。提供原生历史的驱动负责回放自己的记录。
 
-同类驱动注册后可直接复用通用路由、Hub 与 FE。驱动声明 `subagentMessage` 并实现 `protocol.SubagentMessenger` 后，Host 按会话归属分派消息，驱动核对接收方属于该会话。Grok、Pi、Codex 和 DSH 当前均未启用消息投递。详见[活动快照](activity.md)。
+同类驱动注册后可直接复用通用路由、Hub 与 FE。驱动声明 `subagentMessage` 并实现 `protocol.SubagentMessenger` 后，Host 按会话归属分派消息，驱动核对接收方属于该会话。Grok、Codex 和 DSH 已启用投递。Grok 还会逐条标记 `canMessage`，原生地址保留在 Host 内。详见[活动快照](activity.md)。
 
 ### 接入手动压缩
 
 在驱动 `Info()` 中声明 `capri.Compact: true`，让 `Open` 返回的 Peer 实现 `protocol.Compactor`。`Compact(ctx, instructions)` 应响应取消并等到原生操作完成后返回。托管会话由 Manager 发布手动压缩的开始、终态和用量。原生终态可在 RPC 返回前通过 `Sink.Emit` 补充用量等细节。仅返回 RPC 结果也能使用同一流程。最小驱动见 `internal/server/http_compact_test.go`。
 
-Pi 将非空说明传给原生 `compact.customInstructions`。Grok 通过已有会话 ID 绑定原生 Peer，由 Bridge 独占事件发布权，并把非空说明映射为 `_x.ai/compact_conversation` 的 `userContext`。Grok CLI 对说明的采纳取决于版本，本地隔离验证中 CLI 发给模型的请求未包含该说明。Codex 和 DSH 当前适配器均未提供手动压缩。
+Pi 将非空说明传给原生 `compact.customInstructions`。Grok 通过已有会话 ID 绑定原生 Peer，由 Bridge 独占事件发布权，并把非空说明映射为 `_x.ai/compact_conversation` 的 `userContext`。Grok CLI 对说明的采纳取决于版本，本地隔离验证中 CLI 发给模型的请求未包含该说明。Codex 和 DSH 都支持无参数的 `/compact`。
 
 ### Pi 的数据口径
 

@@ -30,7 +30,7 @@ func (b *Bridge) reserveHistory(id, cwd string) (protocol.HistorySource, func(),
 	if !safeSessionID(id) || id == "." {
 		return source, nil, protocol.ErrInvalid
 	}
-	if s.historyWrite || s.loading > 0 || s.closing || s.compact != nil || s.switchingModel || s.Busy || s.AwaitingInput || queueHoldsWork(b.queueSnapshots[id]) {
+	if s.historyWrite || s.loading > 0 || s.closing || s.extensionUsers > 0 || s.compact != nil || s.switchingModel || s.Busy || s.AwaitingInput || queueHoldsWork(b.queueSnapshots[id]) {
 		return source, nil, protocol.ErrBusy
 	}
 	s.historyWrite = true

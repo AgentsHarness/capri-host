@@ -282,7 +282,7 @@ func (current *session) activityEvent(event protocol.Event) {
 		row.SessionID = current.record.ID
 		row.Running = event.Type == protocol.TaskBackgrounded
 		payload = row
-	case protocol.SubagentSpawned, protocol.SubagentFinished:
+	case protocol.SubagentSpawned, protocol.SubagentProgress, protocol.SubagentFinished:
 		agent := event.Subagent
 		if agent == nil || agent.SubagentID == "" || agent.ParentSessionID != "" && agent.ParentSessionID != current.record.ID || agent.ChildSessionID == current.record.ID {
 			return
@@ -301,6 +301,9 @@ func (current *session) activityEvent(event protocol.Event) {
 	update["sessionUpdate"] = string(event.Type)
 	if event.Type == protocol.SubagentFinished {
 		update["status"] = event.SubagentStatus
+	}
+	if (event.Type == protocol.SubagentFinished || event.Type == protocol.TaskCompleted) && event.Text != "" {
+		update["output"] = event.Text
 	}
 	current.flush()
 	current.appendUpdate(update, time.Now().UnixMilli())

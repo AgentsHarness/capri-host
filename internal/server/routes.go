@@ -22,6 +22,7 @@ func (s *Server) routes() http.Handler {
 func (s *Server) routeMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	s.registerCoreRoutes(mux)
+	s.registerLibraryRoutes(mux)
 	s.registerBranchRoutes(mux)
 	s.registerQueueRoutes(mux)
 	s.registerGoalRoutes(mux)
@@ -64,6 +65,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.HostRenamePath, s.handleHostRename)
 	// Host configuration read and update.
 	mux.HandleFunc("GET "+capri.HostPerformancePath, s.handleHostPerformance)
+	mux.HandleFunc("GET "+capri.MagpieUsagePath, s.handleMagpieUsage)
 	mux.HandleFunc("GET "+capri.HostConfigPath, s.handleGetHostConfig)
 	mux.HandleFunc("POST "+capri.HostConfigPath, s.handlePostHostConfig)
 	mux.HandleFunc("POST "+capri.DetectRuntimePath, s.handleDetectRuntime)

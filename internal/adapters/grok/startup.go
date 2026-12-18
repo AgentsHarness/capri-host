@@ -15,8 +15,8 @@ func New(cfg config.Config, bus *eventbus.EventBus) *Driver {
 	if bin == "" {
 		return &Driver{}
 	}
-	return &Driver{Bridge: acp.NewBridgeOn(acp.GrokConfig{
-		Bin: bin, HostID: cfg.HostID, HostName: cfg.HostName,
+	return &Driver{bin: bin, env: cfg.AgentEnv(), Bridge: acp.NewBridgeOn(acp.GrokConfig{
+		Bin: bin, HostID: cfg.HostID, HostName: cfg.HostName, WebClient: true,
 		LastSessionFile:        filepath.Join(config.Dir(), "last-session.json"),
 		ResidentCap:            cfg.ResidentCap,
 		GrokProcessIdleTimeout: cfg.GrokProcessIdleTimeout,

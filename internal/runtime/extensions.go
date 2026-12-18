@@ -43,18 +43,19 @@ func (m *Manager) registerExtensions(driver protocol.Driver) {
 	}
 	if provider, ok := driver.(protocol.SessionExtensions); ok {
 		set.sessions = slices.Clone(provider.SessionExtensions())
-		for _, action := range set.sessions {
-			if action.Run == nil {
-				panic("missing extension handler: " + action.Name)
+		for i, action := range set.sessions {
+			if (action.Run == nil) == (action.RunPeer == nil) || action.RunPeer != nil && !action.Live || len(action.GitSyncActions) > 0 && !action.WorkspaceWrite {
+				panic("invalid extension handler: " + action.Name)
 			}
 			bind(action.Name, action.Capability, false)
+			set.sessions[i].GitSyncActions = slices.Clone(action.GitSyncActions)
 		}
 	}
 	if provider, ok := driver.(protocol.ProviderExtensions); ok {
 		set.providers = slices.Clone(provider.ProviderExtensions())
 		for i, action := range set.providers {
 			name, scoped := strings.CutPrefix(action.Path, capri.ExtensionPrefix+id+"/")
-			if !scoped || action.Run == nil || action.SessionRequired && action.ActiveSession != nil || action.Get && action.WorkspaceWrite {
+			if !scoped || action.Run == nil || action.SessionRequired && action.ActiveSession != nil || action.Get && action.WorkspaceWrite || len(action.GitSyncActions) > 0 && !action.WorkspaceWrite {
 				panic("invalid provider action: " + action.Path)
 			}
 			bind(name, action.Capability, action.Get)
@@ -64,6 +65,7 @@ func (m *Manager) registerExtensions(driver protocol.Driver) {
 				}
 			}
 			set.providers[i].ReadAlternatives = slices.Clone(action.ReadAlternatives)
+			set.providers[i].GitSyncActions = slices.Clone(action.GitSyncActions)
 		}
 	}
 	if provider, ok := driver.(protocol.PromptExtensions); ok {
@@ -210,7 +212,46 @@ func (m *Manager) RunSessionExtension(ctx context.Context, target capri.Target, 
 			if err := current.open(ctx); err != nil {
 				return nil, err
 			}
+			current.mu.Lock()
+			peer := current.peer
+			source = current.record.source(0)
+			current.mu.Unlock()
+			if action.RunPeer != nil && peer != nil {
+				value, err := action.RunPeer(ctx, peer, raw)
+				imported, ok := value.(protocol.DiscoveredSession)
+				if err != nil || !ok {
+					return value, err
+				}
+				// An import creates a native file. Apply the same ownership,
+				// collision, and durable index checks as a file-backed fork.
+				if !action.Idle || !action.WorkspaceWrite || imported.ID == source.ID || imported.NativeID == "" || imported.NativeID == source.NativeID ||
+					!strings.HasPrefix(imported.ID, info.ID+"_") || strings.ContainsAny(imported.ID, "/\\") {
+					return nil, protocol.ErrConflict
+				}
+				imported.Cwd = source.Cwd
+				data := capri.BranchResult{SessionID: imported.ID, RuntimeID: info.ID, Cwd: source.Cwd}
+				return m.registerFileBranch(driver, source, &imported, data)
+			}
 		}
 	}
-	return action.Run(ctx, source, raw)
+	if action.RunPeer != nil {
+		return nil, protocol.ErrNotFound
+	}
+	result, err := action.Run(ctx, source, raw)
+	if err != nil {
+		return nil, err
+	}
+	// A native queued submission starts a real turn. Adopt its user input
+	// before asking the runtime to start it, including very short replies.
+	if prompt, ok := result.(protocol.Prompt); ok {
+		current, found := m.lookup(target.SessionID)
+		if !found || !action.Idle || !action.Live || prompt.NativeSubmissionID == "" {
+			return nil, protocol.ErrInvalid
+		}
+		if err := current.startLocked(ctx, prompt); err != nil {
+			return nil, err
+		}
+		return map[string]string{"queuedSubmissionId": prompt.NativeSubmissionID}, nil
+	}
+	return result, nil
 }

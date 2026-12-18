@@ -12,6 +12,33 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+func TestNativeHarnessAutoReview(t *testing.T) {
+	driver, dir := nativeRPCDriver(t, "dsh")
+	f := newExtensionFixture(t, driver, dir)
+	target := capri.RuntimeModesRequest{RuntimeID: "dsh", SessionID: f.target.SessionID}
+	auto := func(opt capri.ModeOption) bool { return opt.Value == "auto" && !opt.Unrestricted }
+	modes, err := f.host.RuntimeModes(f.ctx, target, nil)
+	if err != nil || modes.Permission == "auto" || !slices.ContainsFunc(modes.Options, auto) {
+		t.Fatal(modes, err)
+	}
+	modes, err = f.host.RuntimeModes(f.ctx, target, &capri.ModePatch{Permission: "auto"})
+	if err != nil || modes.Permission != "auto" {
+		t.Fatal(modes, err)
+	}
+	other := f.second()
+	modes, err = f.host.RuntimeModes(f.ctx, capri.RuntimeModesRequest{RuntimeID: "dsh", SessionID: other.target.SessionID}, nil)
+	if err != nil || modes.Permission != "workspace-write" {
+		t.Fatalf("review policy crossed sessions: %v, %v", modes, err)
+	}
+	if _, err := f.host.CloseSession(f.ctx, f.target.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	modes, err = f.host.RuntimeModes(f.ctx, target, nil)
+	if err != nil || modes.Permission != "auto" {
+		t.Fatalf("auto review did not restore: %v, %v", modes, err)
+	}
+}
+
 func TestNativeHarnessControls(t *testing.T) {
 	driver, dir := nativeRPCDriver(t, "dsh")
 	host := runtime.New(runtime.Config{Dir: t.TempDir(), Preferred: "dsh"}, driver)

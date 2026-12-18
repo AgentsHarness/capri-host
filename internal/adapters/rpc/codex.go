@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 type codexState struct {
 	plan           *bool
 	planItem       string
+	reasoning      map[codexReasoningKey]codexReasoningItem
 	reviewRoot     string
 	reviewStarting bool
 	completedTurn  string
@@ -24,6 +26,12 @@ type codexState struct {
 	compact        *codexCompaction
 	goal           *codexGoalRun
 	autoCompact    *protocol.Compaction
+	terminals      map[string]capri.ActivityTask
+	terminalLogs   map[string]*codexTerminalLog
+	children       map[string]capri.ActivitySubagent
+	childStatus    map[string]codexChildFinish
+	terminalWatch  codexActivityWatch
+	childWatch     codexActivityWatch
 }
 
 func (connection *peer) openCodex(ctx context.Context, cwd string) error {
@@ -40,9 +48,13 @@ func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 	result, err := call(connection.client, ctx, method, params)
 	if err != nil {
 		var rejection *stdio.Rejection
-		if method == "thread/resume" && errors.As(err, &rejection) &&
-			strings.Contains(rejection.Message, "thread "+connection.id+" already has an active writer") {
-			return protocol.ErrSessionInUse
+		if method == "thread/resume" && errors.As(err, &rejection) {
+			if strings.Contains(rejection.Message, "thread "+connection.id+" already has an active writer") {
+				return protocol.ErrSessionInUse
+			}
+			if rejection.Code == -32600 && rejection.Message == "no rollout found for thread id "+connection.id {
+				return fmt.Errorf("%w: %w", protocol.ErrNoRollout, err)
+			}
 		}
 		return err
 	}
@@ -198,6 +210,9 @@ func (connection *peer) codexTurnSettings() (object, error) {
 }
 
 func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) error {
+	if prompt.NativeSubmissionID != "" {
+		return connection.startCodexTurn(ctx, "thread/queue/start", object{"threadId": connection.id, "queuedSubmissionId": prompt.NativeSubmissionID})
+	}
 	switch prompt.Behavior {
 	case capri.Steer:
 		return connection.steerCodex(ctx, prompt)
@@ -234,7 +249,11 @@ func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) 
 		return err
 	}
 	params["input"] = input
-	result, err := call(connection.client, ctx, "turn/start", params)
+	return connection.startCodexTurn(ctx, "turn/start", params)
+}
+
+func (connection *peer) startCodexTurn(ctx context.Context, method string, params object) error {
+	result, err := call(connection.client, ctx, method, params)
 	if err != nil {
 		return err
 	}
@@ -249,6 +268,10 @@ func (connection *peer) startCodex(ctx context.Context, prompt protocol.Prompt) 
 }
 
 func (connection *peer) codexEvent(method string, params object, id any) bool {
+	if strings.HasPrefix(method, "thread/realtime/") {
+		connection.realtimeEvent(method, params)
+		return true
+	}
 	switch method {
 	case "thread/goal/updated", "thread/goal/cleared":
 		// A goal can settle just after its final turn/completed. Re-read
@@ -276,8 +299,10 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 		}
 	case "item/agentMessage/delta":
 		connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: stdio.Text(params["delta"])})
+	case "item/commandExecution/outputDelta":
+		connection.codexTerminalDelta(stdio.Text(params["itemId"]), stdio.Text(params["delta"]))
 	case "item/reasoning/summaryTextDelta":
-		connection.sink.Emit(protocol.Event{Type: protocol.Thought, Text: stdio.Text(params["delta"])})
+		connection.codexReasoning(method, params)
 	case "error":
 		connection.codexReviewError(params)
 	case "turn/started":
@@ -285,10 +310,19 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 	case "turn/completed":
 		connection.mu.Lock()
 		connection.tools = nil
+		connection.codex.reasoning = nil
 		connection.mu.Unlock()
 		connection.codexReviewTurnCompleted(stdio.Map(params["turn"]))
 	case "item/started", "item/completed":
 		item := stdio.Map(params["item"])
+		if item["type"] == "reasoning" {
+			connection.codexReasoning(method, params)
+			return true
+		}
+		if item["type"] == "userMessage" && method == "item/started" {
+			connection.codexQueuedInput(item)
+			return true
+		}
 		if item["type"] == "exitedReviewMode" && method == "item/completed" {
 			connection.codexReviewExited(item)
 			return true
@@ -306,17 +340,73 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 			}
 			return true
 		}
-		connection.codexTool(stdio.Map(params["item"]), method == "item/completed")
+		connection.observeCodexItem(item, method == "item/completed")
+		connection.codexTool(item, method == "item/completed", stdio.Text(params["turnId"]))
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		connection.codexApproval(id, method, params)
 	case "item/permissions/requestApproval":
 		connection.codexPermissions(id, params)
 	case "item/tool/requestUserInput":
 		connection.codexQuestions(id, params)
+	case "mcpServer/elicitation/request":
+		connection.codexElicitation(id, params)
+	case "mcpServer/oauthLogin/completed":
+		connection.codexLoginCompleted(params)
+	case "mcpServer/startupStatus/updated":
+		connection.codexMcpStatus(params)
 	case "serverRequest/resolved":
 		connection.withdrawInteraction(params["requestId"])
 	default:
 		return false
 	}
 	return true
+}
+
+type codexReasoningKey struct{ turn, item string }
+
+type codexReasoningItem struct {
+	startMs  int64
+	streamed bool
+}
+
+func (connection *peer) codexReasoning(method string, params object) {
+	item := stdio.Map(params["item"])
+	id := cmp.Or(stdio.Text(item["id"]), stdio.Text(params["itemId"]))
+	key := codexReasoningKey{stdio.Text(params["turnId"]), id}
+	connection.mu.Lock()
+	if connection.codex.reasoning == nil {
+		connection.codex.reasoning = make(map[codexReasoningKey]codexReasoningItem)
+	}
+	state := connection.codex.reasoning[key]
+	switch method {
+	case "item/started":
+		state.startMs = number(params["startedAtMs"])
+		connection.codex.reasoning[key] = state
+	case "item/reasoning/summaryTextDelta":
+		if stdio.Text(params["delta"]) != "" {
+			state.streamed = true
+			connection.codex.reasoning[key] = state
+		}
+	case "item/completed":
+		delete(connection.codex.reasoning, key)
+	}
+	connection.mu.Unlock()
+
+	span := protocol.ThoughtSpan{ID: id, StartMs: state.startMs}
+	text := stdio.Text(params["delta"])
+	if method == "item/completed" {
+		span.EndMs = number(params["completedAtMs"])
+		// A streamed summary needs only a timing update. Some app-server
+		// versions deliver the summary exclusively on completion.
+		if !state.streamed {
+			var summary strings.Builder
+			for _, part := range stdio.List(item["summary"]) {
+				summary.WriteString(stdio.Text(part))
+			}
+			text = summary.String()
+		}
+	}
+	if text != "" || method == "item/completed" && state.streamed && id != "" {
+		connection.sink.Emit(protocol.Event{Type: protocol.Thought, Text: text, Thought: span})
+	}
 }

@@ -169,8 +169,16 @@ func dshExit(tool *protocol.Tool, out object) {
 // Project the same call header for live items and thread history. Only the
 // invocation's own description belongs here, not approval prompts or a
 // description of the tool from the MCP catalog.
-func codexToolCall(item object, kind string) *protocol.Tool {
+func codexToolCall(item object) *protocol.Tool {
 	name := stdio.Text(item["type"])
+	kind := map[string]string{
+		"commandExecution": "execute", "fileChange": "edit", "webSearch": "search",
+		"mcpToolCall": "other", "dynamicToolCall": "other", "collabAgentToolCall": "other",
+		"imageView": "read", "imageGeneration": "other", "sleep": "other",
+	}[name]
+	if kind == "" {
+		return nil
+	}
 	tool := &protocol.Tool{
 		ID:       stdio.Text(item["id"]),
 		Kind:     kind,
@@ -179,7 +187,8 @@ func codexToolCall(item object, kind string) *protocol.Tool {
 		RawInput: toolArguments(item["arguments"]),
 		Extra:    object{"runtimeId": "codex"},
 	}
-	if name == "commandExecution" {
+	switch name {
+	case "commandExecution":
 		tool.Extra["toolFormat"] = "command.v1"
 		input := object{"command": item["command"], "cwd": item["cwd"]}
 		description := cmp.Or(
@@ -190,20 +199,60 @@ func codexToolCall(item object, kind string) *protocol.Tool {
 			input["description"] = description
 		}
 		tool.RawInput = input
+	case "collabAgentToolCall":
+		tool.RawInput = fields(item, "tool", "prompt", "model", "reasoningEffort")
+	case "imageView":
+		tool.RawInput = fields(item, "path")
+		if path := stdio.Text(item["path"]); path != "" {
+			tool.Extra["locations"] = []object{{"path": path}}
+		}
+	case "imageGeneration":
+		tool.RawInput = fields(item, "revisedPrompt", "transparentBackground")
+	case "webSearch":
+		tool.RawInput = fields(item, "query", "action")
+	case "sleep":
+		tool.RawInput = fields(item, "durationMs")
 	}
 	return tool
 }
 
-func (connection *peer) codexTool(item object, completed bool) {
-	title := stdio.Text(item["type"])
-	kind := map[string]string{"commandExecution": "execute", "fileChange": "edit", "mcpToolCall": "other", "webSearch": "search", "dynamicToolCall": "other"}[title]
-	if kind == "" {
+func codexToolStatus(item object) string {
+	if item["status"] == "failed" || item["status"] == "declined" || item["success"] == false || item["failure"] != nil {
+		return "failed"
+	}
+	return "completed"
+}
+
+func setCodexToolOutput(tool *protocol.Tool, item object, turnID string) {
+	if item["type"] == "imageGeneration" {
+		// Generated images occupy slot zero. Live items and older projections
+		// carry the full result instead of an imageRef. Keep only its address.
+		if turnID != "" && tool.ID != "" && item["status"] == "completed" && codexToolStatus(item) == "completed" {
+			ref := object{"turnId": turnID, "itemId": tool.ID, "index": 0}
+			if key := stdio.Text(stdio.Map(item["imageRef"])["sourceKey"]); key != "" {
+				ref["sourceKey"] = key
+			}
+			tool.Extra["generatedImage"] = ref
+		}
+		tool.RawOutput = fields(item, "savedPath", "imageMetadata", "failure")
 		return
 	}
-	tool := codexToolCall(item, kind)
+	for _, key := range []string{"aggregatedOutput", "changes", "result", "error", "contentItems", "results"} {
+		if item[key] != nil {
+			tool.RawOutput = item[key]
+			return
+		}
+	}
+}
+
+func (connection *peer) codexTool(item object, completed bool, turnID string) {
+	tool := codexToolCall(item)
+	if tool == nil {
+		return
+	}
 	out := object{}
 	approval := ""
-	switch kind {
+	switch tool.Kind {
 	case "execute":
 		approval = stdio.Text(item["command"])
 		if completed && stdio.Map(tool.RawInput)["description"] == nil {
@@ -219,7 +268,7 @@ func (connection *peer) codexTool(item object, completed bool) {
 		approval = codexPatch(tool, stdio.List(item["changes"]), out, completed)
 	default:
 		if completed {
-			tool.RawOutput = item["aggregatedOutput"]
+			setCodexToolOutput(tool, item, turnID)
 		}
 	}
 	event := protocol.Event{Type: protocol.ToolCall, Tool: tool}
@@ -227,14 +276,11 @@ func (connection *peer) codexTool(item object, completed bool) {
 		connection.startTool(tool, approval)
 	} else {
 		event.Type = protocol.ToolUpdate
-		tool.Status = "completed"
+		tool.Status = codexToolStatus(item)
 		if item["status"] == "declined" {
 			out["declined"] = true
 		}
-		if item["status"] == "failed" || item["status"] == "declined" {
-			tool.Status = "failed"
-		}
-		if (kind == "execute" || kind == "edit") && item["durationMs"] != nil {
+		if (tool.Kind == "execute" || tool.Kind == "edit") && item["durationMs"] != nil {
 			out["durationMs"] = item["durationMs"]
 		}
 		connection.updateTool(tool, out)

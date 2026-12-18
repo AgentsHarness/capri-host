@@ -2,33 +2,15 @@ package rpc
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
-func branchDirectory(left, right string) bool {
-	if !filepath.IsAbs(left) || !filepath.IsAbs(right) {
-		return false
-	}
-	if left == right {
-		return true
-	}
-	a, err := os.Stat(left)
-	if err != nil || !a.IsDir() {
-		return false
-	}
-	b, err := os.Stat(right)
-	return err == nil && os.SameFile(a, b)
-}
-
 func (p *peer) matchesThread(thread object, id string) bool {
 	return id != "" && thread["id"] == id && codexRoot(thread) &&
-		branchDirectory(p.cwd, stdio.Text(thread["cwd"]))
+		protocol.SameWorkspace(p.cwd, stdio.Text(thread["cwd"]))
 }
 
 func (p *peer) codexBranchThread(ctx context.Context) (object, error) {
@@ -74,14 +56,7 @@ func (p *peer) codexBranchPoints(ctx context.Context, rewind bool) ([]branchPoin
 			if item["type"] != "userMessage" {
 				continue
 			}
-			var text []string
-			for _, content := range stdio.List(item["content"]) {
-				block := stdio.Map(content)
-				if block["type"] == "text" {
-					text = append(text, stdio.Text(block["text"]))
-				}
-			}
-			points = append(points, branchPoint{ID: stdio.Text(turn["id"]), Text: strings.Join(text, "\n"), turn: i})
+			points = append(points, branchPoint{ID: stdio.Text(turn["id"]), Text: codexMessageText(item), turn: i})
 			break
 		}
 	}

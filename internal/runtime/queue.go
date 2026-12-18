@@ -16,7 +16,10 @@ import (
 type queueEntry struct {
 	protocol.Prompt
 	version int64
+	batched bool
 }
+
+func (item queueEntry) native() bool { return item.Behavior == capri.Steer || item.batched }
 
 // Bound reconciliation history to this in-memory queue. A missing ID alone
 // does not distinguish a lost enqueue from a completed or removed prompt.
@@ -40,7 +43,10 @@ func (current *session) queueState() map[string]any {
 				}
 			}
 			item["behavior"], item["version"], item["imageCount"] = next.Behavior, next.version, images
-			item["editable"] = next.Behavior == capri.FollowUp && next.editable()
+			item["editable"] = !next.native() && next.editable()
+			if next.batched {
+				item["submitted"] = true
+			}
 		}
 		entries = append(entries, item)
 	}
@@ -71,14 +77,43 @@ func (current *session) steerCount() int {
 	return len(current.queue)
 }
 
-func (current *session) discardSteers() {
-	current.queue = slices.Delete(current.queue, 0, current.steerCount())
+// Submitted steers precede submitted follow-ups. Remaining rows still
+// belong to the Host and can be edited or reordered.
+func (current *session) submittedCount() int {
+	for i, item := range current.queue {
+		if !item.native() {
+			return i
+		}
+	}
+	return len(current.queue)
 }
 
-func (current *session) noteDrained(n int) {
-	for _, row := range current.queue[:n] {
-		current.drainedSteers = append(current.drainedSteers, row.ID)
+func (current *session) noteDrained(rows []queueEntry) {
+	for _, row := range rows {
+		current.drainedInputs = append(current.drainedInputs, protocol.Prompt{ID: row.ID, Behavior: row.Behavior})
 	}
+}
+
+func (current *session) drain(event protocol.Event) {
+	if !current.hosted || current.settling || current.clearing || event.Drained <= 0 {
+		return
+	}
+	start, end := 0, current.steerCount()
+	if event.Type == protocol.FollowUpDrained {
+		start, end = end, current.submittedCount()
+	}
+	end = min(start+event.Drained, end)
+	if start >= end {
+		return
+	}
+	current.noteDrained(current.queue[start:end])
+	for _, row := range current.queue[start:end] {
+		if !row.batched {
+			current.markSettled(row.ID)
+		}
+	}
+	current.queue = slices.Delete(current.queue, start, end)
+	current.queueChanged()
 }
 
 func (current *session) dequeue(event protocol.Event) {
@@ -89,19 +124,35 @@ func (current *session) dequeue(event protocol.Event) {
 		// A native message can still arrive after clear_queue. The delivered
 		// blocks are authoritative, never borrow a subsequent row's images.
 		current.flush()
-		id := uniqueID("steer")
-		if len(current.drainedSteers) > 0 {
-			id = current.drainedSteers[0]
-			current.drainedSteers = current.drainedSteers[1:]
-		} else if current.steerCount() > 0 {
+		next := protocol.Prompt{ID: uniqueID("steer"), Behavior: capri.Steer}
+		if len(current.drainedInputs) > 0 {
+			next = current.drainedInputs[0]
+			current.drainedInputs = current.drainedInputs[1:]
+		} else if current.submittedCount() > 0 {
 			// During a clear, the provider can report delivery before the
 			// RPC returns. Remove exactly this FIFO head from the candidates.
-			id = current.queue[0].ID
-			current.markSettled(id)
+			next = current.queue[0].Prompt
+			if next.Behavior == capri.Steer {
+				current.markSettled(next.ID)
+			}
 			current.queue = slices.Delete(current.queue, 0, 1)
 			current.queueChanged()
 		}
-		current.publishInput(protocol.Prompt{ID: id, Behavior: capri.Steer, Blocks: event.Steered}, time.Now().UnixMilli())
+		next.Blocks = event.Steered
+		if next.Behavior == capri.FollowUp {
+			if !event.BatchMember {
+				pending := current.drainedInputs
+				current.completeTurn("end_turn", "")
+				current.drainedInputs = pending
+				next.Behavior = ""
+				current.begin(next)
+				return
+			}
+			current.markSettled(next.ID)
+			current.queueChanged()
+			next.Behavior = capri.Steer
+		}
+		current.publishInput(next, time.Now().UnixMilli())
 		return
 	}
 	if len(current.queue) == 0 {
@@ -131,7 +182,7 @@ func terminalResult(event protocol.Event) (string, string) {
 	}
 }
 
-// A steer may land after Pi's last poll. At settlement there are no more
+// A submission may land after Pi's last poll. At settlement there are no more
 // in-flight deliveries: reclaim only an exact, acknowledged native queue.
 func (current *session) advance(generation uint64, id string, event protocol.Event) {
 	current.op.Lock()
@@ -141,7 +192,7 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 		current.mu.Unlock()
 		return
 	}
-	if n := current.steerCount(); n > 0 {
+	if n := current.submittedCount(); n > 0 {
 		queue := current.peer.(protocol.HostQueue)
 		current.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -152,9 +203,9 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 			current.mu.Unlock()
 			return
 		}
-		n = current.steerCount()
+		n = current.submittedCount()
 		if err != nil || removed != n {
-			current.finish("error", "无法确认引导消息是否已送达，已暂停后续队列")
+			current.finish("error", "无法确认排队消息是否已送达，已暂停后续队列")
 			current.mu.Unlock()
 			if err != nil {
 				current.stop()
@@ -168,6 +219,7 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 		}
 		for i := range n {
 			current.queue[i].Behavior = capri.FollowUp
+			current.queue[i].batched = false
 		}
 	}
 	if current.cancelSettled {
@@ -195,12 +247,15 @@ func (current *session) startQueued(index int) error {
 	return current.submit(context.Background(), peer, prompt)
 }
 
-// Steers occupy a read-only prefix, follow-ups never leave the host until
-// dispatch. A failed promotion goes back into its original follow-up slot.
-func (current *session) sendSteer(ctx context.Context, peer protocol.HostQueue, item, original queueEntry, restore int) error {
+// A failed promotion goes back into its original follow-up slot.
+func (current *session) sendQueued(ctx context.Context, peer protocol.HostQueue, item, original queueEntry, restore int) error {
 	deadline, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	queued, err := peer.Steer(deadline, item.Prompt)
+	deliver := peer.Steer
+	if item.batched {
+		deliver = peer.(protocol.BatchQueue).FollowUp
+	}
+	queued, err := deliver(deadline, item.Prompt)
 	if err == nil && queued {
 		return nil
 	}
@@ -217,7 +272,7 @@ func (current *session) sendSteer(ctx context.Context, peer protocol.HostQueue, 
 		}
 		current.queue = slices.Delete(current.queue, i, i+1)
 		if err != nil && restore >= 0 {
-			current.queue = slices.Insert(current.queue, current.steerCount()+restore, original)
+			current.queue = slices.Insert(current.queue, current.submittedCount()+restore, original)
 		} else if err != nil {
 			delete(current.seen, item.ID)
 		} else {
@@ -286,7 +341,7 @@ func (current *session) ControlQueue(ctx context.Context, _ string, command prot
 			cancel()
 			current.mu.Lock()
 			current.clearing = false
-			n := current.steerCount()
+			n := current.submittedCount()
 			if generation != current.generation || err != nil || removed < 0 || removed > n {
 				current.mu.Unlock()
 				if err != nil {
@@ -294,7 +349,7 @@ func (current *session) ControlQueue(ctx context.Context, _ string, command prot
 				}
 				return protocol.ErrConflict
 			}
-			current.noteDrained(n - removed)
+			current.noteDrained(current.queue[:n-removed])
 		}
 		for _, row := range current.queue {
 			current.markSettled(row.ID)
@@ -319,7 +374,7 @@ func (current *session) ControlQueue(ctx context.Context, _ string, command prot
 	}
 	original := current.queue[index]
 	item := original
-	if item.Behavior == capri.Steer {
+	if item.native() {
 		current.mu.Unlock()
 		return unsupported
 	}
@@ -348,13 +403,14 @@ func (current *session) ControlQueue(ctx context.Context, _ string, command prot
 			current.mu.Unlock()
 			return unsupported
 		}
+		restore := index - current.submittedCount()
 		first := current.steerCount()
 		item.Behavior = capri.Steer
 		copy(current.queue[first+1:index+1], current.queue[first:index])
 		current.queue[first] = item
 		current.queueChanged()
 		current.mu.Unlock()
-		return current.sendSteer(ctx, peer, item, original, index-first)
+		return current.sendQueued(ctx, peer, item, original, restore)
 	}
 	current.queueChanged()
 	current.mu.Unlock()
@@ -370,7 +426,7 @@ func (current *session) reorder(ids []string) error {
 		byID[item.ID] = item
 	}
 	next := make([]queueEntry, len(ids))
-	locked := current.steerCount()
+	locked := current.submittedCount()
 	for i, id := range ids {
 		item, ok := byID[id]
 		if !ok || i < locked && current.queue[i].ID != id {

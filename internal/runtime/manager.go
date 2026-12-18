@@ -42,6 +42,7 @@ type Manager struct {
 	sessions       map[string]*session
 	archives       map[string]protocol.SessionArchive
 	archiveMu      sync.Mutex
+	libraryMu      sync.RWMutex
 	archiveScan    chan struct{}
 	archiveAccess  time.Time
 	archiveChecked time.Time
@@ -250,6 +251,12 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 	capabilities[capri.ClientResponseCap] = supportsClientResponse(driver, info)
 	if manager.archives[info.ID] != nil {
 		capabilities[capri.SessionArchive] = true
+	}
+	_, library := driver.(protocol.SessionLibrary)
+	for _, key := range []string{capri.NativeHistorySearch, capri.NativeArchive, capri.NativeDelete} {
+		if capabilities[key] {
+			capabilities[key] = info.Available && library
+		}
 	}
 	setBranchCapabilities(driver, info.Available, capabilities)
 	setActivityCapabilities(driver, info.Available, capabilities)
@@ -549,6 +556,13 @@ func (manager *Manager) StartDrivers(ctx context.Context) {
 	ctx, manager.stopDrivers = context.WithCancel(ctx)
 	if len(manager.archives) > 0 {
 		manager.driverTasks.Go(func() { manager.watchArchives(ctx) })
+	}
+	for kind, archive := range manager.archives {
+		if active, ok := archive.(protocol.ActiveArchive); ok {
+			if changes := active.ArchiveChanges(); changes != nil {
+				manager.driverTasks.Go(func() { manager.watchArchiveChanges(ctx, kind, active, changes) })
+			}
+		}
 	}
 	for _, driver := range manager.drivers {
 		if worker, ok := driver.(protocol.BackgroundDriver); ok && driver.Info().Available {

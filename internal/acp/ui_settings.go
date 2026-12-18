@@ -3,6 +3,8 @@ package acp
 import (
 	"fmt"
 	"math"
+	"os"
+	"strings"
 )
 
 // FE-consumed [ui] scalars that POST /api/settings may write. Everything
@@ -15,6 +17,45 @@ var writableUIKeys = map[string]func(any) (any, error){
 	"permission_mode":         requirePermissionMode,
 	"follow_up_behavior":      requireFollowUpBehavior,
 	"tool_call_density":       requireToolCallDensity,
+	"hunk_tracker_mode":       requireHunkTrackerMode,
+}
+
+func requireHunkTrackerMode(value any) (any, error) {
+	switch value {
+	case "off", "agent_only", "all_dirty":
+		return value, nil
+	default:
+		return nil, fmt.Errorf("必须是 off / agent_only / all_dirty")
+	}
+}
+
+func (b *Bridge) hunkTrackerMode() string {
+	mode := os.Getenv("GROK_HUNK_TRACKER")
+	for _, item := range b.cfg.SpawnEnv {
+		if v, ok := strings.CutPrefix(item, "GROK_HUNK_TRACKER="); ok {
+			mode = v
+		}
+	}
+	if strings.TrimSpace(mode) == "" {
+		path, err := b.ConfigTOMLPath()
+		if err != nil {
+			return "off"
+		}
+		cfg, err := readConfigTable(path)
+		if err != nil {
+			return "off"
+		}
+		ui, _ := cfg["ui"].(map[string]any)
+		mode, _ = ui["hunk_tracker_mode"].(string)
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		return "agent_only"
+	}
+	if _, err := requireHunkTrackerMode(mode); err != nil {
+		return "off"
+	}
+	return mode
 }
 
 // FE-consumed [toolset.ask_user_question] scalars that POST /api/settings

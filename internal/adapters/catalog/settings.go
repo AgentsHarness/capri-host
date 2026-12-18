@@ -40,6 +40,15 @@ func Detect(id string) (string, bool) {
 	return find(), true
 }
 
+// Configured resolves the running Host's selection for integrations that must
+// reuse the same installation, including a custom binary outside PATH.
+func Configured(id string, cfg config.Config) (string, bool) {
+	bin, known := map[string]string{
+		"codex": cfg.CodexBin, "dsh": cfg.DSHBin, "grok": cfg.GrokBin, "pi": cfg.PiBin,
+	}[id]
+	return stdio.Find(bin), known
+}
+
 // Apply validates the whole patch before changing the configuration.
 // Unchanged paths can refer to commands that have since been uninstalled.
 func (p RuntimePatch) Apply(f *config.File) error {

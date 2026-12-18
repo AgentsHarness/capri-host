@@ -14,6 +14,25 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 )
 
+// The initial rollout uses the thread ID. After a revert the filename is
+// rollout-<timestamp>-<thread ID>_<rollout ID>.jsonl, but session_meta.id
+// still identifies the owning thread.
+func codexRolloutIDs(name string) (owner, rollout string) {
+	const prefix = len("rollout-2006-01-02T15-04-05-")
+	stem, ok := strings.CutSuffix(strings.TrimSuffix(name, ".zst"), ".jsonl")
+	if !ok || !strings.HasPrefix(stem, "rollout-") || len(stem) <= prefix || stem[prefix-1] != '-' {
+		return "", ""
+	}
+	owner, rollout, segmented := strings.Cut(stem[prefix:], "_")
+	if !segmented {
+		return owner, owner
+	}
+	if owner == "" || rollout == "" {
+		return "", ""
+	}
+	return owner, rollout
+}
+
 // A CLI-only installation may have rollouts before the state database has
 // been created. Use the same bounded head scan as Codex's file catalog.
 func codexFiles(ctx context.Context, home, id string) ([]codexThread, error) {
@@ -43,18 +62,8 @@ func codexFiles(ctx context.Context, home, id string) ([]codexThread, error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		name := strings.TrimSuffix(entry.Name(), ".zst")
-		if !entry.Type().IsRegular() || !strings.HasPrefix(name, "rollout-") || !strings.HasSuffix(name, ".jsonl") {
-			return nil
-		}
-		// YYYY-MM-DDThh-mm-ss is followed by the thread's UUID.
-		stem := strings.TrimSuffix(name, ".jsonl")
-		prefix := len("rollout-2006-01-02T15-04-05-")
-		if len(stem) <= prefix {
-			return nil
-		}
-		owner, rollout, _ := strings.Cut(stem[prefix:], "_")
-		if id != "" && owner != id {
+		owner, rollout := codexRolloutIDs(entry.Name())
+		if !entry.Type().IsRegular() || owner == "" || id != "" && owner != id {
 			return nil
 		}
 		info, err := entry.Info()

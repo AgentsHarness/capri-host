@@ -8,6 +8,21 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
+func TestCodexReasoningNotifications(t *testing.T) {
+	var events []protocol.Event
+	p := &peer{sink: protocol.Sink{Emit: func(e protocol.Event) { events = append(events, e) }}}
+	item := object{"id": "r", "type": "reasoning", "summary": []any{"summary"}}
+	p.codexEvent("item/started", object{"turnId": "one", "item": item, "startedAtMs": float64(1797531686621)}, nil)
+	p.codexEvent("item/reasoning/summaryTextDelta", object{"turnId": "one", "itemId": "r", "delta": "summary"}, nil)
+	p.codexEvent("item/completed", object{"turnId": "one", "item": item, "completedAtMs": float64(1797531686623)}, nil)
+	p.codexEvent("item/completed", object{"turnId": "two", "item": item, "completedAtMs": float64(1797531809997)}, nil)
+	if len(events) != 3 || events[0].Text != "summary" || events[0].Thought.EndMs != 0 || events[1].Text != "" ||
+		events[1].Thought != (protocol.ThoughtSpan{ID: "r", StartMs: 1797531686621, EndMs: 1797531686623}) ||
+		events[2].Text != "summary" || events[2].Thought.StartMs != 0 {
+		t.Fatal(events)
+	}
+}
+
 func TestCodexArchiveUnfinishedTail(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string

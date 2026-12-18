@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 // ── x.ai client → agent extension methods ──────────────────────────
@@ -11,6 +13,44 @@ import (
 // Extension requests use the "_" prefix wire convention (same as
 // _x.ai/session/updates above); the agent's decoder strips it and routes
 // the remainder to the extension handler.
+
+// ReserveSessionAction pins the selected attachment across multi-step native
+// operations. A process pin alone still allows session/close between calls.
+func (b *Bridge) ReserveSessionAction(ctx context.Context, id, cwd string) (func(), error) {
+	if id == "" || cwd == "" {
+		return nil, protocol.ErrInvalid
+	}
+	if err := b.pinProcess(ctx); err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	s := b.sessions[id]
+	missing := s == nil || s.Cwd != cwd
+	if missing || s.closing || s.historyWrite {
+		b.mu.Unlock()
+		b.unpinProcess()
+		if missing {
+			return nil, protocol.ErrNotFound
+		}
+		return nil, protocol.ErrBusy
+	}
+	s.extensionUsers++
+	unloaded := s.unloaded
+	b.mu.Unlock()
+	release := func() {
+		b.mu.Lock()
+		s.extensionUsers--
+		b.mu.Unlock()
+		b.unpinProcess()
+	}
+	if unloaded {
+		if err := b.ensureResident(ctx, id); err != nil {
+			release()
+			return nil, err
+		}
+	}
+	return release, nil
+}
 
 // XaiCall sends a client→agent x.ai extension request with the official
 // "_" wire prefix ("_x.ai/<method>") and preserves the result envelope.
@@ -231,6 +271,7 @@ func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[strin
 		return nil, err
 	}
 	// Clear roster and last-session pointers only after native confirmation.
+	b.releaseExitedTerminals(ctx, sessionID)
 	b.mu.Lock()
 	b.forgetSessionLocked(sessionID)
 	b.mu.Unlock()

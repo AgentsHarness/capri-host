@@ -293,8 +293,8 @@ func TestDeliveryBeforeClearReceipt(t *testing.T) {
 			current, _ := m.lookup(id)
 			current.mu.Lock()
 			defer current.mu.Unlock()
-			if len(current.drainedSteers) != 0 || len(current.queue) != 0 || len(p.started) > 0 {
-				t.Fatal("ghost delivery", current.drainedSteers, current.queue)
+			if len(current.drainedInputs) != 0 || len(current.queue) != 0 || len(p.started) > 0 {
+				t.Fatal("ghost delivery", current.drainedInputs, current.queue)
 			}
 			for {
 				select {

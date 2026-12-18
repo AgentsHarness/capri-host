@@ -13,10 +13,17 @@ import (
 )
 
 func (driver *Driver) harnessPeer(source protocol.HistorySource) (*peer, error) {
+	if driver.Kind != "dsh" {
+		return nil, protocol.ErrUnsupported
+	}
+	return driver.attachedPeer(source)
+}
+
+func (driver *Driver) attachedPeer(source protocol.HistorySource) (*peer, error) {
 	driver.mu.RLock()
 	defer driver.mu.RUnlock()
 	connection := driver.peers[source.NativeID]
-	if driver.Kind != "dsh" || source.NativeID == "" || connection == nil || connection.id != source.NativeID || connection.publicID != source.ID || source.Cwd != connection.cwd {
+	if source.NativeID == "" || connection == nil || connection.id != source.NativeID || connection.publicID != source.ID || source.Cwd != connection.cwd {
 		return nil, protocol.ErrNotFound
 	}
 	return connection, nil
@@ -24,21 +31,22 @@ func (driver *Driver) harnessPeer(source protocol.HistorySource) (*peer, error) 
 
 func (driver *Driver) SessionExtensions() []protocol.Extension {
 	if driver.Kind == "codex" {
-		return driver.codexCatalogExtensions()
+		return driver.addManagement(driver.codexCatalogExtensions())
 	}
 	if driver.Kind != "dsh" {
 		return nil
 	}
-	return []protocol.Extension{
+	return driver.addManagement([]protocol.Extension{
 		driver.catalogAction("plugins/list", capri.DSHPlugins, false, harnessCatalog("plugins")),
 		driver.catalogAction("workflows/list", capri.DSHWorkflows, false, harnessCatalog("workflows")),
 		driver.catalogAction("agents/list", capri.DSHAgents, false, harnessCatalog("agents")),
 		driver.catalogAction("mcp/list", capri.DSHMcp, false, harnessCatalog("mcp")),
 		driver.catalogAction("mcp/read-resource", capri.DSHMcp, false, harnessCatalog("read")),
+		driver.catalogAction("mcp/call", capri.DSHMcpCall, true, harnessCatalog("call")),
 		{Name: "skills/list", Capability: capri.DSHSkills, Live: true, Run: driver.skills},
 		{Name: "team", Capability: capri.DSHTeam, Live: true, Run: driver.team},
 		{Name: "team/update", Capability: capri.DSHTeamManage, Live: true, Idle: true, Run: driver.updateTeam},
-	}
+	})
 }
 
 func (driver *Driver) harnessRead(ctx context.Context, source protocol.HistorySource, method string, change *capri.DSHTeamChange) (object, error) {

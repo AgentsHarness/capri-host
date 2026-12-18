@@ -15,11 +15,16 @@ type SessionExtensions interface {
 }
 
 type Extension struct {
-	Name       string // Relative action, e.g. "memory/list".
-	Capability string // Qualified key, e.g. "example.notes".
-	Idle       bool
-	Live       bool // Resolve a cold session before accessing attached native services.
-	Run        func(context.Context, HistorySource, json.RawMessage) (any, error)
+	Name           string // Relative action, e.g. "memory/list".
+	Capability     string // Qualified key, e.g. "example.notes".
+	Idle           bool
+	Live           bool // Resolve a cold session before accessing attached native services.
+	WorkspaceWrite bool
+	GitSyncActions []string // The subset of write operations that modify remote repositories.
+	Run            func(context.Context, HistorySource, json.RawMessage) (any, error)
+	// Per-session processes have no global lookup table. A live action may
+	// use the resolved peer directly, under the same operation lock as Run.
+	RunPeer func(context.Context, Peer, json.RawMessage) (any, error)
 }
 
 // Goals is an optional binding between a session owner and a goal engine.
@@ -53,6 +58,7 @@ type ProviderAction struct {
 	SessionRequired  bool
 	ActiveSession    func(cwd string) string
 	WorkspaceWrite   bool
+	GitSyncActions   []string
 	Run              ProviderHandler
 }
 

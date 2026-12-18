@@ -53,6 +53,9 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 	}
 	kind, _ := update[kSessionUpdate].(string)
 	replay := paramsIsReplay(params)
+	if kind == "subagent_spawned" || kind == "subagent_finished" {
+		update = b.subagentTargetUpdate(sid, kind, update, !replay && sessionIdExplicit(params) == sid)
+	}
 	// Manual compaction has no prompt or turn_completed. Consume both ACP
 	// carriers before they can arm the observed-turn busy flag.
 	if (strings.HasPrefix(kind, "auto_compact_") || kind == "usage_update") && !replay && b.captureCompact(sid, kind, update) {
@@ -166,20 +169,25 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		}
 		return true
 	case "agent_thought_chunk":
-		// content is typically { "type":"text", "text":"..." }; accept a few shapes
-		if text := contentText(update[kContent]); text != "" {
-			ev := attachStreamMeta(Event{kType: "thought", kText: text}, params)
-			// Forward the chunk meta verbatim (hideFromScrollback etc.)
-			// so live rendering treats it like the replay path does.
-			if meta, ok := update[kMeta].(map[string]any); ok {
-				ev[kMetaOut] = meta
+		text := contentText(update[kContent])
+		ev := attachStreamMeta(Event{kType: "thought", kText: text}, params)
+		if meta, ok := update[kMeta].(map[string]any); ok {
+			ev[kMetaOut] = meta
+		}
+		if text == "" {
+			// A separate item completion updates its existing row without
+			// adding a token to the generation rate.
+			id, _ := ev["thoughtId"].(string)
+			start := toInt64(ev["thoughtStartMs"])
+			if id != "" && start > 0 && toInt64(ev["thoughtEndMs"]) > start {
+				b.Broadcast(tag(ev))
 			}
-			b.Broadcast(tag(ev))
-			// 思考文本同样更新生成速率（见 genrate.go）。
-			now, streamStartMs, agentClock := metaAgentTs(params)
-			if rate, ok := b.genRate.observe(sid, text, now, agentClock, streamStartMs); ok {
-				b.Broadcast(tag(Event{kType: "gen_rate", kRate: rate, kActive: true}))
-			}
+			return true
+		}
+		b.Broadcast(tag(ev))
+		now, streamStartMs, agentClock := metaAgentTs(params)
+		if rate, ok := b.genRate.observe(sid, text, now, agentClock, streamStartMs); ok {
+			b.Broadcast(tag(Event{kType: "gen_rate", kRate: rate, kActive: true}))
 		}
 		return true
 	case "tool_call":
@@ -649,8 +657,13 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 		// MCP 初始化进度（extensions/mcp.rs INIT_PROGRESS）。
 		b.Broadcast(withSid(Event{kType: "mcp_init_progress", kParams: params}))
 	case "x.ai/terminal/pty/notification":
-		// PTY 输出通知（terminal/pty_session.rs:23 NOTIFICATION_METHOD）。
-		b.Broadcast(withSid(Event{kType: "pty_notification", kParams: params}))
+		// The PTY rail has no sessionId. Don't attribute a shell's output
+		// to whichever session is in focus, or put it on the shared feed.
+		if fieldText(params, "terminalId") != "" {
+			b.terminalNotification(params)
+		} else {
+			b.Broadcast(withExplicitSid(Event{kType: "pty_notification", kParams: params}))
+		}
 	case "x.ai/session/interjection":
 		// 回合中插话（session/acp_session_impl/interjection.rs:171）：
 		// {sessionId, text, interjectionId?}。

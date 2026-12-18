@@ -244,7 +244,12 @@ func (log dshLog) summary(ctx context.Context, root *os.Root) (string, string, i
 		if event.Type == "session/title" {
 			title = stdio.Text(event.Data["title"])
 		}
-		if first && event.Type == "user/message" && event.user() {
+		if preview == "" {
+			if command := event.shellCommand(); command != "" {
+				preview = "!" + command
+			}
+		}
+		if first && event.Type == "user/message" && event.visibleInput() {
 			first = false
 			for _, v := range stdio.List(event.Data["content"]) {
 				block := stdio.Map(v)
@@ -262,15 +267,70 @@ func (log dshLog) summary(ctx context.Context, root *os.Root) (string, string, i
 	return title, preview, updated, err
 }
 
-func (driver *Driver) dshSessions(ctx context.Context, home string) ([]protocol.DiscoveredSession, error) {
+// Both DSH storage backends hold the session's exclusive write lease for
+// the lifetime of the attached agent, including its maintenance operations.
+func (p *peer) HoldsArchiveWriter() bool {
+	return p.driver.Kind == "dsh"
+}
+
+func (driver *Driver) ArchiveChanges() <-chan string {
+	if driver.Kind != "dsh" {
+		return nil
+	}
+	driver.mu.Lock()
+	defer driver.mu.Unlock()
+	if driver.scheduler.committed == nil {
+		driver.scheduler.committed = make(chan string, 64)
+	}
+	return driver.scheduler.committed
+}
+
+func (driver *Driver) ArchiveSession(ctx context.Context, id string) (protocol.DiscoveredSession, error) {
+	var empty protocol.DiscoveredSession
+	if driver.Kind != "dsh" || id == "" {
+		return empty, protocol.ErrUnsupported
+	}
+	home, err := driver.archiveHome()
+	if err != nil {
+		return empty, err
+	}
+	rows, err := driver.dshCatalogSessions(ctx, home, id, false)
+	if err != nil {
+		return empty, err
+	}
+	if len(rows) != 1 || rows[0].NativeID != id {
+		return empty, protocol.ErrNotFound
+	}
+	return rows[0], nil
+}
+
+func (driver *Driver) dshCatalogSessions(ctx context.Context, home, id string, archived bool) ([]protocol.DiscoveredSession, error) {
+	var workspace struct {
+		Global struct{ ArchivedSessionIDs []string }
+	}
+	data, err := os.ReadFile(filepath.Join(home, "storages", "workspace.json"))
+	if err == nil {
+		if err := json.Unmarshal(data, &workspace); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	hidden := map[string]bool{}
+	for _, id := range workspace.Global.ArchivedSessionIDs {
+		hidden[id] = true
+	}
 	var items []protocol.DiscoveredSession
-	err := visitDSH(ctx, home, "", func(root *os.Root, log dshLog) error {
+	err = visitDSH(ctx, home, id, func(root *os.Root, log dshLog) error {
+		if hidden[log.ID] != archived {
+			return nil
+		}
 		title, preview, updated, err := log.summary(ctx, root)
 		// Retain an existing snapshot on a failed read.
 		if err != nil {
 			title, preview = "", ""
 		}
-		if err != nil || title != "" || preview != "" {
+		if archived || err != nil || title != "" || preview != "" {
 			items = append(items, driver.discovered(log.ID, log.Cwd, title, preview, log.CreatedAt, updated))
 		}
 		return ctx.Err()
@@ -281,7 +341,7 @@ func (driver *Driver) dshSessions(ctx context.Context, home string) ([]protocol.
 func (driver *Driver) replayDSH(ctx context.Context, home string, replay *archiveReplay) error {
 	found := false
 	err := visitDSH(ctx, home, replay.source.NativeID, func(root *os.Root, log dshLog) error {
-		if log.ID != replay.source.NativeID || !branchDirectory(log.Cwd, replay.source.Cwd) {
+		if log.ID != replay.source.NativeID || !protocol.SameWorkspace(log.Cwd, replay.source.Cwd) {
 			return protocol.ErrConflict
 		}
 		found = true

@@ -5,6 +5,7 @@ package grok
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/acp"
@@ -14,6 +15,10 @@ import (
 
 type Driver struct {
 	*acp.Bridge
+	bin      string
+	env      []string
+	services cliServices
+	importMu sync.Mutex
 }
 
 // Grok assigns native IDs without a runtime prefix.
@@ -56,14 +61,20 @@ func (d *Driver) Info() capri.RuntimeInfo {
 			capri.GrokGitManage: true, capri.GrokSessions: true, capri.GrokSessionsManage: true,
 			capri.HostGoal: true, capri.HostGoalManage: true, capri.GrokMcpCall: true,
 			capri.GrokMcpAuth: true, capri.GrokPlugins: true,
+			capri.GrokPluginsInspect: d.bin != "", capri.GrokPluginsManage: d.bin != "",
+			capri.GrokSystem: d.bin != "", capri.GrokSystemManage: d.bin != "", capri.GrokBatch: d.bin != "",
 			capri.GrokHistorySearch: true, capri.GrokMode: true, capri.GrokBtw: true,
 			capri.GrokRecap: true, capri.GrokScheduler: true, capri.GrokMedia: true,
 			capri.GrokLoop: true, capri.GrokRestart: true, capri.GrokFeedback: true,
-			capri.GrokPlan: true,
+			capri.GrokPlan:     true,
+			capri.GrokTerminal: true, capri.GrokTerminalManage: true,
+			capri.GrokChanges: true, capri.GrokChangesManage: true, capri.GrokCode: true,
+			capri.GrokCloud: true, capri.GrokCloudManage: true, capri.GrokFeedbackManage: true, capri.GrokSubagent: true,
 
 			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true,
 			capri.TaskList: true, capri.SubagentList: true, capri.TaskProbe: true,
-			capri.TaskKill: true, capri.SubagentCancel: true, capri.TerminalBackground: true, capri.TaskOutput: true,
+			capri.SubagentMessage: d.Bridge != nil,
+			capri.TaskKill:        true, capri.SubagentCancel: true, capri.TerminalBackground: true, capri.TaskOutput: true,
 			capri.FollowUp: true, capri.Interject: true, capri.NativeFollowUpPreference: true,
 			capri.QueueEdit: true, capri.QueueRemove: true, capri.QueueReorder: true,
 			capri.QueueInterject: true, capri.QueueEditLock: true, capri.QueueClear: true,

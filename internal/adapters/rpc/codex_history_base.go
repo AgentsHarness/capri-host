@@ -2,8 +2,10 @@ package rpc
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -55,11 +57,10 @@ func (base *historyBase) prefix(ctx context.Context, home string, depth int) ([]
 		return nil, err
 	}
 	defer root.Close()
-	suffix := "-" + base.ThreadID
-	if base.RolloutID != "" && base.RolloutID != base.ThreadID {
-		suffix += "_" + base.RolloutID
-	}
-	var path string
+	// Codex stores the referenced rollout in history_base.thread_id unless
+	// rollout_id is explicit. A fork can reference another thread's rollout.
+	rolloutID := cmp.Or(base.RolloutID, base.ThreadID)
+	var path, owner string
 	for _, folder := range []string{"sessions", "archived_sessions"} {
 		err := fs.WalkDir(root.FS(), folder, func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -68,11 +69,13 @@ func (base *historyBase) prefix(ctx context.Context, home string, depth int) ([]
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), "rollout-") && strings.HasSuffix(strings.TrimSuffix(entry.Name(), ".zst"), suffix+".jsonl") {
-				path = filepath.Join(home, filepath.FromSlash(strings.TrimSuffix(name, ".zst")))
-				return fs.SkipAll
+			threadID, segment := codexRolloutIDs(entry.Name())
+			if !entry.Type().IsRegular() || segment != rolloutID || base.RolloutID != "" && threadID != base.ThreadID {
+				return nil
 			}
-			return nil
+			owner = threadID
+			path = filepath.Join(home, filepath.FromSlash(strings.TrimSuffix(name, ".zst")))
+			return fs.SkipAll
 		})
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
@@ -81,7 +84,10 @@ func (base *historyBase) prefix(ctx context.Context, home string, depth int) ([]
 			break
 		}
 	}
-	thread := object{"archiveHome": home, "path": path, "id": base.ThreadID, "historyBase": true, "rolloutID": base.RolloutID, "endOffset": base.End}
+	if path == "" {
+		return nil, fmt.Errorf("%w，找不到 Codex 历史分段 %q", protocol.ErrConflict, rolloutID)
+	}
+	thread := object{"archiveHome": home, "path": path, "id": owner, "historyBase": true, "rolloutID": rolloutID, "endOffset": base.End}
 	header, err := codexHeader(thread)
 	if err != nil {
 		return nil, err

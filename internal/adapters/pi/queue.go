@@ -37,14 +37,26 @@ func promptCommand(prompt protocol.Prompt) (object, error) {
 // Unlike prompt(streamingBehavior=steer), steer cannot start a second run
 // if the previous one settles while Pi's input hooks are executing.
 func (connection *peer) Steer(ctx context.Context, prompt protocol.Prompt) (bool, error) {
-	if _, shell := bashCommand(prompt); shell || connection.shell.running() {
+	return connection.enqueue(ctx, prompt, "steer")
+}
+
+func (connection *peer) BatchFollowUps() bool {
+	return connection.batchMode.Load() && connection.streaming.Load() && !connection.shell.running()
+}
+
+func (connection *peer) FollowUp(ctx context.Context, prompt protocol.Prompt) (bool, error) {
+	return connection.enqueue(ctx, prompt, "follow_up")
+}
+
+func (connection *peer) enqueue(ctx context.Context, prompt protocol.Prompt, method string) (bool, error) {
+	if _, shell := prompt.ShellCommand(); shell || connection.shell.running() {
 		return false, protocol.ErrBusy
 	}
 	command, err := promptCommand(prompt)
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", protocol.ErrInvalid, err)
 	}
-	command["type"] = "steer"
+	command["type"] = method
 	delete(command, "streamingBehavior")
 	reply, err := connection.Call(ctx, command)
 	var rejected *stdio.Rejection
@@ -62,7 +74,11 @@ func (connection *peer) ClearQueue(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return len(stdio.List(reply["steering"])), nil
+	count := len(stdio.List(reply["steering"]))
+	if connection.batchMode.Load() {
+		count += len(stdio.List(reply["followUp"]))
+	}
+	return count, nil
 }
 
 // Images may be resized before delivery; never infer them from queue text.

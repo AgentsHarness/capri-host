@@ -289,7 +289,7 @@ func liteCoalesce(updates *[]any) int64 {
 	thoughtRun := -1
 	var skeleton int64
 	for i, raw := range src {
-		env, _, upd, kind, ok := liteUpdOf(raw)
+		env, params, upd, kind, ok := liteUpdOf(raw)
 		if !ok {
 			thoughtRun = -1
 			continue
@@ -310,7 +310,8 @@ func liteCoalesce(updates *[]any) int64 {
 			liteMergeTool(src[prev], env)
 			src[i] = nil
 		case "agent_thought_chunk":
-			if thoughtRun < 0 {
+			meta, _ := params[kMeta].(map[string]any)
+			if thoughtRun < 0 || !sameThought(src[thoughtRun], meta) {
 				thoughtRun = i
 				continue
 			}
@@ -329,6 +330,15 @@ func liteCoalesce(updates *[]any) int64 {
 	}
 	*updates = out
 	return skeleton
+}
+
+func sameThought(prev any, meta map[string]any) bool {
+	_, params, _, _, _ := liteUpdOf(prev)
+	prior, _ := params[kMeta].(map[string]any)
+	prevID, _ := prior["thoughtId"].(string)
+	id, _ := meta["thoughtId"].(string)
+	return prevID == id && liteAsInt(prior["thoughtStartMs"]) == liteAsInt(meta["thoughtStartMs"]) &&
+		liteAsInt(prior["thoughtEndMs"]) == liteAsInt(meta["thoughtEndMs"])
 }
 
 func liteMergeTool(dstRaw any, srcEnv map[string]any) {

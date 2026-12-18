@@ -5,6 +5,7 @@ package protocol
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
@@ -15,6 +16,7 @@ var (
 	ErrUnsupported  = errors.New("当前运行时不支持此操作")
 	ErrBusy         = errors.New("请先停止当前回合")
 	ErrSessionInUse = errors.New("此对话正由另一个客户端使用")
+	ErrNoRollout    = errors.New("原生线程尚无会话记录")
 	ErrConflict     = errors.New("会话状态冲突")
 	ErrInvalid      = errors.New("参数无效")
 )
@@ -43,6 +45,8 @@ type OpenResult struct {
 }
 
 type Prompt struct {
+	// Only a driver may resume an entry from its native submission queue.
+	NativeSubmissionID string `json:"-"`
 	// QuestionTimeout applies only to host-managed questions. Zero disables the host deadline.
 	QuestionTimeout *time.Duration
 	ID              string
@@ -50,6 +54,24 @@ type Prompt struct {
 	Behavior        string
 	MessageID       string
 	Meta            map[string]any
+}
+
+// Only the explicit composer shell block is executable. Plain text starting
+// with !, pasted snippets and prompt attachments stay on the prompt path.
+func (prompt Prompt) ShellCommand() (string, bool) {
+	for _, block := range prompt.Blocks {
+		meta, _ := block["_meta"].(map[string]any)
+		cmd, marked := meta["bash_command"]
+		text, _ := cmd.(string)
+		if !marked {
+			continue
+		}
+		if len(prompt.Blocks) != 1 || block["type"] != "text" || block["text"] != text || strings.TrimSpace(text) == "" {
+			return "", true
+		}
+		return text, true
+	}
+	return "", false
 }
 
 // A driver may emit during Open. The sink belongs to this connection only.
@@ -132,6 +154,7 @@ const (
 	Question   InteractionKind = "select"
 	Questions  InteractionKind = "questions"
 	Input      InteractionKind = "input"
+	MCPElicit  InteractionKind = "mcp_elicit"
 )
 
 type Option struct{ ID, Label, Description string }
@@ -160,6 +183,7 @@ type Interaction struct {
 	Title                string
 	Options              []Option
 	Questions            []QuestionItem
+	Elicitation          map[string]any
 	AllowInput           bool
 	Multiline            bool
 	Prefill, Placeholder string
@@ -170,6 +194,7 @@ type Answer struct {
 	OptionID, Value string
 	Cancelled       bool
 	Answers         []QuestionAnswer
+	Content         map[string]any
 }
 
 // InteractionResponder binds a browser response to the pending request's

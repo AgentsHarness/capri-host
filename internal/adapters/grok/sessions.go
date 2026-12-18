@@ -139,8 +139,8 @@ func (d *Driver) handleSessionStateExt(ctx context.Context, req protocol.Extensi
 	return d.xaiCall(ctx, "x.ai/session/state", map[string]any{"sessionId": req.SessionID, "cwd": body.Cwd})
 }
 
-// handleSessionImport — POST /api/extensions/grok/session-import {cwd, state?, updates?} →
-// x.ai/session/import {sessionId, cwd, state?, updates?}（camelCase）。
+// Grok skips imports whose destination already has a summary. The request's
+// sessionId binds its workspace, while newSessionId names the restored copy.
 func (d *Driver) handleSessionImport(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	var body struct {
 		Cwd     string         `json:"cwd"`
@@ -160,7 +160,26 @@ func (d *Driver) handleSessionImport(ctx context.Context, req protocol.Extension
 	if len(body.Updates) > 0 {
 		params["updates"] = body.Updates
 	}
-	return d.xaiCall(ctx, "x.ai/session/import", params)
+	if req.NewSessionID == "" {
+		return d.xaiCall(ctx, "x.ai/session/import", params)
+	}
+	if _, ok := body.State["summary"].(map[string]any); !ok {
+		return nil, badRequest("会话状态需要包含 summary 对象")
+	}
+	params["sessionId"] = req.NewSessionID
+	// The native check and the final summary write are separate filesystem
+	// operations. Serialize concurrent imports until the summary is committed.
+	d.importMu.Lock()
+	defer d.importMu.Unlock()
+	result, err := d.nativeObject(ctx, "x.ai/session/import", params)
+	if err != nil {
+		return nil, err
+	}
+	if result["imported"] == false {
+		return nil, &protocol.HTTPError{Code: 409, Msg: "该会话已存在，请换用新的会话 ID"}
+	}
+	result["newSessionId"] = req.NewSessionID
+	return map[string]any{"ok": true, "result": result}, nil
 }
 
 // handleSessionRepair — POST /api/extensions/grok/session-repair {dryRun?} →

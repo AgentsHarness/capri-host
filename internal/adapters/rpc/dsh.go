@@ -238,10 +238,14 @@ func (connection *peer) startDSH(ctx context.Context, prompt protocol.Prompt) er
 			return errors.New("DSH 未声明图片输入能力")
 		}
 	}
+	return connection.beginDSH(ctx, prompt.ID, "session/prompt", object{"prompt": prompt.Blocks})
+}
+
+func (connection *peer) beginDSH(ctx context.Context, turn, method string, params object) error {
 	// DSH replies only at turn end. Write first so an immediate cancel
 	// cannot overtake the prompt, then wait independently of Start's context.
-	params := object{"sessionId": connection.id, "prompt": prompt.Blocks}
-	wait, err := connection.client.BeginCall(ctx, object{"jsonrpc": "2.0", "method": "session/prompt", "params": params})
+	params["sessionId"] = connection.id
+	wait, err := connection.client.BeginCall(ctx, object{"jsonrpc": "2.0", "method": method, "params": params})
 	if err != nil {
 		return err
 	}
@@ -258,7 +262,7 @@ func (connection *peer) startDSH(ctx context.Context, prompt protocol.Prompt) er
 		} else if result["stopReason"] == "cancelled" {
 			event.Type = protocol.Cancelled
 		}
-		event.TurnID = prompt.ID
+		event.TurnID = turn
 		connection.sink.Emit(event)
 	}()
 	return nil
@@ -270,6 +274,18 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 		return true
 	}
 	switch method {
+	case "_capri/delivery":
+		connection.dshDelivery(params)
+	case "_capri/deliveryEnd":
+		if id := stdio.Text(params["id"]); id != "" {
+			event := protocol.Event{Type: protocol.Done, TurnID: id}
+			if message := stdio.Text(params["error"]); message != "" {
+				event.Type, event.Text = protocol.Failed, message
+			} else if params["cancelled"] == true {
+				event.Type = protocol.Cancelled
+			}
+			connection.sink.Emit(event)
+		}
 	case "_capri/questions", "_capri/questions/cancelled":
 		connection.harnessQuestions(id, params)
 	case "_capri/steered":
@@ -287,11 +303,14 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 				connection.sink.Emit(protocol.Event{Type: protocol.Usage, Context: &capri.ContextUsage{Used: &n, Size: int64(size)}})
 			}
 		case "agent_message_chunk", "agent_thought_chunk":
-			kind := protocol.Text
+			event := protocol.Event{Type: protocol.Text, Text: stdio.Text(stdio.Map(update["content"])["text"])}
 			if update["sessionUpdate"] == "agent_thought_chunk" {
-				kind = protocol.Thought
+				event.Type = protocol.Thought
+				if span := stdio.Map(params["capriThought"]); span != nil {
+					event.Thought = dshSpan(stdio.Text(update["messageId"]), int(number(span["index"])), number(span["startMs"]), number(span["endMs"]))
+				}
 			}
-			connection.sink.Emit(protocol.Event{Type: kind, Text: stdio.Text(stdio.Map(update["content"])["text"])})
+			connection.sink.Emit(event)
 		case "tool_call", "tool_call_update":
 			connection.dshTool(update)
 		case "config_option_update":

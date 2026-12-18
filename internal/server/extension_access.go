@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -27,12 +28,12 @@ func (s *Server) registerProviderExtensions(mux *http.ServeMux) {
 			method = http.MethodGet
 		}
 		mux.HandleFunc(method+" "+action.Path, func(w http.ResponseWriter, r *http.Request) {
-			if action.WorkspaceWrite && !s.workspaceWriteAllowed(w, false) {
-				return
-			}
 			req, err := readExtensionRequest(w, r)
 			if err != nil || action.SessionRequired && req.SessionID == "" {
 				writeProtocolError(w, protocol.ErrInvalid)
+				return
+			}
+			if action.WorkspaceWrite && !s.extensionWriteAllowed(w, req, action.GitSyncActions) {
 				return
 			}
 			req.WorkspaceReadOnly = s.cfg.WorkspaceReadOnly
@@ -44,6 +45,15 @@ func (s *Server) registerProviderExtensions(mux *http.ServeMux) {
 			writeJSON(w, http.StatusOK, result)
 		})
 	}
+}
+
+func (s *Server) extensionWriteAllowed(w http.ResponseWriter, req protocol.ExtensionRequest, syncActions []string) bool {
+	var selector struct{ Action string }
+	if len(syncActions) > 0 && req.Decode(&selector) != nil {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return false
+	}
+	return s.workspaceWriteAllowed(w, slices.Contains(syncActions, selector.Action))
 }
 
 func readExtensionRequest(w http.ResponseWriter, r *http.Request) (protocol.ExtensionRequest, error) {
@@ -71,7 +81,7 @@ func readExtensionRequest(w http.ResponseWriter, r *http.Request) (protocol.Exte
 			}
 			// Struct decoders fold key case, map decoders do not. Reject any
 			// alternate spelling that could give a driver a different target.
-			targetFields := append(capri.ExtensionTargetFields(), "newSessionId")
+			targetFields := append(capri.ExtensionTargetFields(), "newSessionId", "action")
 			for name := range fields {
 				for _, key := range targetFields {
 					if name != key && strings.EqualFold(name, key) {

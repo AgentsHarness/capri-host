@@ -129,6 +129,33 @@ func TestNativeExternalHistory(t *testing.T) {
 				}
 			}
 			check(2)
+			query := capri.NativeSearchRequest{RuntimeID: kind, Query: "native-answer"}
+			hits, err := host.StreamHistory(ctx, query, func(part []capri.NativeSessionHit) {
+				for _, hit := range part {
+					if hit.SessionID != id || hit.Cwd != cwd || hit.RuntimeID != kind {
+						t.Fatal("foreign search preview", hit)
+					}
+				}
+			})
+			if err != nil || len(hits) != 1 || hits[0].SessionID != id || !strings.Contains(hits[0].Snippet, "native-answer") {
+				t.Fatal("native full-text search", hits, err)
+			}
+			change := capri.ArchiveChange{Target: capri.Target{SessionID: id, Cwd: cwd}, RuntimeID: kind, Action: capri.ArchiveSession}
+			if _, err = host.ChangeArchive(ctx, change); err != nil {
+				t.Fatal("archive", err)
+			}
+			if rows, _, _, err := host.ListSessions(ctx); err != nil || len(rows) != 0 {
+				t.Fatal("archived row still visible", rows, err)
+			}
+			archived, err := host.ArchivedSessions(ctx, kind)
+			if err != nil || len(archived) != 1 || archived[0].SessionID != id {
+				t.Fatal("archive box", archived, err)
+			}
+			change.Action = capri.RestoreSession
+			if _, err = host.ChangeArchive(ctx, change); err != nil {
+				t.Fatal("restore", err)
+			}
+			check(2)
 			if _, err = host.SessionDelete(ctx, id); err != nil {
 				t.Fatal(err)
 			}
@@ -136,6 +163,12 @@ func TestNativeExternalHistory(t *testing.T) {
 			host = newHost()
 			if rows, _, _, err := host.ListSessions(ctx); err != nil || len(rows) != 0 {
 				t.Fatal("hidden row came back", rows, err)
+			}
+			hits, err = host.StreamHistory(ctx, query, func(part []capri.NativeSessionHit) {
+				t.Error("hidden row in search preview", part)
+			})
+			if err != nil || len(hits) != 0 {
+				t.Fatal("hidden row in search", hits, err)
 			}
 			if entries, err := external.ArchiveSessions(ctx); err != nil || len(entries) != 1 {
 				t.Fatal("provider history was deleted", entries, err)

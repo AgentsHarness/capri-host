@@ -117,6 +117,9 @@ func TestDetectRuntimeUsesAllowlistAndOnlyLooksUpExecutables(t *testing.T) {
 	if rec := postJSON(t, s, path, `{"target":"/bin/sh"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("arbitrary target: %d", rec.Code)
 	}
+	if rec := postJSON(t, s, path, `{"target":"/bin/sh","configured":true}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("arbitrary configured target: %d", rec.Code)
+	}
 	// Finder-launched apps do not inherit the login shell's asdf PATH.
 	shims := filepath.Join(dir, ".asdf", "shims")
 	if err := os.MkdirAll(shims, 0755); err != nil {
@@ -136,6 +139,20 @@ func TestDetectRuntimeUsesAllowlistAndOnlyLooksUpExecutables(t *testing.T) {
 		if rec.Code != http.StatusOK || decodeBody(t, rec)["path"] != bin {
 			t.Fatalf("probe failed: %s", rec.Body.String())
 		}
+	}
+	// The CUA MCP profile must use the DSH selected by this Host, even if a
+	// different version is installed on the default search path.
+	s.cfg.DSHBin = ""
+	if rec := postJSON(t, s, path, `{"target":"dsh","configured":true}`); decodeBody(t, rec)["ok"] != false {
+		t.Fatalf("unexpected fallback to PATH: %s", rec.Body.String())
+	}
+	active, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.DSHBin = active
+	if rec := postJSON(t, s, path, `{"target":"dsh","configured":true}`); decodeBody(t, rec)["path"] != active {
+		t.Fatalf("configured path: %s", rec.Body.String())
 	}
 	for _, name := range []string{marker, config.Path()} {
 		if _, err := os.Stat(name); !os.IsNotExist(err) {

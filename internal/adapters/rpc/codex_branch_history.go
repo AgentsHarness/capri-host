@@ -12,6 +12,10 @@ import (
 // a failed read using a different paging mode or a caller-supplied offset.
 func codexHistoryPages(ctx context.Context, client *stdio.Client, method string, params object) ([]object, error) {
 	params["sortDirection"] = "asc"
+	return codexPages(ctx, client, method, params)
+}
+
+func codexPages(ctx context.Context, client *stdio.Client, method string, params object) ([]object, error) {
 	params["limit"] = 50
 	var rows []object
 	seen := map[string]bool{}

@@ -66,6 +66,8 @@ func (manager *Manager) scanArchivesLocked(notify bool) chan struct{} {
 		var changed atomic.Bool
 		for kind, archive := range manager.archives {
 			wg.Go(func() {
+				manager.libraryMu.RLock()
+				defer manager.libraryMu.RUnlock()
 				started := time.Now().UnixMilli()
 				sources, err := archive.ArchiveSessions(ctx)
 				if err != nil {
@@ -74,7 +76,7 @@ func (manager *Manager) scanArchivesLocked(notify bool) chan struct{} {
 					}
 					return
 				}
-				if ctx.Err() == nil && manager.mergeArchive(kind, archive, sources, started) {
+				if ctx.Err() == nil && len(manager.mergeArchive(kind, archive, sources, started)) != 0 {
 					changed.Store(true)
 				}
 			})
@@ -112,9 +114,38 @@ func (manager *Manager) watchArchives(ctx context.Context) {
 	}
 }
 
-// Merge by native identity. Capri-created records keep their public ID,
-// preferences and local transcript. External records need no on-disk copy.
-func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchive, sources []protocol.DiscoveredSession, started int64) bool {
+func (manager *Manager) watchArchiveChanges(ctx context.Context, kind string, archive protocol.ActiveArchive, changes <-chan string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id, ok := <-changes:
+			if !ok {
+				return
+			}
+			// Serialize with full snapshots and archive/restore. A scan taken
+			// before a commit must not overwrite its newly published row.
+			manager.libraryMu.Lock()
+			readCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			source, err := archive.ArchiveSession(readCtx, id)
+			cancel()
+			var changed []string
+			if err == nil && source.NativeID == id {
+				changed = manager.mergeArchive(kind, archive, []protocol.DiscoveredSession{source}, 0)
+			}
+			manager.libraryMu.Unlock()
+			if len(changed) == 1 {
+				// A browser may still be reading an evicted session. There was
+				// no live peer to stream this turn to its open scrollback.
+				manager.bus.Publish(capri.Event{"type": "sessions_changed", "params": map[string]any{"historySessionId": changed[0]}})
+			}
+		}
+	}
+}
+
+// Merge by native identity. A zero start denotes a partial notification:
+// only a complete snapshot can remove other entries from the catalog.
+func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchive, sources []protocol.DiscoveredSession, started int64) []string {
 	byNative := make(map[string]protocol.DiscoveredSession, len(sources))
 	for _, source := range sources {
 		if source.NativeID == "" || source.ID != archive.ArchiveID(source.NativeID) || !manager.reserved(source.ID) || !strings.HasPrefix(source.ID, kind+"_") || !filepath.IsAbs(source.Cwd) {
@@ -127,9 +158,9 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	if manager.closed {
-		return false
+		return nil
 	}
-	changed := false
+	var changed []string
 	for id, current := range manager.sessions {
 		current.mu.Lock()
 		record := current.record
@@ -138,6 +169,10 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 			continue
 		}
 		source, exists := byNative[record.NativeID]
+		if !exists && started == 0 {
+			current.mu.Unlock()
+			continue
+		}
 		delete(byNative, record.NativeID)
 		if current.closed || current.active != nil || current.manual != nil || !current.compactAt.IsZero() || len(current.pending) > 0 || len(current.queue) > 0 || !current.op.TryLock() {
 			current.mu.Unlock()
@@ -148,10 +183,10 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 			if record.NativeReplay && record.Updated < started && current.peer == nil && !current.indexPending {
 				current.closed = true
 				delete(manager.sessions, id)
-				changed = true
+				changed = append(changed, id)
 			}
-		} else if source.Title != "" && filepath.Clean(source.Cwd) == filepath.Clean(record.Cwd) {
-			changed = current.mergeArchiveRecord(source) || changed
+		} else if source.Title != "" && protocol.SameWorkspace(source.Cwd, record.Cwd) && current.mergeArchiveRecord(source) {
+			changed = append(changed, id)
 		}
 		current.op.Unlock()
 		current.mu.Unlock()
@@ -163,12 +198,14 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 		if _, err := os.Lstat(filepath.Join(manager.dir, source.ID+".hidden")); !errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		record := Record{ID: source.ID, NativeID: source.NativeID, Runtime: kind, Cwd: filepath.Clean(source.Cwd), Title: source.Title,
-			NativeReplay: true, Persisted: true, Created: source.Created, Updated: source.Updated}
+		record, err := manager.restoreRecord(kind, source)
+		if err != nil {
+			continue
+		}
 		current := manager.newSession(record)
 		current.archiveUpdated = source.Updated
-		manager.sessions[source.ID] = current
-		changed = true
+		manager.sessions[record.ID] = current
+		changed = append(changed, record.ID)
 	}
 	return changed
 }
@@ -188,7 +225,10 @@ func (current *session) mergeArchiveRecord(source protocol.DiscoveredSession) bo
 		current.archiveRevision++
 		current.archiveData = nil
 		if newer && current.peer != nil {
-			current.archiveStale = true
+			// An exclusive writer sees its own background commits. Reopening
+			// it would discard session-scoped services such as dynamic plugins.
+			writer, ok := current.peer.(interface{ HoldsArchiveWriter() bool })
+			current.archiveStale = !ok || !writer.HoldsArchiveWriter()
 		}
 	}
 	record.NativeReplay, record.Persisted = true, true

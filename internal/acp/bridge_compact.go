@@ -157,7 +157,7 @@ func (b *Bridge) reserveClose(id string) (func(), error) {
 	if s == nil {
 		return func() {}, nil
 	}
-	if s.compact != nil || s.switchingModel || s.historyWrite || s.closing {
+	if s.compact != nil || s.switchingModel || s.historyWrite || s.closing || s.extensionUsers > 0 || s.hasActiveTerminal() {
 		return nil, protocol.ErrBusy
 	}
 	s.closing = true

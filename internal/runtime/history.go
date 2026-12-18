@@ -119,6 +119,9 @@ func (current *session) saveLocked() error {
 
 func (current *session) envelope(update map[string]any, stamp int64) map[string]any {
 	meta := map[string]any{"agentTimestampMs": stamp, "turnStartMs": current.started, "streamStartMs": current.started}
+	if update["sessionUpdate"] == "agent_thought_chunk" {
+		current.streamThought.Attach(meta)
+	}
 	if current.active != nil {
 		meta["promptId"] = current.active.ID
 	}
@@ -174,11 +177,14 @@ func (current *session) streamUpdate() map[string]any {
 }
 
 func (current *session) flush() {
-	if current.stream.Len() == 0 {
+	// A usage or tool update can flush the text before item/completed.
+	// Preserve the matching timing-only update in that case.
+	if current.stream.Len() == 0 && current.streamThought.EndMs == 0 {
 		return
 	}
 	current.appendUpdate(current.streamUpdate(), current.streamAt)
 	current.stream.Reset()
+	current.streamThought = protocol.ThoughtSpan{}
 }
 
 func (current *session) history(ctx context.Context) ([]map[string]any, error) {
@@ -253,6 +259,11 @@ func (current *session) history(ctx context.Context) ([]map[string]any, error) {
 	}
 	if pending != nil {
 		rows = append(rows, pending)
+	}
+	if !record.NativeReplay && current.nativeHistory == nil && len(rows) > 0 {
+		if provider, ok := current.driver.(protocol.HistorySupplement); ok {
+			rows = provider.SupplementHistory(ctx, record.source(0), rows)
+		}
 	}
 	return rows, nil
 }

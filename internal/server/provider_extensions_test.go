@@ -40,7 +40,7 @@ func (d *deviceProvider) PromptExtensions() []string { return []string{"example.
 func (d *deviceProvider) ProviderExtensions() []protocol.ProviderAction {
 	return []protocol.ProviderAction{
 		{Get: true, Path: preferencesPath, Capability: "example.preferences", ActiveSession: func(string) string { return d.active }, Run: d.preferences},
-		{Path: preferencesPath, Capability: "example.preferences.manage", SessionRequired: true, WorkspaceWrite: true, Run: d.preferences},
+		{Path: preferencesPath, Capability: "example.preferences.manage", SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"sync"}, Run: d.preferences},
 	}
 }
 
@@ -116,6 +116,14 @@ func TestProviderExtensionsWithoutACP(t *testing.T) {
 	if rec := postJSON(t, denied, preferencesPath, body); rec.Code != 403 {
 		t.Fatal(rec.Code)
 	}
+	offline := New(config.Config{WorkspaceOffline: true}, host)
+	for fields, code := range map[string]int{
+		`"action":"sync"`: 403, `"action":"sync","Action":"local"`: 400, `"action":"local"`: 200,
+	} {
+		if rec := postJSON(t, offline, preferencesPath, strings.TrimSuffix(body, "}")+","+fields+"}"); rec.Code != code {
+			t.Fatalf("offline %s: %d", fields, rec.Code)
+		}
+	}
 	for _, deny := range []*bool{&d.revokeRead, &d.revokeWrite, &d.disabled} {
 		*deny = true
 		if rec := postJSON(t, s, preferencesPath, body); rec.Code != 422 {
@@ -123,7 +131,7 @@ func TestProviderExtensionsWithoutACP(t *testing.T) {
 		}
 		*deny = false
 	}
-	if d.calls != 3 {
+	if d.calls != 4 {
 		t.Fatalf("denied request reached the driver: %d calls", d.calls)
 	}
 }

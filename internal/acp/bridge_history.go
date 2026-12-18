@@ -241,9 +241,7 @@ func paramsIsReplay(params map[string]any) bool {
 //   - eventId → ev["eventId"]: agent 事件 id（"{sessionId}-{N}"）提升为
 //     事件顶层（透传，不当 live↔快照主键；N 会撞车）。params._meta
 //     无该键时不带（absent key ≠ off）。
-//   - agentTimestampMs - streamStartMs → ev["elapsedMs"]: real thought
-//     duration (live thought blocks otherwise seal against the local
-//     first-seen timer, understating turns adopted mid-flight).
+//   - Thought timing belongs to the individual item, independent of the stream.
 //
 // turn_completed already carries params._meta as `meta`; only the
 // high-frequency stream events need this.
@@ -263,6 +261,14 @@ func attachStreamMeta(ev Event, params map[string]any) Event {
 	}
 	if v, ok := meta["streamStartMs"]; ok {
 		ev["streamStartMs"] = v
+	}
+	if ev[kType] == "thought" {
+		for _, key := range []string{"thoughtId", "thoughtStartMs", "thoughtEndMs"} {
+			if value, ok := meta[key]; ok {
+				ev[key] = value
+			}
+		}
+		return ev
 	}
 	if agent, ok1 := asInt(meta["agentTimestampMs"]); ok1 {
 		if start, ok2 := asInt(meta["streamStartMs"]); ok2 && agent >= start {

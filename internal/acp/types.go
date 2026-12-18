@@ -29,10 +29,8 @@ type SessionState struct {
 	Cwd       string `json:"cwd,omitempty"`
 	Title     string `json:"title,omitempty"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
-	// Busy: a turn is in flight. Projection of two legs — a session/prompt
-	// this host sent and has not been answered yet (busyCount), and an
-	// agent-observed turn from the update stream (Bridge.turns). Maintained
-	// by Bridge.syncBusyLocked; never write it outside that path.
+	// Busy includes in-flight prompts, observed turns, compaction and pending
+	// interactions. Maintained by Bridge.syncBusyLocked.
 	Busy bool `json:"busy"`
 	// AwaitingInput: a permission / x.ai question is pending for this session.
 	AwaitingInput   bool          `json:"awaitingInput"`
@@ -70,6 +68,14 @@ type SessionState struct {
 	backgroundTasks []any
 	// Incremental task events can precede a full snapshot or its disk flush.
 	liveTasks map[string]bool
+	// Grok addresses are ephemeral capabilities, scoped to a single parent
+	// attachment and child attempt. Never persist them in the roster.
+	messageTargets map[string]subagentTarget
+	// Only terminals created by this attachment belong to the session. The
+	// native PTY registry and its notifications are process-wide.
+	terminals        map[string]*managedTerminal
+	openingTerminals int
+	extensionUsers   int
 
 	// busyCount: session/prompt turns currently in flight for this session.
 	// Concurrent prompts are forwarded — the agent (xai-grok-shell) queues

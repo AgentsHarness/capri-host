@@ -22,7 +22,12 @@ type archiveReplay struct {
 }
 
 func (r *archiveReplay) add(stamp int64, update object) object {
+	return r.addWithSpan(stamp, update, protocol.ThoughtSpan{})
+}
+
+func (r *archiveReplay) addWithSpan(stamp int64, update object, span protocol.ThoughtSpan) object {
 	meta := object{"agentTimestampMs": float64(stamp), "turnStartMs": float64(r.start), "streamStartMs": float64(r.start), "promptId": r.prompt}
+	span.Attach(meta)
 	row := object{"timestamp": float64(stamp), "method": "session/update", "params": object{"sessionId": r.source.ID, "update": update, "_meta": meta}}
 	r.rows = append(r.rows, row)
 	return row
@@ -50,6 +55,12 @@ func (r *archiveReplay) content(stamp int64, kind string, block object, anchor s
 
 func archiveText(text string) object { return object{"type": "text", "text": text} }
 
+func (r *archiveReplay) shellInput(stamp int64, command string) {
+	block := archiveText(command)
+	block["_meta"] = object{"bash_command": command}
+	r.content(stamp, "user_message_chunk", block, "", false)
+}
+
 func (r *archiveReplay) finish(stamp int64, status string, message string) {
 	if r.lastAssistant != nil && r.anchor != "" && status != "inProgress" {
 		r.lastAssistant["branchEntryId"] = r.anchor
@@ -75,7 +86,7 @@ func (r *archiveReplay) finish(stamp int64, status string, message string) {
 }
 
 func (r *archiveReplay) dshEvents(events []any) {
-	var hasUser bool
+	var hasUser, shell bool
 	var command string
 	for _, v := range events {
 		e := stdio.Map(v)
@@ -95,7 +106,13 @@ func (r *archiveReplay) dshEvents(events []any) {
 			hasUser = true
 		case "assistant/message":
 			for _, part := range stdio.List(e["content"]) {
-				r.content(stamp, "agent_message_chunk", stdio.Map(part), "", false)
+				block := stdio.Map(part)
+				if block["type"] == "reasoning" {
+					span, _ := block["span"].(protocol.ThoughtSpan)
+					r.addWithSpan(stamp, object{"sessionUpdate": "agent_thought_chunk", "content": archiveText(stdio.Text(block["text"]))}, span)
+					continue
+				}
+				r.content(stamp, "agent_message_chunk", block, "", false)
 			}
 			if usage := harnessUsageDelta(stdio.Map(e["usage"])); usage != nil {
 				r.add(stamp, object{"sessionUpdate": "usage_update", "modelId": e["model"], "usage": usage})
@@ -123,13 +140,31 @@ func (r *archiveReplay) dshEvents(events []any) {
 				continue
 			}
 			r.prompt, r.start, command = id, stamp, id
+			input := stdio.Text(e["shell"])
+			shell = input != ""
+			if shell {
+				r.shellInput(stamp, input)
+				tool := protocol.Tool{ID: id, Title: "bash", Status: "in_progress", Extra: object{},
+					RawInput: object{"command": input, "description": "执行用户输入的命令"}}
+				describeDSHTool(&tool)
+				r.add(stamp, tool.Update(protocol.ToolCall))
+				continue
+			}
 			text := strings.TrimSpace("/" + stdio.Text(e["name"]) + " " + stdio.Text(e["args"]))
 			r.content(stamp, "user_message_chunk", archiveText(text), "", false)
 		case "command/done":
 			if command == "" || id != command || r.prompt != command {
 				continue
 			}
-			r.content(stamp, "agent_message_chunk", archiveText(stdio.Text(e["text"])), "", false)
+			if shell {
+				tool := protocol.Tool{ID: id, Status: "completed", Content: toolText(stdio.Text(e["text"]))}
+				if e["reason"] == "error" {
+					tool.Status = "failed"
+				}
+				r.add(stamp, tool.Update(protocol.ToolUpdate))
+			} else {
+				r.content(stamp, "agent_message_chunk", archiveText(stdio.Text(e["text"])), "", false)
+			}
 			r.finish(stamp, stdio.Text(e["reason"]), "")
 			command = ""
 		}
@@ -173,7 +208,7 @@ func (r *archiveReplay) codexEvents(turns []object, created int64) {
 		hasUser := false
 		var review string
 		var answered bool
-		for _, raw := range stdio.List(turn["items"]) {
+		for index, raw := range stdio.List(turn["items"]) {
 			item := stdio.Map(raw)
 			stamp := cmp.Or(number(item["startedAtMs"]), r.start)
 			switch item["type"] {
@@ -188,14 +223,30 @@ func (r *archiveReplay) codexEvents(turns []object, created int64) {
 				}
 				r.content(stamp, "agent_message_chunk", archiveText(stdio.Text(item["text"])), "", false)
 			case "reasoning":
+				span := protocol.ThoughtSpan{
+					ID:      cmp.Or(stdio.Text(item["id"]), fmt.Sprintf("%s:reasoning:%d", r.prompt, index)),
+					StartMs: number(item["startedAtMs"]), EndMs: number(item["completedAtMs"]),
+				}
 				for _, summary := range stdio.List(item["summary"]) {
-					r.content(stamp, "agent_thought_chunk", archiveText(stdio.Text(summary)), "", false)
+					if text := stdio.Text(summary); text != "" {
+						r.addWithSpan(stamp, object{"sessionUpdate": "agent_thought_chunk", "content": archiveText(text)}, span)
+					}
 				}
 			case "exitedReviewMode":
 				review = stdio.Text(item["review"])
 			case "contextCompaction":
 				r.add(stamp, object{"sessionUpdate": string(protocol.CompactCompleted)})
 			default:
+				if !hasUser && item["type"] == "commandExecution" && (item["source"] == "userShell" || item["source"] == "user_shell") {
+					// Projected commands include a shell wrapper. The single
+					// parsed action or original argv preserves the typed text.
+					input := stdio.Text(item["shellInput"])
+					if actions := stdio.List(item["commandActions"]); len(actions) == 1 {
+						input = stdio.Text(stdio.Map(actions[0])["command"])
+					}
+					r.shellInput(stamp, cmp.Or(input, stdio.Text(item["command"])))
+					hasUser = true
+				}
 				r.codexTool(stamp, item)
 			}
 		}
@@ -221,26 +272,16 @@ func (r *archiveReplay) codexEvents(turns []object, created int64) {
 }
 
 func (r *archiveReplay) codexTool(stamp int64, item object) {
-	name := stdio.Text(item["type"])
-	kind := map[string]string{"commandExecution": "execute", "fileChange": "edit", "webSearch": "search", "mcpToolCall": "other", "dynamicToolCall": "other", "collabAgentToolCall": "other", "imageView": "read", "imageGeneration": "other"}[name]
-	if kind == "" {
+	tool := codexToolCall(item)
+	if tool == nil {
 		return
 	}
-	tool := codexToolCall(item, kind)
 	r.add(stamp, tool.Update(protocol.ToolCall))
 	if item["status"] == "inProgress" {
 		return
 	}
-	tool.Status = "completed"
-	if item["status"] == "failed" || item["status"] == "declined" || item["success"] == false {
-		tool.Status = "failed"
-	}
+	tool.Status = codexToolStatus(item)
 	tool.RawInput = nil
-	for _, key := range []string{"aggregatedOutput", "changes", "result", "error", "contentItems"} {
-		if item[key] != nil {
-			tool.RawOutput = item[key]
-			break
-		}
-	}
+	setCodexToolOutput(tool, item, r.prompt)
 	r.add(cmp.Or(number(item["completedAtMs"]), stamp), tool.Update(protocol.ToolUpdate))
 }

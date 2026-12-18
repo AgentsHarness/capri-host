@@ -159,7 +159,7 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 		Payload struct{ ID, Cwd string }
 	}
 	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &header) != nil || header.Type != "session_meta" ||
-		header.Payload.ID != thread["id"] || !branchDirectory(header.Payload.Cwd, stdio.Text(thread["cwd"])) {
+		header.Payload.ID != thread["id"] || !protocol.SameWorkspace(header.Payload.Cwd, stdio.Text(thread["cwd"])) {
 		return false
 	}
 	var active string

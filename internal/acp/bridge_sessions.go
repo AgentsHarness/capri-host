@@ -657,6 +657,7 @@ func (b *Bridge) CloseSession(ctx context.Context, sessionID string) (map[string
 	if err != nil {
 		return nil, err
 	}
+	b.releaseExitedTerminals(ctx, sessionID)
 
 	b.mu.Lock()
 	// 与 SessionDelete 同一套 per-session 清理：名册、队列快照、用量

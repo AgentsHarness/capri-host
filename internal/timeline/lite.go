@@ -152,6 +152,9 @@ var liteParamsMetaKeep = map[string]bool{
 	"promptId":         true,
 	"turnStartMs":      true,
 	"streamStartMs":    true,
+	"thoughtId":        true,
+	"thoughtStartMs":   true,
+	"thoughtEndMs":     true,
 	"totalTokens":      true,
 }
 

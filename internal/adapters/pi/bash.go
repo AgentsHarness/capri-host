@@ -10,22 +10,6 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
-// Only the explicit composer shell block is executable. Plain text starting
-// with !, pasted snippets and prompt attachments stay on the prompt path.
-func bashCommand(prompt protocol.Prompt) (string, bool) {
-	for _, block := range prompt.Blocks {
-		cmd, marked := stdio.Map(block["_meta"])["bash_command"].(string)
-		if !marked {
-			continue
-		}
-		if len(prompt.Blocks) != 1 || block["type"] != "text" || block["text"] != cmd || strings.TrimSpace(cmd) == "" {
-			return "", true
-		}
-		return cmd, true
-	}
-	return "", false
-}
-
 type bashStream struct {
 	mu             sync.Mutex
 	id, turn, tail string

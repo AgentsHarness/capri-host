@@ -74,7 +74,7 @@ func (b *Bridge) forwardInteraction(id any, method string, params map[string]any
 		cr.timer = time.AfterFunc(time.Until(time.UnixMilli(cr.deadlineAt)), func() { b.expireClientRequest(reqID, cr) })
 	}
 	b.clientReqs.Store(reqID, cr)
-	b.setSessionAwaiting(sid, true)
+	b.setSessionAwaiting(cr, true)
 	b.Broadcast(cr.pending(reqID).Event())
 }
 
@@ -202,7 +202,7 @@ func (b *Bridge) resolveClientRequestLocked(reqID string, cr *clientRequest) map
 		}
 		return !awaiting
 	})
-	b.setSessionAwaiting(cr.SessionID, awaiting)
+	b.setSessionAwaiting(cr, awaiting)
 	if cr.retired {
 		return nil
 	}

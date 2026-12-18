@@ -6,6 +6,20 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
+// Grok resolves relative paths against the selected session, including paths
+// inside a worktree. Keep that session resident while the CLI resolves them.
+func (d *Driver) fsCall(ctx context.Context, req protocol.ExtensionRequest, method string, params map[string]any) (map[string]any, error) {
+	if req.SessionID != "" {
+		release, err := d.ReserveSessionAction(ctx, req.SessionID, req.SessionCwd)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		params["sessionId"] = req.SessionID
+	}
+	return d.xaiCall(ctx, method, params)
+}
+
 // list 和 read_file 除必填 path 外还接收深度、文件大小等原生选项。
 func (d *Driver) fsReadWithOptions(method string) protocol.ProviderHandler {
 	return func(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
@@ -16,11 +30,11 @@ func (d *Driver) fsReadWithOptions(method string) protocol.ProviderHandler {
 		if path, _ := body["path"].(string); path == "" {
 			return nil, badRequest("需要 path")
 		}
-		return d.xaiCall(ctx, method, body)
+		return d.fsCall(ctx, req, method, body)
 	}
 }
 
-// exists 和 delete_file 只转发 path，忽略其他请求字段。
+// exists 和 delete_file 只接受目标会话和路径。
 func (d *Driver) fsPathOnly(method string) protocol.ProviderHandler {
 	return func(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 		var body struct {
@@ -32,7 +46,7 @@ func (d *Driver) fsPathOnly(method string) protocol.ProviderHandler {
 		if body.Path == "" {
 			return nil, badRequest("需要 path")
 		}
-		return d.xaiCall(ctx, method, map[string]any{"path": body.Path})
+		return d.fsCall(ctx, req, method, map[string]any{"path": body.Path})
 	}
 }
 
@@ -57,5 +71,5 @@ func (d *Driver) handleFSWriteFile(ctx context.Context, req protocol.ExtensionRe
 	if body.CreateDirs != nil {
 		params["createDirs"] = *body.CreateDirs
 	}
-	return d.xaiCall(ctx, "x.ai/fs/write_file", params)
+	return d.fsCall(ctx, req, "x.ai/fs/write_file", params)
 }

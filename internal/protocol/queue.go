@@ -6,11 +6,19 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// HostQueue peers accept steering natively, but leave follow-ups with the
-// Host until a settled event. ClearQueue returns the number of removed steers.
+// HostQueue peers accept steering natively. ClearQueue returns the number
+// of messages actually removed from the provider's queues.
 type HostQueue interface {
 	Steer(context.Context, Prompt) (queued bool, err error)
 	ClearQueue(context.Context) (int, error)
+}
+
+// A provider that batches follow-ups must receive them before the current
+// turn ends. Otherwise the Host keeps them editable until dispatch.
+type BatchQueue interface {
+	HostQueue
+	BatchFollowUps() bool
+	FollowUp(context.Context, Prompt) (queued bool, err error)
 }
 
 type QueueCommand struct {

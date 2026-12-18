@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -37,6 +38,7 @@ func (d *Driver) handleSettings(ctx context.Context, req protocol.ExtensionReque
 }
 
 type settingsUpdateBody struct {
+	HunkTrackerMode       *string              `json:"hunk_tracker_mode"`
 	CollapsedEditBlocks   *bool                `json:"collapsed_edit_blocks"`
 	PageFlipOnSend        *bool                `json:"page_flip_on_send"`
 	RememberToolApprovals *bool                `json:"remember_tool_approvals"`
@@ -61,7 +63,7 @@ func settingsBodyKeyKnown(key string) bool {
 	switch key {
 	case "collapsed_edit_blocks", "page_flip_on_send",
 		"remember_tool_approvals", "permission_mode", "follow_up_behavior",
-		"tool_call_density",
+		"tool_call_density", "hunk_tracker_mode",
 		"toolset":
 		return true
 	}
@@ -121,6 +123,12 @@ func (d *Driver) handleSettingsUpdate(ctx context.Context, req protocol.Extensio
 		return nil, badRequest("无效 JSON")
 	}
 	patch := map[string]any{}
+	if body.HunkTrackerMode != nil {
+		if !req.Capabilities[capri.GrokChanges] {
+			return nil, protocol.ErrUnsupported
+		}
+		patch["hunk_tracker_mode"] = *body.HunkTrackerMode
+	}
 	if body.CollapsedEditBlocks != nil {
 		patch["collapsed_edit_blocks"] = *body.CollapsedEditBlocks
 	}
@@ -197,10 +205,13 @@ func (d *Driver) settingsPayload(caps map[string]bool) map[string]any {
 		// Custom-model tables carry API keys and are edited through the
 		// 自定义模型 panel's own endpoints; [toolset.ask_user_question] is
 		// folded into `toolset` below so it is not dumped twice.
-		if isCustomModelTable(name) || name == "toolset.ask_user_question" || len(kv) == 0 {
+		if isCustomModelTable(name) || name == "toolset.ask_user_question" || protocol.AccountOperation(name) || len(kv) == 0 {
 			continue
 		}
 		root, _, _ := strings.Cut(name, ".")
+		if root == "auth" || root == "credentials" || root == "oauth" || root == "env" {
+			continue
+		}
 		if cap := settingsSectionCap[root]; cap != "" && !caps[cap] {
 			continue
 		}
@@ -234,6 +245,7 @@ func (d *Driver) settingsPayload(caps map[string]bool) map[string]any {
 			out["toolset"] = ts
 		}
 	}
+	stdio.RedactConfig(out)
 	return out
 }
 

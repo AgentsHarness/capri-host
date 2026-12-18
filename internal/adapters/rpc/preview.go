@@ -60,6 +60,8 @@ func (driver *Driver) previewDSH(ctx context.Context) (capri.ModelCatalog, error
 	patch := filepath.Join(dir, "preview.yml")
 	overlay := fmt.Sprintf(`- id: agent-loop
   isolate: {sessionPersistence: true}
+- id: capri-acp
+  config: {preview: true}
 - id: session-projection-cache
   disabled: true
 - id: session-persistence-jsonl

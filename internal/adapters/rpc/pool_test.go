@@ -66,6 +66,29 @@ func serveRPC(kind string, resume bool) {
 			result["agentCapabilities"] = object{"promptCapabilities": object{"image": true}}
 		case "initialized":
 			continue
+		case "thread/search/stream":
+			if query := params["searchTerm"]; query != "wait" {
+				code := -32601
+				if query == "denied" {
+					code = -32000
+				}
+				out.Encode(object{"id": frame["id"], "error": object{"code": code, "message": "denied"}})
+				continue
+			}
+			for _, requestID := range []any{"previous", frame["id"]} {
+				data := []object{
+					{"thread": object{"id": native, "cwd": "/repo"}, "snippet": requestID},
+					{"thread": object{"id": "child", "cwd": "/repo", "parentThreadId": native}},
+				}
+				out.Encode(object{"method": "thread/search/partial", "params": object{"requestId": requestID, "data": data}})
+			}
+			var stop object
+			if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &stop) != nil || stop["method"] != "thread/search/stream/cancel" || stop["params"].(object)["requestId"] != frame["id"] {
+				return
+			}
+			frame = stop
+		case "thread/search":
+			result["data"] = []object{{"thread": object{"id": native, "cwd": "/repo"}, "snippet": params["searchTerm"]}}
 		case "collaborationMode/list":
 			result = object{"data": []any{}}
 		case "config/read":

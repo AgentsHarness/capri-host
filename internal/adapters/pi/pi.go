@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -26,7 +27,7 @@ type Driver struct {
 func (Driver) IdleLimits() (int, time.Duration) { return 2, 2 * time.Minute }
 
 func (driver Driver) Info() capri.RuntimeInfo {
-	return capri.RuntimeInfo{ID: "pi", Name: "Pi", Available: driver.Bin != "", Capabilities: map[string]bool{
+	info := capri.RuntimeInfo{ID: "pi", Name: "Pi", Available: driver.Bin != "", Capabilities: map[string]bool{
 		capri.ModelCatalogCap: true, capri.ClientResponseCap: true, capri.FileReferences: true, capri.SessionInfo: true, capri.SessionStats: true,
 		capri.Images: true, capri.ModelSwitch: true, capri.ReasoningEffort: true, capri.Steer: true, capri.FollowUp: true, capri.InteractiveQuestions: true, capri.Permissions: driver.ApprovalExtension != "",
 		capri.ContextUsageCap: true, capri.SessionUsage: true, capri.ModelPreview: true,
@@ -34,19 +35,29 @@ func (driver Driver) Info() capri.RuntimeInfo {
 		capri.BranchTree: true, capri.HostQueue: true, capri.QueueEdit: true, capri.QueueClear: true,
 		capri.QueueRemove: true, capri.QueueReorder: true, capri.QueueInterject: true,
 	}}
+	for _, route := range management {
+		info.Capabilities[route.grant] = true
+	}
+	return info
 }
 
 type peer struct {
 	*stdio.Client
-	nativeID      string
-	shell         bashStream
-	sink          protocol.Sink
-	userStarted   bool
-	seenUsage     map[string]bool
-	pendingSteers int
-	outcome       protocol.Event
-	approvalReady chan struct{}
-	tools         toolCalls
+	nativeID         string
+	shell            bashStream
+	sink             protocol.Sink
+	userStarted      bool
+	lastUser         bool
+	batchMode        atomic.Bool
+	streaming        atomic.Bool
+	seenUsage        map[string]bool
+	pendingSteers    int
+	pendingFollowUps int
+	outcome          protocol.Event
+	approvalReady    chan struct{}
+	tools            toolCalls
+	control          controller
+	display          display
 }
 
 func (driver Driver) Open(ctx context.Context, record protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -81,10 +92,18 @@ func (driver Driver) Open(ctx context.Context, record protocol.OpenOptions, sink
 		args = append(args, "--extension", driver.ApprovalExtension)
 		connection.approvalReady = make(chan struct{}, 1)
 	}
-	client, err := stdio.Spawn(driver.Bin, record.Cwd, driver.Env, args, connection.receive)
+	extension, remove, err := controlExtension()
 	if err != nil {
 		return nil, protocol.OpenResult{}, err
 	}
+	args = append(args, "--extension", extension)
+	client, err := stdio.Spawn(driver.Bin, record.Cwd, driver.Env, args, connection.receive)
+	if err != nil {
+		remove()
+		return nil, protocol.OpenResult{}, err
+	}
+	// Pi re-reads extension files on a hot reload.
+	go func() { <-client.Done(); remove() }()
 	connection.Client = client
 	state, err := client.Call(ctx, object{"type": "get_state"})
 	if err != nil {
@@ -95,6 +114,7 @@ func (driver Driver) Open(ctx context.Context, record protocol.OpenOptions, sink
 		client.Close()
 		return nil, protocol.OpenResult{}, errors.New("Pi 返回了不同的会话 ID，请检查版本是否支持 --session-id")
 	}
+	connection.batchMode.Store(state["followUpMode"] == "all")
 	if connection.approvalReady != nil {
 		select {
 		case <-connection.approvalReady:
@@ -226,7 +246,7 @@ func (connection *peer) SetModel(ctx context.Context, model, effort string) erro
 }
 
 func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
-	if cmd, shell := bashCommand(prompt); shell {
+	if cmd, shell := prompt.ShellCommand(); shell {
 		if cmd == "" || prompt.Behavior != "" {
 			return protocol.ErrInvalid
 		}
@@ -271,10 +291,20 @@ func (connection *peer) Cancel(ctx context.Context) error {
 	return err
 }
 
+func thoughtSpan(raw object) protocol.ThoughtSpan {
+	span := protocol.ThoughtSpan{ID: stdio.Text(raw["id"]), StartMs: count(raw["startMs"])}
+	if end := count(raw["endMs"]); span.StartMs > 0 && end > span.StartMs {
+		span.EndMs = end
+	}
+	return span
+}
+
 func (connection *peer) receive(client *stdio.Client, frame object) {
 	emit := connection.sink.Emit
 	message := stdio.Map(frame["message"])
 	switch frame["type"] {
+	case "agent_start":
+		connection.streaming.Store(true)
 	case "bash_execution_update":
 		connection.bashDelta(frame)
 	case "queue_update":
@@ -285,18 +315,39 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 			emit(protocol.Event{Type: protocol.SteerDrained, Drained: connection.pendingSteers - n})
 		}
 		connection.pendingSteers = n
+		followUps := len(stdio.List(frame["followUp"]))
+		if followUps < connection.pendingFollowUps && connection.batchMode.Load() {
+			emit(protocol.Event{Type: protocol.FollowUpDrained, Drained: connection.pendingFollowUps - followUps})
+		}
+		connection.pendingFollowUps = followUps
 	case "message_start":
 		if message["role"] == "user" {
 			if connection.userStarted {
-				emit(protocol.Event{Type: protocol.Dequeue, Steered: deliveredBlocks(message)})
+				emit(protocol.Event{Type: protocol.Dequeue, Steered: deliveredBlocks(message), BatchMember: connection.lastUser})
 			}
 			connection.userStarted = true
 		}
+		connection.lastUser = message["role"] == "user"
 	case "message_update":
 		delta := stdio.Map(frame["assistantMessageEvent"])
-		kind := map[string]protocol.Kind{"text_delta": protocol.Text, "thinking_delta": protocol.Thought}[stdio.Text(delta["type"])]
-		if text := stdio.Text(delta["delta"]); kind != "" && text != "" {
-			emit(protocol.Event{Type: kind, Text: text})
+		text := stdio.Text(delta["delta"])
+		switch delta["type"] {
+		case "text_delta":
+			if text != "" {
+				emit(protocol.Event{Type: protocol.Text, Text: text})
+			}
+		case "thinking_delta", "thinking_end":
+			raw := stdio.Map(delta["capriThought"])
+			if raw["redacted"] == true {
+				return
+			}
+			span := thoughtSpan(raw)
+			if delta["type"] == "thinking_end" && raw != nil && raw["streamed"] != true {
+				text = stdio.Text(delta["content"])
+			}
+			if text != "" || raw["streamed"] == true && span.ID != "" && span.EndMs > 0 {
+				emit(protocol.Event{Type: protocol.Thought, Text: text, Thought: span})
+			}
 		}
 	case "message_end":
 		if (message["role"] == "assistant" || message["role"] == "toolResult") && stdio.Map(message["usage"]) != nil {
@@ -336,6 +387,8 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 			emit(event)
 		}
 	case "agent_settled":
+		connection.streaming.Store(false)
+		connection.lastUser = false
 		clear(connection.tools.active)
 		clear(connection.seenUsage)
 		event := connection.outcome
@@ -349,11 +402,17 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 		connection.userStarted = false
 		emit(event)
 	case "extension_ui_request":
+		if connection.receiveControl(client, frame) {
+			return
+		}
 		if frame["method"] == "setStatus" && frame["statusKey"] == "capri-approval" && frame["statusText"] == "ready" {
 			select {
 			case connection.approvalReady <- struct{}{}:
 			default:
 			}
+			return
+		}
+		if connection.display.update(frame) {
 			return
 		}
 		if frame["method"] == "notify" {

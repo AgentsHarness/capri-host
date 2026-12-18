@@ -154,6 +154,42 @@ func TestFixedExtensionMethods(t *testing.T) {
 	}
 }
 
+func TestGrokFeedbackTrace(t *testing.T) {
+	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
+	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
+	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
+	const body = `{"action":"trace","sessionId":"sess-new","cwd":"/ws","draftId":"d1","title":"Title","details":"Details","type":"bug"}`
+	rec := postJSON(t, s, capri.GrokDraftsManagePath, body)
+	result := wantOK(t, rec)["result"]
+	want := map[string]any{"submitted": true, "outcome": "submitted", "traceUploaded": true}
+	if !reflect.DeepEqual(result, want) || strings.Contains(rec.Body.String(), "one-shot-fixture") {
+		t.Fatalf("unexpected feedback receipt: %v", result)
+	}
+	request := findRequest(t, readRecordedRequests(t, recordPath), "_x.ai/feedback/upload-trace")
+	params := request["params"].(map[string]any)
+	if params["sessionId"] != "sess-new" || params["intent"] != "send_this_session" {
+		t.Errorf("wrong upload target: %v", params)
+	}
+}
+
+func TestGrokImportIntoNewSession(t *testing.T) {
+	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
+	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
+	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
+
+	params := recordedParams(t, s, recordPath, capri.GrokSessionImportPath, `{"sessionId":"sess-new","newSessionId":"fa280236-7987-4f48-9af6-d7ea0e506548","cwd":"/ws","state":{"summary":{"title":"t"}},"updates":[{"a":1}]}`, "_x.ai/session/import")
+	want := map[string]any{
+		"sessionId": "fa280236-7987-4f48-9af6-d7ea0e506548", "cwd": "/ws",
+		"state":   map[string]any{"summary": map[string]any{"title": "t"}},
+		"updates": []any{map[string]any{"a": float64(1)}},
+	}
+	if !reflect.DeepEqual(params, want) {
+		t.Errorf("import should target a new session: %v, want %v", params, want)
+	}
+}
+
 func TestExtWireKeys(t *testing.T) {
 	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
 	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
@@ -176,7 +212,6 @@ func TestExtWireKeys(t *testing.T) {
 	if !reflect.DeepEqual(params, want) {
 		t.Errorf("session/import params = %v, want %v", params, want)
 	}
-
 	params = recordedParams(t, s, recordPath, capri.GrokSessionRepairPath, `{"sessionId":"sess-new","dryRun":true}`, "_x.ai/session/repair")
 	want = map[string]any{"sessionId": "sess-new", "dryRun": true}
 	if !reflect.DeepEqual(params, want) {

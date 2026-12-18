@@ -46,7 +46,7 @@ func (current *session) request(generation uint64, req protocol.Interaction, rep
 	}
 	id := uniqueID("dialog")
 	switch req.Kind {
-	case protocol.Question, protocol.Questions, protocol.Input:
+	case protocol.Question, protocol.Questions, protocol.Input, protocol.MCPElicit:
 		limit := 30 * time.Minute
 		if current.active != nil && current.active.QuestionTimeout != nil {
 			limit = *current.active.QuestionTimeout

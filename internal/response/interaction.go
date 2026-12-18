@@ -22,6 +22,8 @@ func Valid(req protocol.Interaction) bool {
 		return false
 	}
 	switch req.Kind {
+	case protocol.MCPElicit:
+		return !req.AllowInput && len(req.Options) == 0 && validElicitation(req.Elicitation)
 	case protocol.Permission:
 		if req.AllowInput || len(req.Options) == 0 {
 			return false
@@ -69,6 +71,14 @@ func validQuestions(req protocol.Interaction) bool {
 }
 
 func Pending(sessionID, id string, req protocol.Interaction, now time.Time) capri.PendingReq {
+	var deadline int64
+	if req.Timeout > 0 {
+		deadline = now.Add(req.Timeout).UnixMilli()
+	}
+	if req.Kind == protocol.MCPElicit {
+		return capri.PendingReq{SessionID: sessionID, RequestID: id, Params: req.Elicitation,
+			InteractionKind: string(req.Kind), ReceivedAt: now.UnixMilli(), DeadlineAt: deadline}
+	}
 	items := req.Questions
 	kind := string(req.Kind)
 	if req.Kind != protocol.Questions {
@@ -94,10 +104,6 @@ func Pending(sessionID, id string, req protocol.Interaction, now time.Time) capr
 			question["header"] = item.Header
 		}
 		questions = append(questions, question)
-	}
-	var deadline int64
-	if req.Timeout > 0 {
-		deadline = now.Add(req.Timeout).UnixMilli()
 	}
 	params := map[string]any{"questions": questions, "allowInput": req.AllowInput}
 	if req.AllowInput {
@@ -157,6 +163,9 @@ func Decode(req protocol.Interaction, body capri.ClientResponse) (protocol.Answe
 	result := body.Result
 	if body.Error != "" || result["outcome"] == "cancelled" && len(result) == 1 {
 		return protocol.Answer{Cancelled: true}, nil
+	}
+	if req.Kind == protocol.MCPElicit {
+		return decodeElicitation(req.Elicitation, result)
 	}
 	if req.Kind == protocol.Questions {
 		answers, ok := decodeQuestions(req, result)

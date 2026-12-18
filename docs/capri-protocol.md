@@ -11,7 +11,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
-`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 12，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts` 和 `session.payloads.generated.ts`。前者包含设备、会话、扩展及工作区路径和能力依赖，后者根据 Go 的 JSON 标签、嵌入字段和 `//capri:enum` 常量组生成请求、响应及枚举。`go run ./gen -check` 核对两份文件。状态快照按显式结构生成。`wire/events/events.json` 定义原生更新透传、Hub 关键投递、回合终态及前端渲染策略。在 `wire/events` 运行 `go run ./gen -check` 核对 `events.generated.ts`。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
+`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 12，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts`、`session.payloads.generated.ts` 和 `session.magpie.generated.ts`。第一份包含设备、会话、扩展及工作区路径和能力依赖，其余两份根据 Go 的 JSON 标签、嵌入字段和 `//capri:enum` 常量组生成请求、响应及枚举。`go run ./gen -check` 核对生成文件。状态快照按显式结构生成。`wire/events/events.json` 定义原生更新透传、Hub 关键投递、回合终态及前端渲染策略。在 `wire/events` 运行 `go run ./gen -check` 核对 `events.generated.ts`。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
 
 ## 从一个最小会话开始
 
@@ -44,13 +44,15 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `session-close`、`session-delete` | `sessionId` | `result`。关闭释放连接，删除移除会话索引。Host 导入的原生文件由所属工具管理 |
 | `prompt` | `sessionId`、非空 `blocks`、可选 `messageId`、`meta` | 受理确认。文本块为 `type/text`，图片块为 `type/data/mimeType`，`data` 为 Base64 |
 | `cancel` | `sessionId` | 取消请求已提交。以回合终态为准 |
+| `session/search`、`session/archived` | `runtimeId`，搜索时传 `query`、可选 `limit` | Codex 与 DSH 的全文命中或归档条目。支持流式传输的连接可通过 `Accept: text/event-stream` 获取中间结果 |
+| `session/archive` | `runtimeId`、`sessionId`、`cwd` 和 `action` | `archive` 归档，`restore` 恢复。仅支持 `nativeDelete` 的驱动可用 `delete` 永久删除归档会话 |
 | `session/activity` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 包含任务、子代理、存活探测和条件性的游离提示。见[活动协议与验证记录](activity.md) |
 | `task-output` | `sessionId`、`cwd`、`taskId` | `task` 为该会话的任务输出和终态 |
 | `task-kill`、`subagent-cancel`、`terminal/background` | `sessionId` 和对应的 `taskId`、`subagentId` 或 `terminalId`。终止任务可传 `source` | 任务终止返回 `result.taskId` 和 `result.outcome`，结果为 `killed`、`already_exited` 或 `not_found`。其余操作通过 `result` 返回回执 |
 | `session/commands` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 为当前会话公开命令数组，空目录返回 `[]` |
 | `session/branch` | `sessionId`、`runtimeId`、`cwd`、`action`，`fork` 另带 `entryId` | `list` 返回 `result.messages`，`tree` 返回 `result.tree` 扁平预览和 `leafId`，`fork`、`clone` 返回新 `result.sessionId`。`fork` 返回 `includesTurn`，排除所选轮时另带 `text` |
 | `session/rewind` | `sessionId`、`runtimeId`、`cwd`、`action`，按动作传 `entryId`、`mode` 和确认字段 | `list` 返回 `points`，`preview` 返回 `previewId` 和文件影响，`execute` 返回实际 `mode`、`targetPromptIndex`、可选 `promptText`、`revertedFiles` 及 `warning` |
-| `session/compact` | `sessionId`、可选 `customInstructions` | `result` 为压缩结果；压缩期间和结束后通过 `auto_compact_*` 通知客户端 |
+| `session/compact` | `sessionId`、可选 `customInstructions`（`compactNoArgs:true` 时省略） | `result` 为压缩结果；压缩期间和结束后通过 `auto_compact_*` 通知客户端 |
 | `workspace/search` | `cwd`、可选 `sessionId`、`query`、可选 `limit` | `result.matches` 为工作区相对路径及匹配位置 |
 | `workspace/file` | `sessionId`、`cwd`、相对路径 `path`、可选 `imageOnly`、`chunkSize`、`offset`、`version` | 仅限会话工作区内的普通文件，拒绝符号链接。返回 `mimeType`、Base64 `data`、文件字节数 `size`、`offset` 和 `version`。分段请求每段最多 4 MiB，非零偏移须携带版本，版本变化返回 409。自动显示图片时传 `imageOnly:true` 校验类型。省略 `chunkSize` 的旧客户端只接收可放入单次中转的完整文件。 |
 | `workspace/git/status`、`workspace/git/diff` | `cwd`、可选 `sessionId`，diff 带 `path` 和 `staged` | 当前目录只读 Git 状态和单文件补丁 |
@@ -207,12 +209,12 @@ HTTP 同步等待执行结果，成功返回 `{"ok":true,"result":{…}}`。HTTP
 
 ### 运行时扩展接口
 
-- 私有操作使用 `/api/extensions/{runtimeId}/{action}`，如 `POST /api/extensions/grok/memory/list` 和 `POST /api/extensions/grok/recap`。`wire/session/provider.go` 定义内置路径常量。Host 只接受已注册的操作。记忆和回顾等会话操作必须传 `sessionId`，设备级配置可以省略。传入会话时 Host 核对实际归属。
+- 私有操作使用 `/api/extensions/{runtimeId}/{action}`，如 `POST /api/extensions/grok/memory/list` 和 `POST /api/extensions/grok/recap`。`wire/session/provider.go`、`management.go` 和各驱动的 `*_management.go` 定义内置路径常量。Host 只接受已注册的操作。记忆和回顾等会话操作必须传 `sessionId`，设备级配置可以省略。传入会话时 Host 核对实际归属。
 - `wire/session/extensions.go` 定义各项能力与依赖。各驱动独立声明 `host.goal` 和 `host.goal.manage`，通过 `/api/host/goal/*` 读写，均需传 `sessionId`。见[能力归属与调用清单](private-extensions.md)。
 - 跨运行时的 Host 状态使用 `POST /api/session-state`，Grok 原生状态使用 `POST /api/extensions/grok/session/state`。所有者和获授权的访客都通过 `POST /api/extensions/grok/plan` 读取目标会话计划。
 - `!` 命令通过 `POST /api/prompt` 发送带 `_meta.bash_command` 的文本块，运行中的命令可调用 `POST /api/terminal/background` 转入后台。
-- 模型目录和选择分别使用 `POST /api/runtime-models`、`POST /api/set-model`。`POST /api/subagent/message` 保留路径，当前驱动缺少投递能力，返回 422。
-- 历史回放使用 `POST /api/session-updates`。已安装插件从 `GET /api/extensions/grok/plugins` 的 `plugins` 读取。插件安装、Grok 登录、密钥与订阅管理交给运行时原生工具。
+- 模型目录和选择分别使用 `POST /api/runtime-models`、`POST /api/set-model`。`POST /api/subagent/message` 按 `subagentMessage` 能力向当前父会话的运行中子代理投递，参数及回执见[活动协议](activity.md)。
+- 历史回放使用 `POST /api/session-updates`。已安装插件从 `GET /api/extensions/grok/plugins` 的 `plugins` 读取。Grok 的插件详情和管理分别调用 `POST /api/extensions/grok/plugins/inspect` 与 `POST /api/extensions/grok/plugins/manage`。账号额度由 Host 经 Magpie 查询。
 
 ### 错误和重试
 
@@ -275,6 +277,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 | 当前窗口 | `usage.used/size`、`session_status.context_window`、`stats.context`、`session/info.context`，单位 token | 当前分支快照覆盖旧值。`used:null` 表示待更新，`used:0` 是真实零。压缩成功后丢弃先前占用。`tokens_after` 可能是估算值 |
 | 会话统计 | `session-stats` 含用户轮数、工具步数、耗时毫秒、吞吐 token/s、会话 token 和可用的美元 `costUsd` | `NativeStats` 按历史聚合，`LiveStats` 以累计快照替换对应字段。原生 Bridge 的历史统计按当前保留的回合计算 |
 | 会话用量 | `session/usage` 的累计 `modelCalls`、`turns` 或原生 `numTurns`、`modelUsage`、`costUsdTicks` | 一次提问可触发多次模型调用。总量与分项口径不同步时省略分项。1 美元为 10¹⁰ ticks。缺失费用为未知，估算带 `costEstimated`，部分费用带 `costIsPartial` |
+| 账号额度与用量 | `GET /api/host/magpie/usage?period=today`，周期可选 `today`、`7d`、`30d` | 由选中设备的 Host 并行请求 Magpie 的 `/v1/magpie/quotas` 和 `/v1/magpie/usage`，部分成功时保留可用数据并附 `quotaError` 或 `usageError`。网关默认使用本机 Magpie 端口，可通过 `CAPRI_MAGPIE_URL` 和 `CAPRI_MAGPIE_TOKEN` 指定 |
 | 设备性能 | `GET /api/host/performance` 的 Host CPU、内存、进程与 RSS | 仅由可见性能面板拉取。统计接口不启动系统采样 |
 
 `UsageDelta` 表示一次调用消耗。`inputTokens` 包含缓存读和写，`outputTokens` 包含 `reasoningTokens`，总计不重复加分项。命中率按汇总后的缓存读除以汇总输入，限制在 0 到 1。缺模型归 `unknown`。Bridge 将 `turn_completed` 和 `response_completed` 上的 usage 视为每轮累计，同一个会话和 prompt 只取首条有效用量。

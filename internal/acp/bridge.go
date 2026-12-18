@@ -211,10 +211,11 @@ type Bridge struct {
 }
 
 type GrokConfig struct {
-	Disabled bool
-	Bin      string
-	HostID   string
-	HostName string
+	Disabled  bool
+	WebClient bool // Capri's browser client consumes code navigation and change tracking.
+	Bin       string
+	HostID    string
+	HostName  string
 	// LastSessionFile overrides the default ~/.capri-host/last-session.json
 	// so tests can inject a temp path without touching the real home.
 	LastSessionFile string

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 )
 
-// The overlay lasts through initialize. DSH resolves its plugin relative to
+// The overlay lasts for the connection. DSH resolves its plugin relative to
 // the patch file, leaving the user's profile and its provider options intact.
 //
 //go:embed harness*.mjs
@@ -14,12 +14,18 @@ var harnessPlugins embed.FS
 
 const harnessOverlay = `- id: acp
   disabled: true
+- id: session-query-sqlite
+  config: {path: ':memory:', openAt: first-search}
+- id: agent-preset-registry
+  disabled: false
 - insert:
+    - id: capri-workspace
+      name: '@deepseek-ai/dsh-workspace'
     - id: capri-ask-user
       name: '@deepseek-ai/dsh-tool-ask-user'
     - id: capri-acp
       name: ./harness.mjs
-      inject: [acpAppStartup]
+      inject: [acpAppStartup, workspaceRegistry]
 `
 
 func harnessPatch() (string, func(), error) {

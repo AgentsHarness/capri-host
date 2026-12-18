@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,21 +21,9 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
-// Pi records process.cwd(), which resolves symlinks (notably /tmp on macOS).
 func sameWorkspace(raw any, cwd string) bool {
-	path, ok := raw.(string)
-	if !ok || !filepath.IsAbs(path) || !filepath.IsAbs(cwd) {
-		return false
-	}
-	if path == cwd {
-		return true
-	}
-	a, err := os.Stat(path)
-	if err != nil || !a.IsDir() {
-		return false
-	}
-	b, err := os.Stat(cwd)
-	return err == nil && os.SameFile(a, b)
+	path, _ := raw.(string)
+	return protocol.SameWorkspace(path, cwd)
 }
 
 func sessionID(cwd, nativeID string) string {
@@ -211,13 +200,14 @@ func (driver Driver) History(ctx context.Context, record protocol.HistorySource)
 				branchID = promptID
 			}
 		}
-		add := func(update object) {
+		add := func(update object) object {
 			meta := object{"agentTimestampMs": stamp, "promptId": promptID, "turnStartMs": started, "streamStartMs": started}
 			row := object{"timestamp": stamp, "method": "session/update", "params": object{"sessionId": record.ID, "update": update, "_meta": meta}}
 			if branchID != "" {
 				row["branchEntryId"] = branchID
 			}
 			rows = append(rows, row)
+			return meta
 		}
 		if entry["type"] == "compaction" {
 			add(object{"sessionUpdate": string(protocol.CompactCompleted), "tokens_before": entry["tokensBefore"]})
@@ -245,7 +235,8 @@ func (driver Driver) History(ctx context.Context, record protocol.HistorySource)
 		if text, ok := message["content"].(string); ok {
 			parts = []any{object{"type": "text", "text": text}}
 		}
-		for _, value := range parts {
+		spans := stdio.Map(message["capriThoughtSpans"])
+		for i, value := range parts {
 			part := stdio.Map(value)
 			switch part["type"] {
 			case "text", "image":
@@ -255,7 +246,20 @@ func (driver Driver) History(ctx context.Context, record protocol.HistorySource)
 				}
 				add(object{"sessionUpdate": kind, "content": object{"type": part["type"], "text": part["text"], "mimeType": part["mimeType"], "data": part["data"]}})
 			case "thinking":
-				add(object{"sessionUpdate": "agent_thought_chunk", "content": object{"type": "text", "text": part["thinking"]}})
+				if role != "assistant" || part["redacted"] == true || stdio.Text(part["thinking"]) == "" {
+					continue
+				}
+				key := strconv.Itoa(i)
+				span := thoughtSpan(stdio.Map(spans[key]))
+				if span.ID == "" {
+					id := stdio.Text(entry["id"])
+					if id == "" {
+						id = strconv.Itoa(len(branch) - index)
+					}
+					span.ID = id + ":thinking:" + key
+				}
+				meta := add(object{"sessionUpdate": "agent_thought_chunk", "content": object{"type": "text", "text": part["thinking"]}})
+				span.Attach(meta)
 			case "toolCall":
 				event := tools.event(object{"type": "tool_execution_start", "toolName": part["name"], "toolCallId": part["id"], "args": part["arguments"]}, time.Time{})
 				if event.Tool != nil {

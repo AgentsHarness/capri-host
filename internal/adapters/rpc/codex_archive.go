@@ -129,12 +129,18 @@ func codexProjectedTurns(ctx context.Context, dir string, thread codexThread) ([
 		return nil, err
 	}
 	defer db.Close()
+	// Both projection tables key thread_id by rollout. After a revert the
+	// original thread ID still points to turns from before the revert.
+	projectionID := thread.id
+	if owner, rollout := codexRolloutIDs(filepath.Base(thread.path)); owner == thread.id {
+		projectionID = rollout
+	}
 	// A running CLI may have appended complete records since the last
 	// projection. Compressed files use uncompressed offsets, so only compare
 	// lengths when the original JSONL is present.
 	if info, err := os.Lstat(thread.path); err == nil && info.Mode().IsRegular() {
 		var offset int64
-		err = db.QueryRowContext(ctx, "SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id=?", thread.id).Scan(&offset)
+		err = db.QueryRowContext(ctx, "SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id=?", projectionID).Scan(&offset)
 		if err == nil && offset != info.Size() {
 			return nil, nil
 		}
@@ -145,7 +151,7 @@ func codexProjectedTurns(ctx context.Context, dir string, thread codexThread) ([
 	rows, err := db.QueryContext(ctx, `SELECT t.turn_id,t.status,t.error_json,t.started_at,t.completed_at,t.duration_ms,
         i.item_json,i.started_at_ms,i.completed_at_ms
         FROM thread_turns t LEFT JOIN thread_items i USING(thread_id,turn_id)
-        WHERE t.thread_id=? ORDER BY t.rollout_ordinal,i.rollout_ordinal`, thread.id)
+        WHERE t.thread_id=? ORDER BY t.rollout_ordinal,i.rollout_ordinal`, projectionID)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +212,7 @@ func (driver *Driver) replayCodex(ctx context.Context, home string, replay *arch
 	if err != nil {
 		return err
 	}
-	if len(threads) != 1 || !branchDirectory(threads[0].cwd, source.Cwd) {
+	if len(threads) != 1 || !protocol.SameWorkspace(threads[0].cwd, source.Cwd) {
 		return protocol.ErrConflict
 	}
 	t := threads[0]
@@ -216,7 +222,7 @@ func (driver *Driver) replayCodex(ctx context.Context, home string, replay *arch
 		return err
 	}
 	header, headerErr := codexHeader(thread)
-	if errors.Is(headerErr, protocol.ErrConflict) || headerErr == nil && !branchDirectory(header.Payload.Cwd, t.cwd) {
+	if errors.Is(headerErr, protocol.ErrConflict) || headerErr == nil && !protocol.SameWorkspace(header.Payload.Cwd, t.cwd) {
 		return protocol.ErrConflict
 	}
 	inherited, err := header.Payload.Base.prefix(ctx, home, 0)

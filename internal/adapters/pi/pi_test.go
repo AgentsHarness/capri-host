@@ -81,6 +81,41 @@ func TestNativeBranchHistory(test *testing.T) {
 	}
 }
 
+func TestThinkingBlocksLiveAndNativeHistory(t *testing.T) {
+	var events []protocol.Event
+	p := peer{sink: protocol.Sink{Emit: func(event protocol.Event) { events = append(events, event) }}}
+	update := func(delta object) {
+		p.receive(nil, object{"type": "message_update", "assistantMessageEvent": delta})
+	}
+	update(object{"type": "thinking_delta", "delta": "first", "capriThought": object{"id": "a", "startMs": 5100.0}})
+	update(object{"type": "thinking_end", "content": "first", "capriThought": object{"id": "a", "startMs": 5100.0, "endMs": 5400.0, "streamed": true}})
+	update(object{"type": "thinking_end", "content": "second", "capriThought": object{"id": "b", "endMs": 8000.0}})
+	if len(events) != 3 || events[0].Text != "first" || events[0].Thought.ID != "a" || events[1].Text != "" ||
+		events[1].Thought != (protocol.ThoughtSpan{ID: "a", StartMs: 5100, EndMs: 5400}) || events[2].Text != "second" || events[2].Thought.EndMs != 0 {
+		t.Fatal(events)
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "pi.jsonl")
+	header, _ := json.Marshal(object{"type": "session", "id": "native", "cwd": dir})
+	data := string(header) + `
+{"type":"message","id":"u","message":{"role":"user","timestamp":1,"content":"prompt"}}
+{"type":"message","id":"msg","parentId":"u","message":{"role":"assistant","timestamp":5000,"content":[{"type":"thinking","thinking":"first"},{"type":"thinking","thinking":"second"}],"capriThoughtSpans":{"0":{"id":"a","startMs":5100,"endMs":5400}}}}
+`
+	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := (Driver{}).History(t.Context(), protocol.HistorySource{File: file, Cwd: dir, NativeID: "native"})
+	if err != nil || len(rows) != 4 {
+		t.Fatal(rows, err)
+	}
+	first := rows[1]["params"].(object)["_meta"].(object)
+	second := rows[2]["params"].(object)["_meta"].(object)
+	if first["thoughtId"] != "a" || first["thoughtStartMs"] != int64(5100) || first["thoughtEndMs"] != int64(5400) ||
+		second["thoughtId"] != "msg:thinking:1" || second["thoughtStartMs"] != nil || second["thoughtEndMs"] != nil {
+		t.Fatal(first, second)
+	}
+}
+
 func TestSettledAfterRetryAndToolUpdates(test *testing.T) {
 	var events []protocol.Event
 	connection := &peer{sink: protocol.Sink{Emit: func(event protocol.Event) { events = append(events, event) }}}

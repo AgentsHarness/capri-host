@@ -116,6 +116,16 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 	}
 
 	caps := DefaultClientCaps()
+	meta, capabilities := initMetaSeeds(), initCapabilitiesMeta()
+	if b.cfg.WebClient {
+		// Grok lazily starts its local index for web clients only. Preserve
+		// an explicit launcher identity and the Capri clientInfo below.
+		if meta["clientIdentifier"] == nil {
+			meta["clientType"] = "grok_web"
+		}
+		capabilities["x.ai/codeNavigation"] = map[string]any{"enabled": true}
+		capabilities["x.ai/hunkTracker"] = map[string]any{"mode": b.hunkTrackerMode()}
+	}
 	initRes, err := b.request(ctx, "initialize", map[string]any{
 		"protocolVersion": protocolVersion,
 		"clientCapabilities": map[string]any{
@@ -124,19 +134,14 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 				"writeTextFile": caps.FS.WriteTextFile,
 			},
 			"terminal": caps.Terminal,
-			kMeta:      initCapabilitiesMeta(),
+			kMeta:      capabilities,
 		},
 		"clientInfo": map[string]any{
 			"name":    "capri-host",
 			kTitle:    "ACP Host",
 			"version": EffectiveVersion(),
 		},
-		// `_meta` mirrors the Grok Build TUI's build_initialize_meta
-		// (xai-grok-pager/src/acp/mod.rs): clientType defaults to the
-		// pager's PAGER_CLIENT_TYPE and clientVersion to its build-time
-		// version; the remaining seeds are env-driven and omitted when the
-		// env var is absent (matching the TUI's default omit).
-		kMeta: initMetaSeeds(),
+		kMeta: meta,
 	}, bootTimeout)
 	if err != nil {
 		// 假设 agent 可靠：初始化失败直接报错，不杀进程、不自愈。
@@ -347,10 +352,10 @@ func (b *Bridge) ensureProcess() error {
 	b.mu.Unlock()
 
 	cmd := exec.Command(b.cfg.Bin, "agent", "stdio")
-	if len(b.cfg.SpawnEnv) > 0 {
+	if env := b.agentProcessEnv(); len(env) > 0 {
 		// 追加在 os.Environ 之后：同名变量后者生效，这是「Agent 代理」
 		// 关闭时把继承来的代理变量覆盖成空的做法。
-		cmd.Env = append(os.Environ(), b.cfg.SpawnEnv...)
+		cmd.Env = append(os.Environ(), env...)
 	}
 	// The agent talks JSON-RPC over the pipes attached below, so it never
 	// needs a console window. Suppressing it is what keeps a double-clicked

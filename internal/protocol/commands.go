@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -15,6 +16,17 @@ type Commands interface {
 	Commands(context.Context) ([]Command, error)
 }
 
+var (
+	camelWord   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	accountWord = regexp.MustCompile(`(?i)(^|[^a-z0-9])(accounts?|billing|balances?|quotas?|credits?|rate[-_ ]?limits?|payments?|subscriptions?|usage)([^a-z0-9]|$)`)
+)
+
+// AccountOperation is for native commands and configuration keys. Token
+// counts, context windows and model routing remain part of a session.
+func AccountOperation(name string) bool {
+	return accountWord.MatchString(camelWord.ReplaceAllString(name, "$1-$2"))
+}
+
 func commandToken(s string) bool {
 	return s != "" && !strings.ContainsAny(s, `/\`) && strings.IndexFunc(s, unicode.IsSpace) < 0 && strings.IndexFunc(s, unicode.IsControl) < 0
 }
@@ -24,13 +36,13 @@ func commandToken(s string) bool {
 func PublicCommands(items []Command) []Command {
 	out := make([]Command, 0, len(items))
 	for _, item := range items {
-		if !commandToken(item.Name) {
+		if !commandToken(item.Name) || AccountOperation(item.Name) {
 			continue
 		}
 		if item.Invocation == "" {
 			item.Invocation = "/" + item.Name
 		}
-		if !strings.HasPrefix(item.Invocation, "/") || !commandToken(item.Invocation[1:]) {
+		if !strings.HasPrefix(item.Invocation, "/") || !commandToken(item.Invocation[1:]) || AccountOperation(item.Invocation) {
 			continue
 		}
 		if !commandToken(item.QualifiedName) {
@@ -51,7 +63,7 @@ func PublicCommands(items []Command) []Command {
 		}
 		var aliases []string
 		for _, alias := range item.Aliases {
-			if commandToken(alias) {
+			if commandToken(alias) && !AccountOperation(alias) {
 				aliases = append(aliases, alias)
 			}
 		}

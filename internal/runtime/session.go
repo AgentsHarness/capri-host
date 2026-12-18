@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -45,7 +46,7 @@ type session struct {
 	queue           []queueEntry
 	queueRevision   uint64
 	settledIDs      []string
-	drainedSteers   []string
+	drainedInputs   []protocol.Prompt
 	clearing        bool
 	settling        bool
 	cancelSettled   bool
@@ -57,6 +58,7 @@ type session struct {
 	replying        int
 	stream          strings.Builder
 	streamType      protocol.Kind
+	streamThought   protocol.ThoughtSpan
 	streamAt        int64
 	firstToken      bool
 	usageSeq        uint64 // per session, reset with the Host process
@@ -120,11 +122,24 @@ func (current *session) open(ctx context.Context) error {
 		},
 		WithdrawInteraction: func(nativeID string) { current.withdrawInteraction(generation, nativeID) },
 	}
-	peer, result, err := driver.Open(deadline, record.options(), sink)
+	options := record.options()
+	peer, result, err := driver.Open(deadline, options, sink)
+	// A new Codex thread lives only in app-server until its first write.
+	// Recreate a lost draft only on that specific rejection, never on a
+	// generic read failure or for a session with native or local history.
+	replacingDraft := false
+	if errors.Is(err, protocol.ErrNoRollout) && peer == nil && record.NativeID != "" &&
+		!record.NativeReplay && !record.Persisted && record.File == "" && record.Title == "" && record.Updated == record.Created {
+		if _, statErr := os.Lstat(current.path(".jsonl")); errors.Is(statErr, os.ErrNotExist) {
+			replacingDraft = true
+			options.NativeID = ""
+			peer, result, err = driver.Open(deadline, options, sink)
+		}
+	}
 	if err == nil && peer == nil {
 		err = errors.New("运行时未返回会话连接")
 	}
-	if err == nil && record.NativeID != "" && result.NativeID != "" && record.NativeID != result.NativeID {
+	if err == nil && options.NativeID != "" && result.NativeID != "" && options.NativeID != result.NativeID {
 		err = protocol.ErrConflict
 	}
 	// Pi keeps names only in memory until it writes the first message.
@@ -134,6 +149,16 @@ func (current *session) open(ctx context.Context) error {
 		}
 	}
 	current.mu.Lock()
+	if err == nil && replacingDraft {
+		if result.NativeID == "" {
+			err = protocol.ErrConflict
+		} else {
+			current.record.NativeID = result.NativeID
+			if err = current.saveLocked(); err != nil {
+				current.record.NativeID = record.NativeID
+			}
+		}
+	}
 	if err != nil {
 		current.generation++
 		current.clearPending()
@@ -284,7 +309,7 @@ func (current *session) finish(reason, message string) {
 	if !current.hosted {
 		current.queue = nil
 	} else {
-		current.discardSteers()
+		current.queue = slices.Delete(current.queue, 0, current.submittedCount())
 	}
 	current.touchIdleLocked()
 	current.queueChanged()
@@ -313,7 +338,7 @@ func (current *session) completeTurn(reason, message string) {
 	current.publish(capri.Event{"type": "turn_completed", "update": update, "meta": meta, "stopReason": reason})
 	current.publish(capri.Event{"type": "done", "stopReason": reason, "meta": meta})
 	current.active = nil
-	current.drainedSteers = nil
+	current.drainedInputs = nil
 	current.endReplay()
 }
 
@@ -354,8 +379,32 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		return
 	}
 	switch event.Type {
-	case protocol.TaskBackgrounded, protocol.TaskCompleted, protocol.SubagentSpawned, protocol.SubagentFinished:
+	case protocol.NativeInput:
+		// A native queue may start an idle turn, or deliver several messages
+		// in one step. An explicit Host start already owns its initial input.
+		prompt := event.Submission
+		if prompt == nil || prompt.ID == "" || current.closed || current.seen[prompt.ID] {
+			return
+		}
+		if current.active == nil {
+			initial := *prompt
+			initial.Behavior = ""
+			current.seen[prompt.ID] = true
+			current.begin(initial)
+		} else if prompt.Behavior == capri.Steer {
+			current.seen[prompt.ID] = true
+			current.publishInput(*prompt, time.Now().UnixMilli())
+		}
+		return
+	case protocol.TaskBackgrounded, protocol.TaskCompleted, protocol.SubagentSpawned, protocol.SubagentProgress, protocol.SubagentFinished:
 		current.activityEvent(event)
+		return
+	case protocol.MCPServerStatus, protocol.MCPServersUpdated:
+		params := map[string]any{}
+		if state := event.MCP; state != nil {
+			params["name"], params["status"], params["detail"] = state.Name, state.Status, state.Detail
+		}
+		current.publish(capri.Event{"type": string(event.Type), "params": params})
 		return
 	}
 	if event.Type == protocol.Notice {
@@ -382,12 +431,20 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 	}
 	if event.Type == protocol.Model {
 		if !current.switching {
+			// Pi's native model and thinking controls append to the session file.
+			// A catalog refresh must not mistake this for an external edit.
+			current.refreshNativeSize()
 			if event.Model != current.record.Model {
 				current.record.Effort = ""
 				current.record.Context = nil
 			}
 			current.record.Model = event.Model
-			current.publish(capri.Event{"type": "models_update", "params": map[string]any{"currentModelId": event.Model}})
+			params := map[string]any{"currentModelId": event.Model}
+			if event.Effort != nil {
+				current.record.Effort = *event.Effort
+				params["reasoningEffort"] = *event.Effort
+			}
+			current.publish(capri.Event{"type": "models_update", "params": params})
 		}
 		if event.API != "" {
 			current.record.API = event.API
@@ -414,15 +471,21 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 			current.record.FirstTokenMs += max(0, time.Now().UnixMilli()-current.started)
 			current.record.TimedTurns++
 		}
-		if current.streamType != event.Type {
+		if current.streamType != event.Type || current.streamThought.ID != event.Thought.ID {
 			current.flush()
 		}
 		if current.stream.Len() == 0 {
 			current.streamAt = time.Now().UnixMilli()
 		}
 		current.streamType = event.Type
+		current.streamThought = event.Thought
 		current.stream.WriteString(event.Text)
-		current.publish(capri.Event{"type": string(event.Type), "text": event.Text, "streamStartMs": current.started})
+		live := capri.Event{"type": string(event.Type), "text": event.Text, "streamStartMs": current.started}
+		event.Thought.Attach(live)
+		current.publish(live)
+		if event.Thought.EndMs > 0 {
+			current.flush()
+		}
 	case protocol.ToolCall, protocol.ToolUpdate:
 		current.flush()
 		key := "toolCall"
@@ -441,16 +504,8 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 			current.appendUpdate(update, time.Now().UnixMilli())
 		}
 		current.publish(capri.Event{"type": string(event.Type), key: update})
-	case protocol.SteerDrained:
-		if current.hosted && !current.settling && !current.clearing && event.Drained > 0 {
-			n := min(current.steerCount(), event.Drained)
-			current.noteDrained(n)
-			for _, row := range current.queue[:n] {
-				current.markSettled(row.ID)
-			}
-			current.queue = slices.Delete(current.queue, 0, n)
-			current.queueChanged()
-		}
+	case protocol.SteerDrained, protocol.FollowUpDrained:
+		current.drain(event)
 	case protocol.Dequeue:
 		current.dequeue(event)
 	case protocol.Failed, protocol.Cancelled, protocol.Done:
@@ -474,6 +529,10 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 func (current *session) Start(ctx context.Context, prompt protocol.Prompt) error {
 	current.op.Lock()
 	defer current.endOp()
+	return current.startLocked(ctx, prompt)
+}
+
+func (current *session) startLocked(ctx context.Context, prompt protocol.Prompt) error {
 	if prompt.ID == "" {
 		prompt.ID = uniqueID("turn")
 	}
@@ -539,12 +598,16 @@ func (current *session) Start(ctx context.Context, prompt protocol.Prompt) error
 			index = current.steerCount()
 		}
 		item := queueEntry{Prompt: prompt, version: 1}
+		if hosted && prompt.Behavior == capri.FollowUp && !current.settling && index == current.submittedCount() {
+			batch, ok := peer.(protocol.BatchQueue)
+			item.batched = ok && batch.BatchFollowUps() && !strings.HasPrefix(promptText(prompt), "/")
+		}
 		current.queue = slices.Insert(current.queue, index, item)
 		current.queueChanged()
 		current.mu.Unlock()
 		if hosted {
-			if prompt.Behavior == capri.Steer {
-				return current.sendSteer(ctx, peer.(protocol.HostQueue), item, item, -1)
+			if item.native() {
+				return current.sendQueued(ctx, peer.(protocol.HostQueue), item, item, -1)
 			}
 			return nil
 		}

@@ -58,6 +58,35 @@ func TestNativePermissionExactOptionAndScope(t *testing.T) {
 	}
 }
 
+func TestMCPElicitationDoesNotStartOrEndATurn(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		b, _ := metaReadyBridge(t)
+		if active {
+			feedUpdate(t, b, "s1", "tool_call")
+		}
+		for i, id := range []string{"mcp-elicit-1", "mcp-elicit-2"} {
+			feedUpdateFields(t, b, "s1", "pending_interaction", map[string]any{"kind": "mcp_elicitation", "tool_call_id": id})
+			b.forwardXaiRequest(float64(i+1), "x.ai/mcp/elicit", map[string]any{"sessionId": "s1", "toolCallId": id})
+		}
+		pending := b.Snapshot().PendingRequests
+		if len(pending) != 2 {
+			t.Fatalf("pending MCP requests: %d", len(pending))
+		}
+		for _, row := range pending {
+			if s := b.SessionStateOf("s1"); !s.AwaitingInput || !s.Busy {
+				t.Fatal("MCP approval must be visible while any request is pending")
+			}
+			if err := b.RespondInteraction(cardResponse(row, map[string]any{"outcome": "cancel"})); err != nil {
+				t.Fatal(err)
+			}
+			feedUpdateFields(t, b, "s1", "interaction_resolved", map[string]any{"tool_call_id": row.Params["toolCallId"]})
+		}
+		if s := b.SessionStateOf("s1"); s.AwaitingInput || s.Busy != active {
+			t.Fatalf("after MCP approval busy=%v, awaiting=%v, want original busy=%v", s.Busy, s.AwaitingInput, active)
+		}
+	}
+}
+
 func TestNativeInterviewAndTerminal(t *testing.T) {
 	b, w := metaReadyBridge(t)
 	params := map[string]any{"sessionId": "s1", "questions": []any{

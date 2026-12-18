@@ -1,0 +1,210 @@
+package rpc
+
+import (
+	"context"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
+)
+
+// Native item events are hints, not grants. Re-read Codex's registry on a
+// worker so the stdout reader can continue delivering RPC replies. Serialize
+// snapshots with session/activity to avoid publishing stale lifecycle edges.
+type codexActivityWatch struct {
+	read sync.Mutex
+	wake chan struct{} // protected by peer.mu, nil between bursts of activity
+}
+
+func (p *peer) observeCodexItem(item object, completed bool) {
+	switch item["type"] {
+	case "subAgentActivity":
+		if stdio.Text(item["agentThreadId"]) != "" {
+			p.watchCodexActivity(&p.codex.childWatch, true)
+		}
+	case "collabAgentToolCall":
+		if completed && item["senderThreadId"] == p.id && len(stdio.List(item["receiverThreadIds"])) > 0 {
+			p.watchCodexActivity(&p.codex.childWatch, true)
+		}
+	case "commandExecution":
+		if id := stdio.Text(item["processId"]); id != "" {
+			p.observeCodexTerminal(id, item, completed)
+			p.watchCodexActivity(&p.codex.terminalWatch, true)
+		}
+	}
+}
+
+// A running command may not be present in thread/items/list yet. Retain its
+// bounded live tail on the owning peer until the registry reports its exit.
+type codexTerminalLog struct {
+	itemID    string
+	output    []byte
+	truncated bool
+	failed    bool
+}
+
+func (log *codexTerminalLog) append(text string) {
+	log.output = append(log.output, text...)
+	if len(log.output) > streamLimit {
+		start := len(log.output) - streamLimit
+		for start < len(log.output) && !utf8.RuneStart(log.output[start]) {
+			start++
+		}
+		log.output = log.output[start:]
+		if start > streamLimit {
+			log.output = append([]byte(nil), log.output...)
+		}
+		log.truncated = true
+	}
+}
+
+func (p *peer) observeCodexTerminal(id string, item object, completed bool) {
+	itemID := stdio.Text(item["id"])
+	if itemID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.codex.terminalLogs == nil {
+		p.codex.terminalLogs = make(map[string]*codexTerminalLog)
+	}
+	log := p.codex.terminalLogs[id]
+	if completed && log != nil && log.itemID != itemID {
+		return
+	}
+	if completed && !p.codex.terminals[id].Running {
+		delete(p.codex.terminalLogs, id)
+		return
+	}
+	if log == nil || log.itemID != itemID {
+		log = &codexTerminalLog{itemID: itemID}
+		p.codex.terminalLogs[id] = log
+	}
+	if completed {
+		log.failed = number(item["exitCode"]) != 0 || item["status"] == "failed"
+		if output := stdio.Text(item["aggregatedOutput"]); output != "" {
+			log.output, log.truncated = nil, false
+			log.append(output)
+		}
+	}
+}
+
+func (p *peer) codexTerminalDelta(itemID, text string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, log := range p.codex.terminalLogs {
+		if log.itemID == itemID {
+			log.append(text)
+			return
+		}
+	}
+}
+
+type codexChildFinish struct {
+	status string
+	turnID string
+}
+
+// A child turn can end after the parent has returned. Only use its status
+// and turn ID as hints for the verified direct parent's next registry read.
+func (d *Driver) codexChildChanged(client *stdio.Client, id string, turn object) {
+	d.mu.RLock()
+	var peers []*peer
+	for _, p := range d.peers {
+		if p.client == client && p.resources.Load() {
+			peers = append(peers, p)
+		}
+	}
+	d.mu.RUnlock()
+	for _, p := range peers {
+		p.mu.Lock()
+		_, active := p.codex.children[id]
+		if active {
+			// A queued follow-up can start before the registry is sampled.
+			// In that case only the latest turn determines the final state.
+			if p.codex.childStatus == nil {
+				p.codex.childStatus = make(map[string]codexChildFinish)
+			}
+			switch turn["status"] {
+			case "interrupted":
+				p.codex.childStatus[id] = codexChildFinish{status: "cancelled"}
+			case "failed":
+				p.codex.childStatus[id] = codexChildFinish{status: "failed"}
+			case "completed":
+				p.codex.childStatus[id] = codexChildFinish{status: "completed", turnID: stdio.Text(turn["id"])}
+			case "inProgress":
+				delete(p.codex.childStatus, id)
+			}
+		}
+		p.mu.Unlock()
+		if active {
+			p.watchCodexActivity(&p.codex.childWatch, true)
+		}
+	}
+}
+
+func (p *peer) watchCodexActivity(w *codexActivityWatch, changed bool) {
+	if p.client == nil || p.driver == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if w.wake == nil {
+		w.wake = make(chan struct{}, 1)
+		p.resources.Store(true)
+		go p.followCodexActivity(w, w.wake)
+	} else if changed {
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (p *peer) followCodexActivity(w *codexActivityWatch, wake <-chan struct{}) {
+	src := protocol.HistorySource{ID: p.publicID, NativeID: p.id, Cwd: p.cwd}
+	for {
+		// Allow registration and an immediately queued next turn to settle.
+		// A short foreground command never needs its own activity row.
+		select {
+		case <-p.Done():
+			return
+		case <-time.After(300 * time.Millisecond):
+		}
+		select {
+		case <-wake:
+		default:
+		}
+		if current, _ := p.driver.attachedPeer(src); current != p {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		if w == &p.codex.childWatch {
+			_, _ = p.driver.codexChildren(ctx, src)
+		} else {
+			_, _ = p.driver.codexTasks(ctx, src)
+		}
+		cancel()
+		p.mu.Lock()
+		live := len(p.codex.terminals)
+		if w == &p.codex.childWatch {
+			live = len(p.codex.children)
+		}
+		if live == 0 && len(wake) == 0 {
+			w.wake = nil
+			p.resources.Store(p.codex.childWatch.wake != nil || p.codex.terminalWatch.wake != nil)
+			p.mu.Unlock()
+			return
+		}
+		p.mu.Unlock()
+		// A lost completion must not pin a session after the UI disconnects.
+		select {
+		case <-p.Done():
+			return
+		case <-wake:
+		case <-time.After(10 * time.Second):
+		}
+	}
+}

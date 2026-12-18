@@ -23,7 +23,10 @@ type Object = map[string]any
 
 // Rejection is an explicit negative RPC reply. A transport error has no
 // such guarantee and a caller must not assume that the write was rejected.
-type Rejection struct{ Message string }
+type Rejection struct {
+	Code    int
+	Message string
+}
 
 func (e *Rejection) Error() string { return e.Message }
 
@@ -54,7 +57,7 @@ type Client struct {
 	cmd       *exec.Cmd
 	in        io.WriteCloser
 	done      chan struct{}
-	writeMu   sync.Mutex
+	writeSlot chan struct{}
 	waiters   sync.Map
 	sequence  atomic.Uint64
 	closeOnce sync.Once
@@ -83,7 +86,7 @@ func Spawn(bin, cwd string, env, args []string, handle func(*Client, Object)) (*
 		out.Close()
 		return nil, err
 	}
-	client := &Client{cmd: cmd, in: in, done: make(chan struct{})}
+	client := &Client{cmd: cmd, in: in, done: make(chan struct{}), writeSlot: make(chan struct{}, 1)}
 	go func() {
 		defer close(client.done)
 		scanner := bufio.NewScanner(out)
@@ -134,8 +137,31 @@ func (client *Client) Close() {
 }
 
 func (client *Client) Send(frame Object) error {
-	client.writeMu.Lock()
-	defer client.writeMu.Unlock()
+	return client.send(context.Background(), frame)
+}
+
+func (client *Client) send(ctx context.Context, frame Object) error {
+	select {
+	case client.writeSlot <- struct{}{}:
+		defer func() { <-client.writeSlot }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Multiple sessions share stdin. Let an in-flight frame finish when a
+	// browser drops a poll. Only tear down the pipe if the write stays stuck.
+	written := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-written:
+		case <-time.After(2 * time.Second):
+			client.in.Close()
+		}
+	})
+	defer stop()
+	defer close(written)
 	return json.NewEncoder(client.in).Encode(frame)
 }
 
@@ -150,6 +176,11 @@ func (client *Client) Call(ctx context.Context, frame Object) (Object, error) {
 // BeginCall writes the command before returning so a subsequent cancellation
 // cannot overtake it. The caller must invoke wait exactly once.
 func (client *Client) BeginCall(ctx context.Context, frame Object) (wait func(context.Context) (Object, error), err error) {
+	return client.BeginTrackedCall(ctx, frame, nil)
+}
+
+// Bind a stream to its generated ID before the first notification can arrive.
+func (client *Client) BeginTrackedCall(ctx context.Context, frame Object, bind func(string)) (wait func(context.Context) (Object, error), err error) {
 	id := "capri-" + strconv.FormatUint(client.sequence.Add(1), 10)
 	frame["id"] = id
 	inbox := make(chan Object, 1)
@@ -157,9 +188,10 @@ func (client *Client) BeginCall(ctx context.Context, frame Object) (wait func(co
 		return nil, err
 	}
 	client.waiters.Store(id, inbox)
-	stop := context.AfterFunc(ctx, func() { client.in.Close() })
-	err = client.Send(frame)
-	stop()
+	if bind != nil {
+		bind(id)
+	}
+	err = client.send(ctx, frame)
 	if err != nil {
 		client.waiters.Delete(id)
 		return nil, err
@@ -176,7 +208,8 @@ func (client *Client) BeginCall(ctx context.Context, frame Object) (wait func(co
 				if strings.TrimSpace(message) == "" {
 					message = "Agent 拒绝了请求"
 				}
-				return nil, &Rejection{Message: message}
+				code, _ := Map(reply["error"])["code"].(float64)
+				return nil, &Rejection{Message: message, Code: int(code)}
 			}
 			if reply["type"] == "response" {
 				return Map(reply["data"]), nil

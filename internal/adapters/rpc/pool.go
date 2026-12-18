@@ -18,14 +18,16 @@ import (
 type object = map[string]any
 
 type Driver struct {
-	Kind   string
-	Bin    string
-	Env    []string
-	start  sync.Mutex
-	mu     sync.RWMutex
-	client *stdio.Client
-	peers  map[string]*peer
-	images bool
+	Kind      string
+	Bin       string
+	Env       []string
+	start     sync.Mutex
+	mu        sync.RWMutex
+	client    *stdio.Client
+	peers     map[string]*peer
+	search    *codexSearch // only one catalog operation holds start at a time
+	images    bool
+	scheduler dshScheduler
 
 	archiveClosed atomic.Bool
 	previewMu     sync.Mutex
@@ -36,6 +38,10 @@ type Driver struct {
 
 type peer struct {
 	codex         codexState
+	streams       codexStreams
+	logins        sync.Map // MCP login ID -> codexLogin, scoped to this thread
+	resources     atomic.Bool
+	scheduled     atomic.Bool
 	driver        *Driver
 	client        *stdio.Client
 	sink          protocol.Sink
@@ -58,7 +64,8 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		capri.SessionInfo: true, capri.SessionStats: true, capri.ModelSwitch: true,
 		capri.ReasoningEffort: true, capri.Permissions: true, capri.Images: true,
 		capri.ContextUsageCap: true, capri.InteractiveQuestions: true,
-		capri.SessionUsage: true, capri.Compact: true,
+		capri.SessionUsage: true, capri.Compact: true, capri.CompactNoArgs: true, capri.Shell: true,
+		capri.NativeHistorySearch: true, capri.NativeArchive: true,
 		capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true,
 		capri.Steer: true, capri.QueueInterject: true,
 		capri.FollowUp: true, capri.HostQueue: true, capri.QueueEdit: true,
@@ -76,6 +83,10 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		}
 	} else if driver.Kind == "codex" {
 		caps[capri.RewindConversation] = true
+		caps[capri.NativeDelete] = true
+		for _, key := range []string{capri.TaskList, capri.TaskKill, capri.TaskOutput, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage} {
+			caps[key] = true
+		}
 	}
 	driver.catalogCapabilities(caps)
 	return capri.RuntimeInfo{ID: driver.Kind, Name: name, Available: driver.Bin != "", Capabilities: caps}
@@ -93,26 +104,42 @@ func (driver *Driver) connect(ctx context.Context) (*stdio.Client, error) {
 	if driver.client != nil {
 		select {
 		case <-driver.client.Done():
+			driver.mu.Lock()
 			driver.client = nil
+			driver.mu.Unlock()
 		default:
 			return driver.client, nil
 		}
 	}
 	var args []string
+	var releasePatch func()
 	if driver.Kind == "dsh" {
 		patch, cleanup, err := harnessPatch()
 		if err != nil {
 			return nil, err
 		}
-		defer cleanup()
+		releasePatch = cleanup
 		args = append(args, "--patch", patch)
 	}
 	client, images, err := driver.spawn(ctx, args...)
 	if err != nil {
+		if releasePatch != nil {
+			releasePatch()
+		}
 		return nil, err
+	}
+	// DSH's configuration editor reconciles every layer, including --patch,
+	// during a live settings or plugin update.
+	if releasePatch != nil {
+		go func() {
+			<-client.Done()
+			releasePatch()
+		}()
 	}
 	driver.mu.Lock()
 	driver.client = client
+	driver.scheduler.active = false
+	driver.scheduler.targets = nil
 	driver.images = images
 	driver.peers = map[string]*peer{}
 	driver.mu.Unlock()
@@ -180,7 +207,7 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 		err = errors.New("Agent 返回的原生会话 ID 不匹配")
 	}
 	if err != nil {
-		if len(driver.peers) == 0 {
+		if driver.unused() {
 			client.Close()
 		}
 		return nil, protocol.OpenResult{}, err
@@ -192,18 +219,39 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 		return nil, protocol.OpenResult{}, errors.New("原生会话已打开")
 	}
 	driver.peers[connection.id] = connection
+	connection.scheduled.Store(driver.scheduler.targets[connection.id])
 	return connection, result, nil
 }
 
 func (driver *Driver) receive(client *stdio.Client, frame object) {
 	params := stdio.Map(frame["params"])
+	if driver.Kind == "dsh" && frame["method"] == "_capri/scheduleState" {
+		driver.scheduleState(client, params)
+		return
+	}
 	id := stdio.Text(params["sessionId"])
 	if driver.Kind == "codex" {
 		id = stdio.Text(params["threadId"])
+		if frame["method"] == "thread/search/partial" {
+			driver.codexSearchPartial(client, params)
+			return
+		}
+		if id == "" && frame["method"] == "mcpServer/oauthLogin/completed" {
+			id = driver.codexLoginOwner(client, params)
+		}
+		if id == "" && driver.codexStreamEvent(client, stdio.Text(frame["method"]), params) {
+			return
+		}
 	}
 	driver.mu.RLock()
 	connection := driver.peers[id]
 	driver.mu.RUnlock()
+	if driver.Kind == "codex" && id != "" && connection == nil {
+		switch frame["method"] {
+		case "turn/started", "turn/completed", "thread/closed":
+			driver.codexChildChanged(client, id, stdio.Map(params["turn"]))
+		}
+	}
 	if connection != nil && connection.client == client {
 		if driver.Kind == "codex" {
 			if connection.codexEvent(stdio.Text(frame["method"]), params, frame["id"]) {
@@ -243,15 +291,15 @@ func (connection *peer) Close() {
 		return
 	}
 	delete(driver.peers, connection.id)
-	last := len(driver.peers) == 0
 	driver.mu.Unlock()
-	if last {
+	if driver.unused() {
 		connection.client.Close()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if driver.Kind == "codex" {
+		connection.stopStreams(ctx)
 		_, _ = call(connection.client, ctx, "thread/unsubscribe", object{"threadId": connection.id})
 	} else {
 		_, _ = call(connection.client, ctx, "session/close", object{"sessionId": connection.id})
@@ -259,6 +307,17 @@ func (connection *peer) Close() {
 }
 
 func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
+	if command, shell := prompt.ShellCommand(); shell {
+		if command == "" || prompt.Behavior != "" {
+			return protocol.ErrInvalid
+		}
+		if connection.driver.Kind == "codex" {
+			// Native command executions publish the same item and turn events as a prompt.
+			_, err := call(connection.client, ctx, "thread/shellCommand", object{"threadId": connection.id, "command": command})
+			return err
+		}
+		return connection.beginDSH(ctx, prompt.ID, "_capri/shell", object{"command": command})
+	}
 	if connection.driver.Kind == "codex" {
 		return connection.startCodex(ctx, prompt)
 	}

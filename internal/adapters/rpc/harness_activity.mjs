@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { scoped } from './harness_services.mjs'
 
 // A run ID addresses one activation, not the durable child session. A later
 // activation of the same child must not inherit a stale cancel or message.
@@ -68,12 +69,20 @@ function catalog(ctx, agent) {
   return projections?.getProjections(agent.session, ['subagentCatalog']).values.subagentCatalog ?? []
 }
 
-function subagent(run, entry) {
+function subagent(run, entry = run.entry) {
   return {
     parentSessionId: run.parentSessionId, subagentId: run.runId,
     subagentType: run.provider, description: entry?.label || entry?.name,
+    taskPreview: run.prompt || entry?.label,
+    canMessage: !!run.local && entry?.mode === 'continuable',
     startedAtEpochMs: run.startedAt,
   }
+}
+
+function textBlocks(blocks) {
+  if (!Array.isArray(blocks)) return ''
+  return blocks.filter(block => block?.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text).join('\n')
 }
 
 function promptPart(part) {
@@ -137,6 +146,19 @@ export async function activity(ctx, agent, method, params) {
   return { sessionId, ...result }
 }
 
+// PTYs can exit on their own without another management call. Only keep a
+// timer while one is running, and release the Host's lease on the last exit.
+export function refreshResources(agent) {
+  attached.get(agent)?.refresh()
+}
+
+export function shareLifetime(agent, expires) {
+  const state = attached.get(agent)
+  if (!state) return
+  state.shareUntil = expires
+  state.refresh()
+}
+
 export function watchActivity(ctx, send) {
   const emit = (event, params) => {
     // A closed pipe must not reject an already committed DSH lifecycle edge.
@@ -144,17 +166,74 @@ export function watchActivity(ctx, send) {
   }
   ctx.on('agent/created', ({ agent }) => {
     if (!current(ctx, agent, agent.id) || attached.has(agent)) return
-    const unsubscribe = ctx.get('jobs')?.events.subscribe({ owner: agent.id }, event => {
+    const state = { runs: new Map(), controller: new AbortController(), busy: false }
+    const poll = needed => {
+      if (needed && !state.timer) {
+        state.timer = setInterval(state.refresh, 4000)
+        state.timer.unref()
+      } else if (!needed && state.timer) {
+        clearInterval(state.timer)
+        state.timer = undefined
+      }
+    }
+    state.refresh = () => {
+      if (attached.get(agent) !== state) return
+      let busy
+      try {
+        const pty = scoped(ctx, agent, 'terminals')?.list(agent).some(row => row.status.kind === 'running')
+        const panel = ctx.get('terminalController')?.list(agent.id).some(row => row.state === 'running')
+        const jobs = ctx.get('jobs')?.list(agent.id).some(row => row.owner === agent.id && task(row).running)
+        const sharing = state.shareUntil > Date.now()
+        poll(pty || panel || (sharing && Number.isFinite(state.shareUntil)))
+        busy = !!(pty || panel || jobs || state.runs.size || sharing)
+      } catch {
+        // Optional services can be replaced during a plugin reload. Keep
+        // the previous lease until a complete inventory is available.
+        poll(true)
+        return
+      }
+      if (busy === state.busy) return
+      state.busy = busy
+      emit('resources', { sessionId: agent.id, busy })
+    }
+    attached.set(agent, state)
+    state.unsubscribe = ctx.get('jobs')?.events.subscribe({ owner: agent.id }, event => {
       if (event.type !== 'registered' && event.type !== 'settled') return
       if (event.job.owner !== agent.id || !current(ctx, agent, agent.id)) return
+      state.refresh()
       emit(event.type === 'registered' ? 'task_backgrounded' : 'task_completed', task(event.job))
     })
-    attached.set(agent, { runs: new Map(), controller: new AbortController(), unsubscribe })
+  })
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'tool/result') refreshResources(ctx.agents.get(session.id))
+    // DSH publishes the catalog entry after start. Only take the initial
+    // task from this live, direct activation, never replay child history.
+    const catalogued = event.type === 'subagent/catalog'
+    if (!catalogued && (event.type !== 'user/message' || session.header.origin !== 'subagent')) return
+    const parent = ctx.agents.get(catalogued ? session.id : session.header.parentSession)
+    const state = attached.get(parent)
+    if (!state || (catalogued && session !== parent.session)) return
+    for (const run of state.runs.values()) {
+      if (catalogued) {
+        if (event.data.childId !== run.id) continue
+        run.entry = event.data
+      } else {
+        if (!run.local || run.prompt || run.child.session !== session || directChild(ctx, parent, run.id) !== run.child) continue
+        const { source, content } = event.data
+        if (source?.kind !== 'agent-message' || source.senderSessionId !== parent.id || !Array.isArray(content)) continue
+        // The relay wraps the actual task between an attribution block and
+        // optional delivery instructions. Only preview the delegated text.
+        run.prompt = textBlocks(content.slice(1, 2)).slice(0, 1024)
+        if (!run.prompt) continue
+      }
+      emit('subagent_progress', { sessionId: parent.id, ...subagent(run) })
+    }
   })
   ctx.on('agent/disposed', ({ agent }) => {
     const state = attached.get(agent)
     if (!state) return
     attached.delete(agent)
+    clearInterval(state.timer)
     state.controller.abort()
     state.unsubscribe?.()
   })
@@ -164,9 +243,10 @@ export function watchActivity(ctx, send) {
     if (!state || !info.runId || !info.id || info.id === parent.id || state.runs.has(info.runId)) return
     const child = info.local ? directChild(ctx, parent, info.id) : undefined
     if (info.local && !child) return
-    // DSH publishes start before writing a new child's catalog entry.
-    const run = { ...info, child, startedAt: Date.now(), controller: new AbortController() }
+    const entry = catalog(ctx, parent).find(item => item.id === info.id)
+    const run = { ...info, child, entry, startedAt: Date.now(), controller: new AbortController() }
     state.runs.set(info.runId, run)
+    state.refresh()
     emit('subagent_spawned', { sessionId: parent.id, ...subagent(run) })
   })
   ctx.on('subagent/end', info => {
@@ -175,10 +255,12 @@ export function watchActivity(ctx, send) {
     const run = state?.runs.get(info.runId)
     if (!run || run.id !== info.id) return
     state.runs.delete(info.runId)
+    state.refresh()
     run.controller.abort()
     const status = info.stopReason === 'completed' ? 'completed' : info.stopReason === 'aborted' ? 'cancelled' : 'failed'
     emit('subagent_finished', {
       sessionId: parent.id, ...subagent(run), status, durationMs: Math.max(0, Date.now() - run.startedAt),
+      output: textBlocks(info.lastAssistantMessage),
     })
   })
 }

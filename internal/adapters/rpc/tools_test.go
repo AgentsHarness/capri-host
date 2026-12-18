@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -41,8 +42,8 @@ func TestToolDescriptionsLiveAndReplay(t *testing.T) {
 					item["command"] = "ls"
 					delete(item, "tool")
 				}
-				p.codexTool(item, false)
-				p.codexTool(item, true)
+				p.codexTool(item, false, "turn")
+				p.codexTool(item, true, "turn")
 				replay.codexTool(1, item)
 			}
 			var page capri.UpdatesPage
@@ -74,16 +75,86 @@ func TestToolDescriptionsLiveAndReplay(t *testing.T) {
 	}
 }
 
+func TestCodexNativeToolResults(t *testing.T) {
+	for _, tc := range []struct {
+		item   object
+		status string
+		output any
+	}{
+		{object{"type": "dynamicToolCall", "success": false, "contentItems": []any{"failure"}}, "failed", []any{"failure"}},
+		{object{"type": "mcpToolCall", "result": object{"structuredContent": object{"count": 2}}}, "completed", object{"structuredContent": object{"count": 2}}},
+		{object{"type": "imageGeneration", "result": "encoded-data", "savedPath": "picture.png"}, "completed", object{"savedPath": "picture.png"}},
+		{object{"type": "imageGeneration", "failure": "invalid"}, "failed", object{"failure": "invalid"}},
+		{object{"type": "webSearch", "query": "local", "results": []any{"local result"}}, "completed", []any{"local result"}},
+	} {
+		tc.item["id"] = "fixture"
+		var live object
+		p := peer{sink: protocol.Sink{Emit: func(e protocol.Event) { live = e.Tool.Update(e.Type) }}}
+		p.codexTool(tc.item, false, "turn")
+		p.codexTool(tc.item, true, "turn")
+		var replay archiveReplay
+		replay.codexTool(1, tc.item)
+		last := stdio.Map(stdio.Map(replay.rows[1]["params"])["update"])
+		for _, update := range []object{live, last} {
+			if update["status"] != tc.status || !reflect.DeepEqual(update["rawOutput"], tc.output) {
+				t.Fatalf("%v result: %v", tc.item["type"], update)
+			}
+		}
+	}
+}
+
+func TestGeneratedImageLiveAndReplay(t *testing.T) {
+	var live object
+	p := peer{sink: protocol.Sink{Emit: func(e protocol.Event) { live = e.Tool.Update(e.Type) }}}
+	p.codexEvent("item/completed", object{"turnId": "turn", "item": object{
+		"id": "pic", "type": "imageGeneration", "status": "completed", "result": "large-payload",
+	}}, nil)
+	item := rolloutItem(object{"id": "pic", "type": "Extension", "kind": "image_gen.generation",
+		"status": "completed", "result": "large-payload", "completedAtMs": float64(150)})
+	var replay archiveReplay
+	replay.codexEvents([]object{{"id": "turn", "items": []any{item}, "status": "completed"}}, 100)
+	local := archiveReplay{prompt: "local"}
+	local.content(100, "user_message_chunk", archiveText("draw"), "", false)
+	local.content(200, "agent_message_chunk", archiveText("done"), "", false)
+	rows := mergeGeneratedImages(local.rows, replay.rows)
+	if len(rows) != 3 || len(mergeGeneratedImages(rows, replay.rows)) != 3 {
+		t.Fatal("generated image missing or duplicated", rows)
+	}
+	params := stdio.Map(rows[1]["params"])
+	if stdio.Map(params["_meta"])["promptId"] != "local" {
+		t.Fatal("lost local prompt identity", params)
+	}
+	var page capri.UpdatesPage
+	archive := archiveReplay{prompt: "turn"}
+	archive.codexTool(100, item)
+	for _, row := range archive.rows {
+		page.Updates = append(page.Updates, row)
+	}
+	timeline.ApplyUpdatesDetail(&page, capri.SessionUpdatesOpts{Detail: capri.DetailLite})
+	lite := stdio.Map(stdio.Map(archive.rows[0]["params"])["update"])
+	for _, update := range []object{live, lite, stdio.Map(params["update"])} {
+		ref := object{"turnId": "turn", "itemId": "pic", "index": 0}
+		if !reflect.DeepEqual(update["generatedImage"], ref) || stdio.Map(update["rawOutput"])["result"] != nil {
+			t.Fatalf("expected a reference without image data: %v", update)
+		}
+	}
+	item["status"] = "failed"
+	p.codexEvent("item/completed", object{"turnId": "turn", "item": item}, nil)
+	if live["generatedImage"] != nil || live["status"] != "failed" {
+		t.Fatal(live)
+	}
+}
+
 func TestCodexLateToolDescription(t *testing.T) {
 	var got protocol.Event
 	p := peer{sink: protocol.Sink{Emit: func(e protocol.Event) { got = e }}}
 	item := object{"type": "commandExecution", "id": "cmd", "command": "ls", "reason": "Approval needed"}
-	p.codexTool(item, false)
+	p.codexTool(item, false, "turn")
 	if _, ok := stdio.Map(got.Tool.RawInput)["description"]; ok {
 		t.Fatal("approval prompt used for the command title")
 	}
 	item["arguments"] = object{"description": "List files"}
-	p.codexTool(item, true)
+	p.codexTool(item, true, "turn")
 	if stdio.Map(got.Tool.RawInput)["description"] != "List files" {
 		t.Fatal("completion dropped the description")
 	}
@@ -126,7 +197,7 @@ func TestCodexMultiFileChangeAndCancelledApproval(t *testing.T) {
 		object{"path": "before", "kind": object{"type": "update", "move_path": "after"}, "diff": "@@ -1 +1 @@\n-old\n+new\n"},
 		object{"path": "deleted", "kind": object{"type": "delete"}, "diff": "gone\n"},
 	}}
-	p.codexTool(item, false)
+	p.codexTool(item, false, "turn")
 	p.codexEvent("item/fileChange/requestApproval", object{"itemId": "file", "reason": "Confirm"}, 1)
 	for _, path := range []string{"a b", "before", "after", "deleted"} {
 		if !strings.Contains(ask.Title, path) {
@@ -136,7 +207,7 @@ func TestCodexMultiFileChangeAndCancelledApproval(t *testing.T) {
 	_, record := p.approval("file")
 	record(true, true)
 	item["status"] = "declined"
-	p.codexTool(item, true)
+	p.codexTool(item, true, "turn")
 	out := stdio.Map(got.Tool.RawOutput)
 	if got.Tool.Status != "failed" || out["cancelled"] != true || out["declined"] != nil || out["insertions"] != 3 || out["deletions"] != 2 {
 		t.Fatal(out)

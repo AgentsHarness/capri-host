@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -38,13 +39,11 @@ func (b *Bridge) closeTurnLocked(sid string) {
 	}
 }
 
-// syncBusyLocked re-projects a roster session's Busy from the two legs the
-// host can observe — its own in-flight session/prompt count and the
-// agent-observed turn — and reports whether the flag flipped (the caller
-// announces the change). Callers hold b.mu.
+// syncBusyLocked combines pending approvals, in-flight prompts and turns
+// observed on the update stream. Callers hold b.mu and announce changes.
 func (b *Bridge) syncBusyLocked(s *SessionState) bool {
 	w := b.turns[s.SessionID]
-	busy := s.compact != nil || s.busyCount > 0 || (w != nil && w.open)
+	busy := s.AwaitingInput || s.compact != nil || s.busyCount > 0 || (w != nil && w.open)
 	if s.Busy == busy {
 		return false
 	}
@@ -169,8 +168,7 @@ func (b *Bridge) settleTurnsLocked(now int64) bool {
 // local session history it never once opened a turn, while it re-armed
 // finished ones in nine sessions).
 //
-// retry_state is the one kind whose evidence depends on its payload, so it
-// is handled in observeUpdateKind rather than this map.
+// Retry and interaction updates depend on their payload (observeUpdateKind).
 var turnEvidenceKinds = map[string]bool{
 	"agent_message_chunk":     true,
 	"agent_thought_chunk":     true,
@@ -183,8 +181,6 @@ var turnEvidenceKinds = map[string]bool{
 	"diff_review":             true,
 	"response_started":        true,
 	"reasoning_completed":     true,
-	"pending_interaction":     true,
-	"interaction_resolved":    true,
 	"subagent_spawned":        true,
 	"subagent_progress":       true,
 	"goal_updated":            true,
@@ -225,6 +221,13 @@ func (b *Bridge) observeUpdateKind(sid, kind string, update map[string]any) {
 		b.noteTurnEnd(sid)
 	case "retry_state":
 		if retryStateIsEvidence(update) {
+			b.noteTurnActivity(sid)
+		}
+	case "pending_interaction", "interaction_resolved":
+		// Grok also emits this pair for a direct x.ai/mcp/call. The closing
+		// update carries only the coordinator's synthetic tool_call_id.
+		id, _ := update["tool_call_id"].(string)
+		if update["kind"] != "mcp_elicitation" && !strings.HasPrefix(id, "mcp-elicit-") {
 			b.noteTurnActivity(sid)
 		}
 	default:
@@ -287,31 +290,24 @@ func (b *Bridge) releaseBusy(s *SessionState, sessionID string, turnEnded bool) 
 	}
 }
 
-// setSessionAwaiting flips a session's awaiting-input state (pending
-// permission / x.ai question) and notifies clients on transition. A pending
-// interaction is itself proof that a turn is in flight — and State() only
-// reports "awaiting" while the session is busy — so flipping to true also
-// arms the observed turn and refreshes LastActiveAt, which a turn the host
-// no longer tracks with a prompt would otherwise lose.
-func (b *Bridge) setSessionAwaiting(id string, awaiting bool) {
+// A direct MCP call can ask for input outside a model turn. Keep its card
+// visible until answered, without opening a turn that can never complete.
+func (b *Bridge) setSessionAwaiting(request *clientRequest, awaiting bool) {
+	id := request.SessionID
 	now := time.Now().UnixMilli()
 	b.mu.Lock()
 	s := b.sessions[id]
-	changed := false
-	if s != nil && s.AwaitingInput != awaiting {
-		s.AwaitingInput = awaiting
-		changed = true
-	}
-	if awaiting {
+	if awaiting && request.kind != "mcp_elicit" {
 		b.openTurnLocked(id, now)
-		if s != nil {
-			if now > s.LastActiveAt {
-				s.LastActiveAt = now
-			}
-			if b.syncBusyLocked(s) {
-				changed = true
-			}
+	}
+	changed := false
+	if s != nil {
+		changed = s.AwaitingInput != awaiting
+		s.AwaitingInput = awaiting
+		if awaiting && now > s.LastActiveAt {
+			s.LastActiveAt = now
 		}
+		changed = b.syncBusyLocked(s) || changed
 	}
 	b.mu.Unlock()
 	if changed {

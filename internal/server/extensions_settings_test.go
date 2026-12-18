@@ -205,6 +205,17 @@ api_key = "sk-other"
 
 [subagents.toggle]
 minimal = true
+
+[mcp_servers.sample] # settings for this server
+transport = "stdio"
+env.CUSTOM = "not-public"
+headers.X-Provider = "not-public"
+
+[mcp_servers."with.dots".env] # private environment
+OTHER = "not-public"
+
+[features.accountCredits]
+plan = "not-public"
 `), 0o644)
 
 	rec := getJSON(t, s, capri.GrokSettingsPath)
@@ -213,6 +224,12 @@ minimal = true
 	}
 	m := decodeBody(t, rec)
 
+	if strings.Contains(rec.Body.String(), "not-public") {
+		t.Fatal("exposed a nested account, environment or headers setting")
+	}
+	if mcp, _ := m["mcp_servers.sample"].(map[string]any); mcp["transport"] != "stdio" {
+		t.Fatalf("lost non-secret settings after table comment: %v", mcp)
+	}
 	ui, _ := m["ui"].(map[string]any)
 	if ui["yolo"] != true || ui["compact_mode"] != false ||
 		ui["permission_mode"] != "ask" || ui["theme"] != "dark" {

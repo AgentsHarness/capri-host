@@ -15,19 +15,19 @@ import (
 func TestExplicitBashOnly(t *testing.T) {
 	block := capri.ContentBlock{"type": "text", "text": "!echo hello"}
 	prompt := protocol.Prompt{Blocks: []capri.ContentBlock{block}}
-	if _, shell := bashCommand(prompt); shell {
+	if _, shell := prompt.ShellCommand(); shell {
 		t.Fatal("plain text treated as shell")
 	}
 	block["_meta"] = object{"bash_command": "echo hello"}
-	if cmd, shell := bashCommand(prompt); !shell || cmd != "" {
+	if cmd, shell := prompt.ShellCommand(); !shell || cmd != "" {
 		t.Fatal("mismatched metadata accepted")
 	}
 	block["text"] = "echo hello"
-	if cmd, shell := bashCommand(prompt); !shell || cmd != "echo hello" {
+	if cmd, shell := prompt.ShellCommand(); !shell || cmd != "echo hello" {
 		t.Fatal(cmd)
 	}
 	prompt.Blocks = append(prompt.Blocks, capri.ContentBlock{"type": "image"})
-	if cmd, _ := bashCommand(prompt); cmd != "" {
+	if cmd, _ := prompt.ShellCommand(); cmd != "" {
 		t.Fatal("mixed shell prompt accepted")
 	}
 }

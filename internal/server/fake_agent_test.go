@@ -303,6 +303,16 @@ func runFakeAgent() {
 			}
 		case "_x.ai/session/delete":
 			result = map[string]any{"ok": true}
+		case "_x.ai/feedback":
+			params := msg["params"].(map[string]any)
+			reply := map[string]any{"success": true, "outcome": "submitted"}
+			if params["request_trace_upload_token"] == true {
+				reply["traceUploadToken"] = "one-shot-fixture"
+			}
+			result = reply
+		case "_x.ai/feedback/upload-trace":
+			params := msg["params"].(map[string]any)
+			result = map[string]any{"uploaded": params["traceUploadToken"] == "one-shot-fixture"}
 		case "_x.ai/compact_conversation":
 			params := msg["params"].(map[string]any)
 			emitNotification(out, "x.ai/session_notification", map[string]any{"sessionId": params["sessionId"], "update": map[string]any{"sessionUpdate": "auto_compact_completed", "tokens_after": 42}})

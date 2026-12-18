@@ -29,6 +29,9 @@ func (s *Server) registerSessionExtensions(mux *http.ServeMux) {
 				writeProtocolError(w, protocol.ErrInvalid)
 				return
 			}
+			if action.WorkspaceWrite && !s.extensionWriteAllowed(w, req, action.GitSyncActions) {
+				return
+			}
 			result, err := runner.RunSessionExtension(r.Context(), req.Target, req.RuntimeID, action, req.Body)
 			if err != nil {
 				writeAgentError(w, action.Name, err)

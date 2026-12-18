@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -85,13 +86,15 @@ func TestCodexNativeStorage(t *testing.T) {
 	log := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"main","cwd":%q,"source":"cli"}}
 {"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}
 {"type":"response_item","payload":{"type":"message","text":"private"}}
+{"type":"event_msg","payload":{"type":"item_completed","started_at_ms":15000,"completed_at_ms":15500,"item":{"id":"r","type":"Reasoning","summary_text":["summary"]}}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"id":"m1","type":"UserMessage","content":[{"type":"text","text":"hello"}]}}}
 {"type":"event_msg","payload":{"type":"agent_message","message":"fallback"}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"id":"m2","type":"AgentMessage","content":[{"type":"Text","text":"fallback"}]}}}
 {"type":"event_msg","payload":{"type":"task_complete"}}
 {"type":`, home)
 	archiveFile(t, path+".zst", compressedFixture(t, log))
-	if raw := readFixture(t, d, "hello"); strings.Count(raw, "fallback") != 1 || strings.Contains(raw, "private") {
+	if raw := readFixture(t, d, "hello"); strings.Count(raw, "fallback") != 1 || strings.Contains(raw, "private") ||
+		!strings.Contains(raw, `"thoughtStartMs":15000`) || !strings.Contains(raw, `"thoughtEndMs":15500`) {
 		t.Fatal(raw)
 	}
 	state := fixtureDB(t, filepath.Join(dir, "state_5.sqlite"))
@@ -106,9 +109,14 @@ func TestCodexNativeStorage(t *testing.T) {
 	hist("CREATE TABLE thread_turns(thread_id,turn_id,rollout_ordinal,status,error_json,started_at,completed_at,duration_ms)")
 	hist("CREATE TABLE thread_items(thread_id,turn_id,rollout_ordinal,item_json,started_at_ms,completed_at_ms)")
 	hist("INSERT INTO thread_turns VALUES ('main','one',0,'inProgress',NULL,10,NULL,NULL)")
+	hist(`INSERT INTO thread_items VALUES ('main','one',2,'{"id":"r","type":"reasoning","summary":["a","b"]}',1797531686621,1797531686623),
+ ('main','one',3,'{"id":"s","type":"reasoning","summary":["legacy"]}',NULL,1797531809997)`)
 	hist(`INSERT INTO thread_items VALUES ('main','one',1,'{"type":"agentMessage","text":"projected"}',12000,NULL),
  ('main','one',0,'{"type":"userMessage","content":[{"type":"text","text":"question"}]}',11000,NULL)`)
 	raw := readFixture(t, d, "named")
+	if strings.Count(raw, `"thoughtStartMs"`) != 2 || strings.Count(raw, `"thoughtStartMs":1797531686621`) != 2 || strings.Count(raw, `"thoughtEndMs":1797531686623`) != 2 {
+		t.Fatal(raw)
+	}
 	if !strings.Contains(raw, "question") || strings.Index(raw, "question") >= strings.Index(raw, "projected") || !strings.Contains(raw, `"stop_reason":"incomplete"`) || strings.Contains(raw, "fallback") {
 		t.Fatal(raw)
 	}
@@ -133,7 +141,7 @@ func TestDSHNativeStorage(t *testing.T) {
 {"type":"user/message","time":12,"data":{"source":{"kind":"user"},"id":"u","content":[{"type":"text","text":"hello"},{"type":"image","attachment":{"attachmentId":"sha256:%s","mediaType":"image/png","bytes":5}}]}}
 {"type":"tool/result","time":13,"data":{"message":{"role":"user","content":[{"type":"tool-result","toolCallId":"a","content":[{"type":"text","text":"legacy"}]}]}}}
 {"type":"tool/result","time":14,"data":{"message":{"role":"tool","toolCallId":"b","content":[{"type":"text","text":"current"}]}}}
-{"type":"assistant/message","time":15,"data":{"message":{"content":[{"type":"text","text":"answer"}]}}}
+{"type":"assistant/message","time":15,"data":{"message":{"id":"m","content":[{"type":"reasoning","text":"summary"},{"type":"reasoning","text":"untimed"},{"type":"text","text":"answer"}]},"stream":[{"type":"chunk","time":12,"chunk":{"type":"block-start","index":0,"blockType":"reasoning"}},{"type":"chunk","time":14,"chunk":{"type":"block-end","index":0,"block":{"type":"reasoning","text":"summary","signature":"private"}}},{"type":"chunk","time":15,"chunk":{"type":"block-end","index":1,"block":{"type":"reasoning","text":"untimed"}}}]}}
 {"type":"turn/end","time":16,"data":{"reason":{"kind":"end_turn"}}}
 `, digest)
 	archiveFile(t, filepath.Join(dir, "main", "session.v4.jsonl.zstd"), append(compressedFixture(t, header), compressedFixture(t, log)...))
@@ -146,12 +154,59 @@ func TestDSHNativeStorage(t *testing.T) {
 			t.Fatal(want, raw)
 		}
 	}
-	if strings.Contains(raw, "private") {
+	if strings.Contains(raw, "private") || strings.Count(raw, "agent_thought_chunk") != 2 ||
+		strings.Count(raw, "thoughtStartMs") != 1 || strings.Count(raw, "thoughtEndMs") != 1 ||
+		!strings.Contains(raw, `"thoughtStartMs":12`) || !strings.Contains(raw, `"thoughtEndMs":14`) ||
+		!strings.Contains(raw, "m:reasoning:0") || !strings.Contains(raw, "m:reasoning:1") || !strings.Contains(raw, "untimed") {
 		t.Fatal(raw)
 	}
 	cache := fmt.Sprintf(`{"record":{"identity":{"createdAt":10,"formatVersion":4,"cwd":%q},"rows":{"title":{"val":"cached"}}}}`, home)
 	archiveFile(t, filepath.Join(home, "storages", "session_projcache", "sessions", "main.json"), []byte(cache))
 	readFixture(t, d, "cached")
+}
+
+func TestDSHViewerDelivery(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for the Cordis fixture")
+	}
+	home := t.TempDir()
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("image")))
+	path := filepath.Join(home, "attachments", "v1", "objects", digest[:2], digest)
+	archiveFile(t, path, []byte("image"))
+	fixture := `
+import { registerAutomation } from './harness_automation.mjs'
+const agent = { id: 'session' }
+const callbacks = {}, deliveries = []
+const ctx = { on: (event, fn) => { callbacks[event] = fn }, get: key => key === 'sessionController' ? {} : undefined }
+registerAutomation(ctx, {}, async frame => { if (frame.method === '_capri/delivery') deliveries.push(frame.params) })
+function claim(source, content) {
+  callbacks['agent/inbox/claimed']({ agent, turn: 1, message: { id: 'native-message', source, content } })
+}
+claim({ kind: 'user' }, [{ type: 'text', text: 'local ACP input' }])
+claim({ kind: 'schedule' }, [{ type: 'text', text: '[SCHEDULE CHANGE] event' }])
+claim({ kind: 'user', principal: { kind: 'share-viewer', subject: 'private' } }, [
+  { type: 'image', attachment: { attachmentId: 'sha256:' + process.argv[1], bytes: 5, mediaType: 'image/png' } },
+  { type: 'file', attachment: { name: 'document.txt' } },
+])
+process.stdout.write(JSON.stringify(deliveries))`
+	raw, err := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", fixture, digest).CombinedOutput()
+	var rows []object
+	if err != nil || json.Unmarshal(raw, &rows) != nil || len(rows) != 1 || strings.Contains(string(raw), "private") {
+		t.Fatalf("delivery scope: %s %v", raw, err)
+	}
+	var prompt *protocol.Prompt
+	driver := &Driver{Kind: "dsh", Env: []string{"DSH_HOME=" + home}}
+	p := peer{driver: driver, sink: protocol.Sink{Emit: func(event protocol.Event) { prompt = event.Submission }}}
+	p.dshEvent("_capri/delivery", rows[0], nil)
+	if prompt == nil || prompt.ID != "native-message" || len(prompt.Blocks) != 2 || prompt.Blocks[0]["data"] != "aW1hZ2U=" || prompt.Blocks[1]["text"] != "[文件：document.txt]" {
+		t.Fatal(prompt)
+	}
+	archiveFile(t, path, []byte("other"))
+	p.dshEvent("_capri/delivery", rows[0], nil)
+	if prompt.Blocks[0]["type"] != "text" || prompt.Blocks[0]["data"] != nil {
+		t.Fatal("attachment digest mismatch was ignored")
+	}
 }
 
 func TestDSHSegmentStorage(t *testing.T) {

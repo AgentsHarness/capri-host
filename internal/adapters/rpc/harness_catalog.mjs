@@ -1,19 +1,14 @@
-import { createRequire } from 'node:module'
 import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
-
-function service(ctx, agent, name) {
-  return ctx.get('agentPresets')?.serviceFor(agent, name) ?? ctx.get(name)
-}
+import { isAccount, moduleFor, scoped as service } from './harness_services.mjs'
+import { runTool } from './harness_tools.mjs'
 
 async function plugins(ctx) {
-  const require = createRequire(ctx.profileContext.installAnchor)
-  const module = require.resolve('@deepseek-ai/dsh-host-plugin-inventory')
-  const { readPluginInventory } = await import(pathToFileURL(module))
+  const { readPluginInventory } = await moduleFor(ctx, 'dsh-host-plugin-inventory')
   const { entries, agentPresets } = await readPluginInventory(ctx, () => undefined)
   const rows = []
   function add(entry, source) {
+    if (isAccount(entry.moduleName)) return
     const name = entry.entryId || basename(entry.moduleName)
     const description = entry.moduleName.startsWith('@') ? entry.moduleName : basename(entry.moduleName)
     rows.push({ name, source, description, status: entry.fiberPhase, enabled: typeof entry.enabled === 'boolean' ? entry.enabled : undefined })
@@ -70,6 +65,7 @@ async function workflows(agent) {
 async function servers(ctx, agent) {
   const rows = new Map()
   const manager = service(ctx, agent, 'mcpManager')
+  await manager?.whenSettled?.(AbortSignal.timeout(2500))
   for (const item of manager?.list() ?? []) {
     const { name, status } = item
     rows.set(name, { name, status: status.state, toolCount: status.toolCount, tools: [] })
@@ -163,6 +159,14 @@ export async function catalog(ctx, agent, method, params) {
     case '_capri/catalog/workflows': items = await workflows(agent); break
     case '_capri/catalog/mcp': items = await mcp(ctx, agent, params, false); break
     case '_capri/catalog/read': items = await mcp(ctx, agent, params, true); break
+    case '_capri/catalog/call': {
+      const row = (await servers(ctx, agent)).find(row => row.name === params.server)
+      if (row?.status !== 'connected' || !row.tools.some(tool => tool.name === params.tool)) {
+        throw new Error('当前 MCP 服务未提供该工具')
+      }
+      items = await runTool(ctx, agent, params.tool, params.args ?? {}, AbortSignal.timeout(105000))
+      break
+    }
     default: throw new Error('未知的目录操作')
   }
   if (!current()) throw new Error('会话已切换')

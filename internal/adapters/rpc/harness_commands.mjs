@@ -1,12 +1,9 @@
 // The model reads skill gestures natively. Use the registered command
 // handlers for controls so their arguments never become ordinary prompts.
-const supported = new Set([
-  '@deepseek-ai/dsh-command-compact', '@deepseek-ai/dsh-command-goal',
-  '@deepseek-ai/dsh-permission-presets', '@deepseek-ai/dsh-plan-mode',
-])
+import { isAccount } from './harness_services.mjs'
 
 function descriptors(ctx, agent) {
-  return (ctx.get('commands')?.list(agent) ?? []).filter(item => supported.has(item.definitionId))
+  return (ctx.get('commands')?.list(agent) ?? []).filter(item => !isAccount(item.definitionId) && !isAccount(item.name))
 }
 
 // ACP advertises image transport once, based on the profile default. The

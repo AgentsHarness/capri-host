@@ -277,7 +277,8 @@ func TestRetryStateEvidenceDependsOnType(t *testing.T) {
 func TestAwaitingInputArmsObservedTurn(t *testing.T) {
 	b, _ := metaReadyBridge(t)
 
-	b.setSessionAwaiting("s1", true)
+	request := &clientRequest{SessionID: "s1", kind: "permission"}
+	b.setSessionAwaiting(request, true)
 
 	b.mu.Lock()
 	s := b.sessions["s1"]
@@ -293,7 +294,7 @@ func TestAwaitingInputArmsObservedTurn(t *testing.T) {
 
 	// 用户答完不等于回合结束——agent 还要继续跑，所以观察腿保持张开，
 	// 直到 turn_completed 才收口。
-	b.setSessionAwaiting("s1", false)
+	b.setSessionAwaiting(request, false)
 	b.mu.Lock()
 	if !s.Busy || s.State() != "active" {
 		b.mu.Unlock()

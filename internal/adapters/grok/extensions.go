@@ -3,6 +3,7 @@ package grok
 import (
 	"context"
 
+	"github.com/AgentsHarness/capri-host/internal/acp"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -19,6 +20,21 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 		return d.ActiveSessionID()
 	}
 	return []protocol.ProviderAction{
+		{Path: capri.GrokCloudPath, Capability: capri.GrokCloud, SessionRequired: true, Run: d.attached(d.cloud(false))},
+		{Path: capri.GrokCloudManagePath, Capability: capri.GrokCloudManage, SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"create", "update", "delete", "terminate"}, Run: d.attached(d.cloud(true))},
+		{Path: capri.GrokDraftsPath, Capability: capri.GrokFeedback, SessionRequired: true, Run: d.attached(d.feedbackDrafts(false))},
+		{Path: capri.GrokDraftsManagePath, Capability: capri.GrokFeedbackManage, SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"send", "trace", "dismiss"}, Run: d.attached(d.feedbackDrafts(true))},
+		{Path: capri.GrokSubagentPath, Capability: capri.GrokSubagent, SessionRequired: true, Run: d.attached(d.subagentDetails)},
+		{Path: capri.GrokChangesPath, Capability: capri.GrokChanges, SessionRequired: true, Run: d.attached(d.changes(false))},
+		{Path: capri.GrokChangesManagePath, Capability: capri.GrokChangesManage, SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"comment", "deleteComment"}, Run: d.attached(d.changes(true))},
+		{Path: capri.GrokCodePath, Capability: capri.GrokCode, SessionRequired: true, Run: d.attached(d.code)},
+		{Path: capri.GrokTerminalPath, Capability: capri.GrokTerminal, SessionRequired: true, Run: d.attached(d.terminal(false))},
+		{Path: capri.GrokTerminalManagePath, Capability: capri.GrokTerminalManage, SessionRequired: true, WorkspaceWrite: true, Run: d.attached(d.terminal(true))},
+		{Path: capri.GrokPluginsInspectPath, Capability: capri.GrokPluginsInspect, SessionRequired: true, Run: d.plugins(false)},
+		{Path: capri.GrokPluginsManagePath, Capability: capri.GrokPluginsManage, SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"publish", "marketInstall", "marketUpdate", "syncBundle"}, Run: d.plugins(true)},
+		{Path: capri.GrokSystemInspectPath, Capability: capri.GrokSystem, SessionRequired: true, Run: d.system(false)},
+		{Path: capri.GrokSystemManagePath, Capability: capri.GrokSystemManage, SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"clone", "startWorker"}, Run: d.system(true)},
+		{Path: capri.GrokBatchPath, Capability: capri.GrokBatch, SessionRequired: true, WorkspaceWrite: true, Run: d.runBatch},
 		{Path: capri.GrokSessionSearchPath, Capability: capri.GrokHistorySearch, Run: d.handleSessionSearch},
 		{Path: capri.GrokSessionsListPath, Capability: capri.GrokSessions, Run: d.handleRosterList},
 		{Path: capri.GrokPromptHistoryPath, Capability: capri.GrokSessions, Run: d.handlePromptHistory},
@@ -109,6 +125,31 @@ func (d *Driver) xaiCall(ctx context.Context, method string, params map[string]a
 }
 
 func badRequest(msg string) error { return &protocol.HTTPError{Code: 400, Msg: msg} }
+
+func (d *Driver) attached(run protocol.ProviderHandler) protocol.ProviderHandler {
+	return func(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
+		release, err := d.ReserveSessionAction(ctx, req.SessionID, req.SessionCwd)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return run(ctx, req)
+	}
+}
+
+func (d *Driver) terminal(write bool) protocol.ProviderHandler {
+	return func(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
+		var cmd acp.TerminalCommand
+		if req.Decode(&cmd) != nil || write == (cmd.Action == "list" || cmd.Action == "wait") {
+			return nil, protocol.ErrInvalid
+		}
+		result, err := d.RunTerminal(ctx, req.SessionID, req.SessionCwd, cmd)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "result": result}, nil
+	}
+}
 
 func (d *Driver) PromptExtensions() []string {
 	return []string{capri.GrokLoop, capri.GrokMedia, capri.GrokWorkflowsManage}

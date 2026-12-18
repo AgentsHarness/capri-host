@@ -2,16 +2,15 @@ package grok
 
 // Local ~/.grok inventory + config.toml reading. Everything here is
 // read-only host-side disk access (never routed through the agent) with
-// silent tolerance for missing/unreadable paths. No TOML/YAML dependency:
-// both formats are parsed with small hand-rolled readers for the subset
-// the host needs.
+// silent tolerance for missing/unreadable paths.
 
 import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 // scanExtensions builds the local extension inventory:
@@ -168,120 +167,33 @@ func listSubdirs(dir string) []string {
 	return out
 }
 
-// parseConfigTOML is a hand-rolled reader for the subset of TOML that
-// ~/.grok/config.toml uses: [section] / [section.sub] headers followed by
-// `key = value` lines. Returns section → key → scalar value. Only scalar
-// values (bool / number / string) are kept — arrays, tables and inline
-// expressions are dropped. A missing/unreadable file yields an empty map.
+// Keep the scalar section shape used by the inventory and settings views.
+// Parse real TOML before applying the settings filters: a commented table
+// header or a dotted key can otherwise put secrets in the previous section.
 func parseConfigTOML(path string) map[string]map[string]any {
 	out := map[string]map[string]any{}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	var table map[string]any
+	if _, err := toml.DecodeFile(path, &table); err != nil {
 		return out
 	}
-	section := ""
-	for _, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = strings.TrimSpace(line[1 : len(line)-1])
-			if section != "" {
-				if _, ok := out[section]; !ok {
+	var walk func(toml.Key, map[string]any)
+	walk = func(path toml.Key, rows map[string]any) {
+		section := path.String()
+		for name, value := range rows {
+			switch value := value.(type) {
+			case map[string]any:
+				walk(append(path, name), value)
+			case bool, string, int64, float64:
+				if len(path) == 0 {
+					continue
+				}
+				if out[section] == nil {
 					out[section] = map[string]any{}
 				}
+				out[section][name] = value
 			}
-			continue
-		}
-		eq := strings.Index(line, "=")
-		if eq <= 0 || section == "" {
-			continue
-		}
-		key := strings.TrimSpace(line[:eq])
-		if key == "" {
-			continue
-		}
-		if v := parseTOMLValue(strings.TrimSpace(line[eq+1:])); v != nil {
-			out[section][key] = v
 		}
 	}
+	walk(nil, table)
 	return out
-}
-
-// parseTOMLValue parses a scalar TOML value defensively: double- or
-// single-quoted strings (quotes stripped, minimal escapes), true/false,
-// integers and floats, and bare unquoted strings. Anything else
-// (arrays, inline tables, dangling quotes) → nil (dropped).
-func parseTOMLValue(s string) any {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil
-	}
-	// Quoted string: scan to the closing quote (skipping \" escapes);
-	// anything after it is an inline comment and ignored.
-	if s[0] == '"' || s[0] == '\'' {
-		inner, _, ok := scanQuotedString(s, s[0])
-		if !ok {
-			return nil
-		}
-		return inner
-	}
-	// Strip inline comments from bare values.
-	if i := strings.Index(s, " #"); i >= 0 {
-		s = strings.TrimSpace(s[:i])
-	}
-	// Arrays / inline tables are dropped (scalar subset only).
-	if strings.HasPrefix(s, "[") || strings.HasPrefix(s, "{") {
-		return nil
-	}
-	switch strings.ToLower(s) {
-	case "true":
-		return true
-	case "false":
-		return false
-	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return n
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return f
-	}
-	// Bare unquoted string (TOML requires quotes for strings with spaces,
-	// but be lenient — the agent's own parser is the authority).
-	return s
-}
-
-// scanQuotedString reads a quoted value starting at s[0] == q and returns
-// the unescaped inner content plus the remainder after the closing quote.
-// Double quotes process \" \n \t \\ escapes; single quotes are literal.
-func scanQuotedString(s string, q byte) (inner, rest string, ok bool) {
-	var b strings.Builder
-	i := 1
-	for i < len(s) {
-		c := s[i]
-		if c == q {
-			return b.String(), s[i+1:], true
-		}
-		if c == '\\' && q == '"' && i+1 < len(s) {
-			switch n := s[i+1]; n {
-			case '"':
-				b.WriteByte('"')
-			case 'n':
-				b.WriteByte('\n')
-			case 't':
-				b.WriteByte('\t')
-			case '\\':
-				b.WriteByte('\\')
-			default:
-				b.WriteByte('\\')
-				b.WriteByte(n)
-			}
-			i += 2
-			continue
-		}
-		b.WriteByte(c)
-		i++
-	}
-	return "", "", false // dangling quote
 }

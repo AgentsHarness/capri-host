@@ -52,6 +52,14 @@ func (c Config) AgentEnv() []string {
 		}
 		env[k] = v
 	}
+	// Magpie is a Host-only integration. Agent processes and their tools
+	// must not inherit the gateway's bearer token or private endpoint.
+	for _, key := range []string{"CAPRI_MAGPIE_TOKEN", "CAPRI_MAGPIE_URL"} {
+		delete(env, key)
+		if _, inherited := os.LookupEnv(key); inherited {
+			env[key] = ""
+		}
+	}
 
 	keys := make([]string, 0, len(env))
 	for k := range env {

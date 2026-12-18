@@ -95,7 +95,7 @@ func (driver *Driver) ArchiveSessions(ctx context.Context) ([]protocol.Discovere
 	if driver.Kind == "codex" {
 		return driver.codexSessions(ctx, home)
 	}
-	return driver.dshSessions(ctx, home)
+	return driver.dshCatalogSessions(ctx, home, "", false)
 }
 
 func (driver *Driver) Replay(ctx context.Context, source protocol.HistorySource) ([]object, error) {

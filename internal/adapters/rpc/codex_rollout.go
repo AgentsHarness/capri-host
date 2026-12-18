@@ -40,7 +40,7 @@ func codexRolloutTurns(ctx context.Context, thread object, turns []object) ([]ob
 		}
 		p := row.Payload
 		if !header {
-			if row.Type != "session_meta" || p["id"] != thread["id"] || !branchDirectory(stdio.Text(p["cwd"]), stdio.Text(thread["cwd"])) {
+			if row.Type != "session_meta" || p["id"] != thread["id"] || !protocol.SameWorkspace(stdio.Text(p["cwd"]), stdio.Text(thread["cwd"])) {
 				return protocol.ErrConflict
 			}
 			header = true
@@ -89,7 +89,8 @@ func codexRolloutTurns(ctx context.Context, thread object, turns []object) ([]ob
 		case "context_compacted":
 			item = object{"type": "contextCompaction"}
 		case "exec_command_end":
-			item = object{"type": "commandExecution", "id": p["call_id"], "command": p["command"], "cwd": p["cwd"], "aggregatedOutput": p["aggregated_output"], "status": p["status"]}
+			item = rolloutItem(object{"type": "CommandExecution", "id": p["call_id"], "command": p["command"], "source": p["source"],
+				"cwd": p["cwd"], "aggregated_output": p["aggregated_output"], "status": p["status"]})
 		case "item_completed":
 			item = rolloutItem(stdio.Map(p["item"]))
 			if item != nil {
@@ -141,6 +142,10 @@ func rolloutItem(item object) object {
 	}
 	item["type"] = strings.ToLower(kind[:1]) + kind[1:]
 	switch kind {
+	case "Extension":
+		if item["kind"] == "image_gen.generation" {
+			item["type"] = "imageGeneration"
+		}
 	case "AgentMessage":
 		var text strings.Builder
 		for _, block := range stdio.List(item["content"]) {
@@ -155,6 +160,9 @@ func rolloutItem(item object) object {
 			parts := make([]string, len(args))
 			for i, arg := range args {
 				parts[i] = stdio.Text(arg)
+			}
+			if len(parts) == 3 && (parts[1] == "-lc" || parts[1] == "-c" || strings.EqualFold(parts[1], "-command")) {
+				item["shellInput"] = parts[2]
 			}
 			item["command"] = strings.Join(parts, " ")
 		}

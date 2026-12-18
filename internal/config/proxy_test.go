@@ -196,6 +196,16 @@ func TestAgentEnvCarriesExtraVars(t *testing.T) {
 	}
 }
 
+func TestMagpieCredentialsStayOnHost(t *testing.T) {
+	t.Setenv("CAPRI_MAGPIE_TOKEN", "host-only")
+	t.Setenv("CAPRI_MAGPIE_URL", "http://localhost:1234")
+	cfg := Config{AgentEnvVars: map[string]string{"CAPRI_MAGPIE_TOKEN": "override", "MODEL_API_KEY": "provider"}}
+	env := cfg.AgentEnv()
+	if !contains(env, "CAPRI_MAGPIE_TOKEN=") || !contains(env, "CAPRI_MAGPIE_URL=") || !contains(env, "MODEL_API_KEY=provider") {
+		t.Fatal("invalid Magpie credential isolation")
+	}
+}
+
 // 无效的环境变量名/值跳过，而不是让 grok 启动时报一句难懂的 exec 错误。
 func TestAgentEnvSkipsInvalidEntries(t *testing.T) {
 	cfg := Config{AgentEnvVars: map[string]string{

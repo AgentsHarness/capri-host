@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"os"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -9,6 +11,61 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/adapters/pi"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
+
+type missingDraftDriver struct{ testDriver }
+
+func (d *missingDraftDriver) Open(ctx context.Context, opts protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
+	if opts.NativeID != "" {
+		return nil, protocol.OpenResult{}, protocol.ErrNoRollout
+	}
+	if _, reopened := d.peers.Load(opts.ID); reopened {
+		opts.NativeID = "new-native-id"
+	}
+	return d.testDriver.Open(ctx, opts, sink)
+}
+
+func TestOnlyEmptyDraftCanRecoverMissingRollout(t *testing.T) {
+	for _, kind := range []string{"draft", "message", "local-log", "native-history"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			driver := &missingDraftDriver{testDriver{kind: "codex"}}
+			manager := newTestManager(dir, driver)
+			defer manager.Shutdown()
+			id := createForTest(t, manager, "codex", dir)
+			current, _ := manager.lookup(id)
+			switch kind {
+			case "message":
+				sendForTest(t, manager, id, "original")
+				driver.get(id).emit(protocol.Event{Type: protocol.Done})
+			case "local-log":
+				if err := os.WriteFile(current.path(".jsonl"), []byte("{}\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "native-history":
+				current.mu.Lock()
+				current.record.NativeReplay, current.record.Persisted = true, true
+				current.mu.Unlock()
+			}
+			if _, err := manager.CloseSession(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			current.op.Lock()
+			err := current.open(t.Context())
+			current.op.Unlock()
+			if kind == "draft" && err != nil || kind != "draft" && !errors.Is(err, protocol.ErrNoRollout) {
+				t.Fatalf("unexpected recovery result: %v", err)
+			}
+			record, err := readRecord(current.path(".json"))
+			want := "shared-native-id"
+			if kind == "draft" {
+				want = "new-native-id"
+			}
+			if err != nil || record.ID != id || record.NativeID != want {
+				t.Fatalf("%+v, %v", record, err)
+			}
+		})
+	}
+}
 
 // Exercise the real Pi limits without launching a subprocess.
 type idleDriver struct{ testDriver }

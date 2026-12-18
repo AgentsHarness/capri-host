@@ -146,6 +146,9 @@ func TestNativeHarnessActivity(t *testing.T) {
 				if event.Type == protocol.SubagentFinished && child.SubagentID == run && event.SubagentStatus != "cancelled" {
 					t.Fatal("unexpected interrupt result", event.SubagentStatus)
 				}
+				if event.Type == protocol.SubagentFinished && child.SubagentID == writer && event.Text != "Done" {
+					t.Fatal("missing child result", event.Text)
+				}
 			}
 			seen[event.Type]++
 		case <-ctx.Done():

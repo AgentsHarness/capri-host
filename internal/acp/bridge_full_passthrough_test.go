@@ -223,6 +223,35 @@ func TestAgentThoughtChunkForwardsMeta(t *testing.T) {
 	}
 }
 
+func TestThoughtRequiresItemTiming(t *testing.T) {
+	b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
+	ch, unsub := b.Subscribe()
+	defer unsub()
+	send := func(text string, meta map[string]any) {
+		b.handleSessionUpdate(map[string]any{
+			"sessionId": "s1", "_meta": meta,
+			"update": map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": text}},
+		})
+	}
+	send("summary", map[string]any{"agentTimestampMs": 5000000, "streamStartMs": 2000, "thoughtId": "r"})
+	if ev := <-ch; ev["text"] != "summary" || ev["elapsedMs"] != nil || ev["thoughtStartMs"] != nil || ev["thoughtEndMs"] != nil {
+		t.Fatal(ev)
+	}
+	send("", map[string]any{"thoughtId": "r", "thoughtEndMs": 5000010})
+	send("", map[string]any{"thoughtId": "r", "thoughtStartMs": 4999980, "thoughtEndMs": 5000020})
+	for len(ch) > 0 {
+		ev := <-ch
+		if ev["type"] == "gen_rate" {
+			continue
+		}
+		if ev["type"] != "thought" || ev["text"] != "" || ev["thoughtId"] != "r" || ev["thoughtStartMs"] != 4999980 || ev["thoughtEndMs"] != 5000020 {
+			t.Fatal(ev)
+		}
+		return
+	}
+	t.Fatal("missing thought completion")
+}
+
 // ── session/resume ──────────────────────────────────────────────────
 
 // session/resume must mirror LoadSession: same wire params (plus
@@ -710,14 +739,15 @@ func TestXaiCall(t *testing.T) {
 
 // chunk / user_chunk / thought must carry the shell-stamped authoritative
 // timestamps (params._meta): turnStartMs (FE "Worked for Xs" anchoring),
-// agentTimestampMs (user row ts correction), and the computed elapsedMs
-// (agentTimestampMs - streamStartMs, real thought duration). Without them
-// the FE measures adopted (queue-drained) turns from the adoption moment.
+// agentTimestampMs (user row ts correction), and independent thought timing.
 func TestStreamEventsForwardTurnStartMs(t *testing.T) {
 	meta := map[string]any{
 		"turnStartMs":      float64(1700000000000),
 		"agentTimestampMs": float64(1700000000000 + 30000),
 		"streamStartMs":    float64(1700000000000 + 20000),
+		"thoughtId":        "item-1",
+		"thoughtStartMs":   float64(1700000026000),
+		"thoughtEndMs":     float64(1700000028000),
 	}
 	cases := []struct {
 		name   string
@@ -776,8 +806,11 @@ func TestStreamEventsForwardTurnStartMs(t *testing.T) {
 			if ev["streamStartMs"] != float64(1700000020000) {
 				t.Errorf("streamStartMs = %v, want 1700000020000", ev["streamStartMs"])
 			}
-			// 只有 thought 需要 elapsedMs,但统一计算无害。asInt 侧是 int64。
-			if got, _ := ev["elapsedMs"].(int64); got != 10000 {
+			if c.want == "thought" {
+				if ev["elapsedMs"] != nil || ev["thoughtId"] != "item-1" || ev["thoughtStartMs"] != meta["thoughtStartMs"] || ev["thoughtEndMs"] != meta["thoughtEndMs"] {
+					t.Errorf("unexpected thought timing: %v", ev)
+				}
+			} else if got, _ := ev["elapsedMs"].(int64); got != 10000 {
 				t.Errorf("elapsedMs = %v, want 10000（agentTimestampMs - streamStartMs）", ev["elapsedMs"])
 			}
 		})

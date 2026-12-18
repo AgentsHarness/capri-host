@@ -22,14 +22,27 @@ import (
 // Local stdio MCP peer for both CLIs. No external services or credentials.
 const catalogFixtureServer = `
 const lines = require('node:readline').createInterface({ input: process.stdin })
+let pendingCall
 lines.on('line', line => {
-  const { method, id, params } = JSON.parse(line)
+  const { method, id, params, result:answer } = JSON.parse(line)
   if (id == null) return
+  if (id === 'form-request') {
+    const text = answer?.action === 'accept' ? 'count-' + answer.content.count : 'declined'
+    console.log(JSON.stringify({jsonrpc:'2.0', id:pendingCall, result:{content:[{type:'text',text}]}}))
+    return
+  }
   let result = {}
   switch (method) {
     case 'initialize': result = { protocolVersion: params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name:'fixture', version:'1' } }; break
     case 'tools/list': result = { tools: [{ name:'echo', description:'Loopback fixture', inputSchema:{type:'object', properties:{value:{type:'string'}}} }] }; break
-    case 'tools/call': result = { content: [{ type:'text', text:'confirmed-' + params.arguments.value }] }; break
+    case 'tools/call':
+      if (params.arguments.value === 'form') {
+        pendingCall = id
+        const requestedSchema = {type:'object', required:['count'], properties:{count:{type:'integer', minimum:1, maximum:5}}}
+        console.log(JSON.stringify({jsonrpc:'2.0', id:'form-request', method:'elicitation/create', params:{mode:'form',message:'Amount',requestedSchema}}))
+        return
+      }
+      result = { content: [{ type:'text', text:'confirmed-' + params.arguments.value }] }; break
     case 'resources/list': result = { resources: [{name:'Greeting', uri:'fixture://hello'}] }; break
     case 'resources/templates/list': result = { resourceTemplates: [{name:'Template', uriTemplate:'fixture://file/{id}'}] }; break
     case 'resources/read': result = { contents:[{ uri:params.uri, text:'A local greeting' }] }; break
@@ -165,6 +178,15 @@ func TestNativeRuntimeCatalogs(t *testing.T) {
 					t.Fatal(result)
 				}
 			} else {
+				if _, err := request("mcp/call", `{"server":"fixture","tool":"bash"}`); err == nil {
+					t.Fatal("non-MCP tool accepted")
+				}
+				if _, err := request("mcp/call", `{"server":"another","tool":"mcp__fixture__echo"}`); err == nil {
+					t.Fatal("tool accepted for a different server")
+				}
+				if result := read("mcp/call", `{"server":"fixture","tool":"mcp__fixture__echo","args":{"value":"local"}}`); !strings.Contains(result, "confirmed-local") {
+					t.Fatal(result)
+				}
 				if !strings.Contains(plugins, "catalog-test-mcp") {
 					t.Error("DSH plugin registry omitted the fixture")
 				}

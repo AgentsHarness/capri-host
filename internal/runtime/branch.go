@@ -187,6 +187,12 @@ func (manager *Manager) Branch(ctx context.Context, req capri.BranchRequest) (ca
 		}
 		return manager.registerArchiveBranch(parent, child, data, fork)
 	}
+	return manager.registerFileBranch(driver, source, child, data)
+}
+
+func (manager *Manager) registerFileBranch(driver protocol.Driver, source protocol.HistorySource, child *protocol.DiscoveredSession, data capri.BranchResult) (capri.BranchResult, error) {
+	var empty capri.BranchResult
+	info := driver.Info()
 	if child.File == source.File || !filepath.IsAbs(child.File) || child.Limit <= 0 {
 		return empty, protocol.ErrConflict
 	}

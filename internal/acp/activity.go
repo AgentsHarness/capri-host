@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -94,9 +95,14 @@ func (b *Bridge) ActivityTasks(ctx context.Context, src protocol.HistorySource) 
 
 func (b *Bridge) ActivitySubagents(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivitySubagent], error) {
 	var out protocol.ActivityRows[capri.ActivitySubagent]
-	if !b.HasSession(src.ID) {
+	b.mu.Lock()
+	s := b.sessions[src.ID]
+	if s == nil {
+		b.mu.Unlock()
 		return out, protocol.ErrUnsupported
 	}
+	missing := maps.Clone(s.messageTargets)
+	b.mu.Unlock()
 	reply, err := b.XaiCall(ctx, "x.ai/subagent/list_running", map[string]any{kSessionID: src.ID})
 	rows, partial, err := registryRows(reply, err, "subagents")
 	if err != nil {
@@ -117,7 +123,23 @@ func (b *Bridge) ActivitySubagents(ctx context.Context, src protocol.HistorySour
 			continue
 		}
 		a.ParentSessionID = src.ID
+		delete(missing, a.SubagentID)
+		target, ok := b.subagentTarget(src.ID, a.SubagentID)
+		canMessage := ok && target.child == a.ChildSessionID
+		a.CanMessage = &canMessage
 		out.Items = append(out.Items, a)
+	}
+	// A dropped finish event must not pin the actor indefinitely. Only a
+	// complete snapshot can invalidate a capability, and never a new attempt
+	// that arrived while this request was in flight.
+	if !out.Partial && len(missing) > 0 {
+		b.mu.Lock()
+		for id, old := range missing {
+			if s.messageTargets[id] == old {
+				delete(s.messageTargets, id)
+			}
+		}
+		b.mu.Unlock()
 	}
 	return out, nil
 }

@@ -17,19 +17,24 @@ type catalogHandler func(*peer, context.Context, object) (any, error)
 // The client cannot specify an app-server thread ID or an ACP method.
 func (driver *Driver) catalogAction(name, grant string, idle bool, handler catalogHandler) protocol.Extension {
 	return protocol.Extension{Name: name, Capability: grant, Live: true, Idle: idle, Run: func(ctx context.Context, source protocol.HistorySource, raw json.RawMessage) (any, error) {
-		driver.mu.RLock()
-		connection := driver.peers[source.NativeID]
-		driver.mu.RUnlock()
-		if connection == nil || connection.id == "" || connection.id != source.NativeID || connection.publicID != source.ID || source.Cwd != connection.cwd {
-			return nil, protocol.ErrNotFound
+		connection, err := driver.attachedPeer(source)
+		if err != nil {
+			return nil, err
 		}
 		var body object
 		if len(raw) > 0 && json.Unmarshal(raw, &body) != nil {
 			return nil, protocol.ErrInvalid
 		}
-		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		timeout := 25 * time.Second
+		if idle {
+			timeout = 115 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		result, err := handler(connection, ctx, body)
+		if rejection, ok := err.(*stdio.Rejection); ok {
+			err = &stdio.Rejection{Code: rejection.Code, Message: stdio.RedactText(rejection.Message)}
+		}
 		driver.mu.RLock()
 		defer driver.mu.RUnlock()
 		if driver.peers[source.NativeID] != connection {
@@ -60,6 +65,14 @@ func harnessCatalog(action string) catalogHandler {
 				return nil, protocol.ErrInvalid
 			}
 			params["server"], params["uri"] = server, uri
+		}
+		if action == "call" {
+			server, tool := strings.TrimSpace(stdio.Text(body["server"])), strings.TrimSpace(stdio.Text(body["tool"]))
+			args, ok := body["args"].(object)
+			if server == "" || tool == "" || !ok && body["args"] != nil {
+				return nil, protocol.ErrInvalid
+			}
+			params["server"], params["tool"], params["args"] = server, tool, args
 		}
 		result, err := call(p.client, ctx, "_capri/catalog/"+action, params)
 		if err != nil {

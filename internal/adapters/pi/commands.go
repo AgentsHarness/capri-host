@@ -22,6 +22,9 @@ func (p *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
 	for _, row := range rows {
 		item := stdio.Map(row)
 		name := stdio.Text(item["name"])
+		if strings.HasPrefix(name, commandPrefix) {
+			continue
+		}
 		source := stdio.Text(item["source"])
 		if source == "skill" && name != "" && !strings.HasPrefix(name, "skill:") {
 			name = "skill:" + name

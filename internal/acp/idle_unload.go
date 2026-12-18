@@ -5,6 +5,8 @@ import (
 	"log"
 	"sort"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 // DefaultResidentCap is how many sessions stay loaded in grok when
@@ -44,11 +46,35 @@ func (b *Bridge) RunIdleUnload(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			b.refreshTerminals(ctx)
+			b.refreshSubagentTargets(ctx)
 			b.sweepIdleProcess(ctx, time.Now())
 			if n := b.SweepIdleUnload(ctx); n > 0 {
 				log.Printf("[Capri-host] idle-unload: 卸掉 %d 个空闲会话（grok resident 上限 %d）", n, b.residentCap())
 			}
 		}
+	}
+}
+
+func (b *Bridge) refreshSubagentTargets(ctx context.Context) {
+	b.mu.Lock()
+	var parents []string
+	for id, s := range b.sessions {
+		if !s.unloaded && !s.Busy && !s.closing && len(s.messageTargets) > 0 {
+			parents = append(parents, id)
+		}
+	}
+	b.mu.Unlock()
+	if len(parents) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, id := range parents {
+		if ctx.Err() != nil {
+			return
+		}
+		_, _ = b.ActivitySubagents(ctx, protocol.HistorySource{ID: id})
 	}
 }
 
@@ -180,8 +206,8 @@ func hasRunningTask(tasks []any) bool {
 
 func (s *SessionState) hasWork() bool {
 	return s.Busy || s.busyCount > 0 || s.AwaitingInput || s.compact != nil ||
-		s.historyWrite || s.switchingModel || s.loading > 0 || s.closing ||
-		len(s.liveTasks) != 0 || hasRunningTask(s.backgroundTasks)
+		s.historyWrite || s.switchingModel || s.loading > 0 || s.closing || s.extensionUsers > 0 || s.hasActiveTerminal() ||
+		len(s.liveTasks) != 0 || len(s.messageTargets) != 0 || hasRunningTask(s.backgroundTasks)
 }
 
 func (b *Bridge) sessionPinnedLocked(id string, s *SessionState, goalSIDs map[string]bool) bool {
@@ -267,6 +293,7 @@ func (b *Bridge) unloadResident(ctx context.Context, sessionID string) error {
 	}, 30*time.Second); err != nil {
 		return err
 	}
+	b.releaseExitedTerminals(ctx, sessionID)
 
 	b.mu.Lock()
 	b.markUnloadedLocked(sessionID)
@@ -284,6 +311,8 @@ func (b *Bridge) markUnloadedLocked(sessionID string) {
 	}
 	s.unloaded = true
 	s.liveTasks = nil
+	s.messageTargets = nil
+	s.terminals = nil
 	s.backgroundTasks = nil
 	s.Busy = false
 	s.busyCount = 0

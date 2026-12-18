@@ -20,10 +20,13 @@ func (driver *Driver) catalogCapabilities(caps map[string]bool) {
 	case "codex":
 		keys = []string{capri.Commands, capri.NativeGoalCommand, capri.LiteralSlashPadding, capri.CodexSkills, capri.CodexSkillsManage, capri.CodexMcp, capri.CodexMcpCall, capri.CodexPlugins, capri.CodexHooks}
 	case "dsh":
-		keys = []string{capri.DSHMcp, capri.DSHPlugins, capri.DSHAgents, capri.DSHWorkflows}
+		keys = []string{capri.DSHMcp, capri.DSHMcpCall, capri.DSHPlugins, capri.DSHAgents, capri.DSHWorkflows}
 	}
 	for _, key := range keys {
 		caps[key] = true
+	}
+	for _, route := range managementRoutes[driver.Kind] {
+		caps[route.grant] = true
 	}
 }
 

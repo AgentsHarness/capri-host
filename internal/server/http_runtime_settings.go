@@ -76,14 +76,20 @@ func bundledPiApproval(executable string) string {
 
 func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Target string `json:"target"`
+		Target     string `json:"target"`
+		Configured bool   `json:"configured"`
 	}
 	if err := readJSON(r, &request); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无效的探测请求"})
 		return
 	}
-	path, known := catalog.Detect(request.Target)
-	if request.Target == "pi_approval_extension" {
+	var path string
+	var known bool
+	switch {
+	case request.Configured:
+		path, known = catalog.Configured(request.Target, s.cfg)
+	case request.Target == "pi_approval_extension":
+		known = true
 		if exe, err := os.Executable(); err == nil {
 			path = bundledPiApproval(exe)
 		}
@@ -91,7 +97,10 @@ func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "未找到随包的 pi-approval.ts，请填写可信扩展文件的绝对路径"})
 			return
 		}
-	} else if !known {
+	default:
+		path, known = catalog.Detect(request.Target)
+	}
+	if !known {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的探测目标"})
 		return
 	}

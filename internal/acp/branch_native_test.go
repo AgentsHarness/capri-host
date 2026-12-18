@@ -41,6 +41,36 @@ func TestGrokNativeBranches(t *testing.T) {
 	}
 }
 
+func nativeGrokConfig(t *testing.T, dir, modelURL string) GrokConfig {
+	t.Helper()
+	home := filepath.Join(dir, ".grok")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(home, "config.toml"), `[models]
+default="offline"
+[model.offline]
+model="offline"
+base_url="`+modelURL+`/v1"
+api_backend="chat_completions"
+api_key="fixture"
+context_window=64000
+max_retries=0
+`)
+	exe := filepath.Join(dir, "grok-offline")
+	write(exe, `#!/bin/sh
+cd "$TEST_DIR/repo" || exit 1
+exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$TEST_DIR" GROK_HOME="$TEST_DIR/.grok" XDG_CONFIG_HOME="$TEST_DIR" XDG_DATA_HOME="$TEST_DIR" XDG_CACHE_HOME="$TEST_DIR" XAI_API_KEY=fixture GROK_ACTIVE_AGENT_MESSAGES="$GROK_ACTIVE_AGENT_MESSAGES" DO_NOT_TRACK=1 HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1 "$CAPRI_TEST_GROK_BIN" "$@"
+`)
+	if err := os.Chmod(exe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return GrokConfig{Bin: exe, WebClient: true, GrokHome: home, LastSessionFile: filepath.Join(dir, "last.json"), SpawnEnv: []string{"TEST_DIR=" + dir}}
+}
+
 func testGrokNativeBranch(t *testing.T, mode string, index int) {
 	dir := t.TempDir()
 	home, cwd := filepath.Join(dir, ".grok"), filepath.Join(dir, "repo")
@@ -96,24 +126,7 @@ func testGrokNativeBranch(t *testing.T, mode string, index int) {
 		}
 		return raw
 	}
-	write(filepath.Join(home, "config.toml"), `[models]
-default="offline"
-[model.offline]
-model="offline"
-base_url="`+model.URL+`/v1"
-api_backend="chat_completions"
-api_key="fixture"
-context_window=64000
-max_retries=0
-`)
-	exe := filepath.Join(dir, "grok-offline")
-	write(exe, `#!/bin/sh
-cd "$TEST_DIR/repo" || exit 1
-exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$TEST_DIR" GROK_HOME="$TEST_DIR/.grok" XDG_CONFIG_HOME="$TEST_DIR" XDG_DATA_HOME="$TEST_DIR" XDG_CACHE_HOME="$TEST_DIR" XAI_API_KEY=fixture DO_NOT_TRACK=1 HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1 "$CAPRI_TEST_GROK_BIN" "$@"
-`)
-	if err := os.Chmod(exe, 0700); err != nil {
-		t.Fatal(err)
-	}
+	cfg := nativeGrokConfig(t, dir, model.URL)
 	write(file, "0")
 	for _, args := range [][]string{{"init", "-q"}, {"add", "file"}, {"-c", "user.name=offline", "-c", "user.email=test@example.org", "commit", "-qm", "base"}} {
 		cmd := exec.Command("git", args...)
@@ -123,7 +136,6 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$TEST_DIR" GROK_HOME="$TEST_DIR/.g
 			t.Fatal(err, string(out))
 		}
 	}
-	cfg := GrokConfig{Bin: exe, GrokHome: home, LastSessionFile: filepath.Join(dir, "last.json"), SpawnEnv: []string{"TEST_DIR=" + dir}}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	b := NewBridge(cfg)

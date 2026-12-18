@@ -42,7 +42,7 @@
 
 列表只带公开摘要。任务详情使用 `POST /api/task-output {sessionId,cwd,taskId}`，原生文件输出上限 32 MiB。Grok 读取本会话存活时间线中的 `monitor_event` 和完成输出，有可信日志时优先读日志。仅接受本会话原生目录或其 `terminal/` 下的单链接普通 `.log` 文件，检查目录分量、链接和打开后的文件身份。转后台文件名可以是 `terminalId`。复制或分支继承的父日志路径、软链接、硬链接及失效路径仅允许回落到本会话时间线文本。缺少时间线任务时可查该会话的驻留注册表。探测和读取均不写入会话或工作区。
 
-所有者的 `task-kill`、`terminal/background`、`subagent-cancel` 均须携带原会话 ID，按独立能力开放。Grok 的任务终止和子代理取消先查目标注册表。`task-kill` 返回 `result.taskId` 和 `result.outcome`。任务 ID 必须与请求一致，结果为 `killed`、`already_exited` 或 `not_found`。`clientUi` 通知模型，`teardown` 用于静默终止。原 URI、请求体和幂等键组成同一次写操作的重试，结果未知先读活动对账。`subagent/message` 经过相同的归属和权限检查，驱动接收 `agentAddress`、`queue` 和 `content`。四个内置驱动当前均未启用，返回 422。实现要求见[驱动接入](runtimes.md)。
+所有者的 `task-kill`、`terminal/background`、`subagent-cancel` 均须携带原会话 ID，按独立能力开放。Grok 的任务终止和子代理取消先查目标注册表。`task-kill` 返回 `result.taskId` 和 `result.outcome`。任务 ID 必须与请求一致，结果为 `killed`、`already_exited` 或 `not_found`。`clientUi` 通知模型，`teardown` 用于静默终止。原 URI、请求体和幂等键组成同一次写操作的重试，结果未知先读活动对账。`subagent/message` 经过相同的归属和权限检查，客户端以 `agentAddress` 传入子代理操作 ID，`queue` 选择排队或立即引导，`content` 为内容块，成功返回 `result.messageId`。DSH、Codex 接受文字及支持的图片。Grok 仅在 `canMessage: true` 时接受一条 32 KiB 以内的文字，Host 按当前父会话和执行尝试解析实时地址。实现要求见[驱动接入](runtimes.md)。
 
 Hub 的访客 `status` 只投影白名单会话对应的运行时和只读能力。无归属时隐去运行时目录。Hub 按授权的 `sessionId` 查找目录并重建请求体，在响应前复核授权，任务输出另核对任务 ID。探测与游离项只返回 ID。任务正文仅由该会话的详情请求按需读取。访客控制、缺少会话 ID 和未授权的会话请求均返回 403。
 

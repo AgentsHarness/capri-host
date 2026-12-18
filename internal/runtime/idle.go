@@ -14,7 +14,12 @@ import (
 func (current *session) idleLocked() bool {
 	return current.peer != nil && !current.closed && current.active == nil &&
 		current.compactAt.IsZero() && !current.settling && len(current.queue) == 0 &&
-		len(current.pending) == 0 && current.replying == 0 && current.liveUpdates.Len() == 0
+		len(current.pending) == 0 && current.replying == 0 && current.liveUpdates.Len() == 0 && !current.hasLiveResources()
+}
+
+func (current *session) hasLiveResources() bool {
+	provider, ok := current.peer.(interface{ KeepAlive() bool })
+	return ok && provider.KeepAlive()
 }
 
 func (current *session) touchIdleLocked() {
