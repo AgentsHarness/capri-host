@@ -22,6 +22,7 @@ func (s *Server) workspaceCapabilities() *capri.WorkspaceCapabilities {
 		Version: capri.WorkspaceVersion, Dirs: true, Mkdir: !s.cfg.WorkspaceReadOnly,
 		PathSearch: true, ContentSearch: true, FilePreview: true, GitRead: err == nil,
 		GitWrite: write, GitSync: write && !s.cfg.WorkspaceOffline, Worktree: write,
+		FileBrowse: true,
 	}
 }
 
@@ -39,6 +40,7 @@ type workspaceRequest struct {
 	Query     string `json:"query"`
 	Limit     int    `json:"limit"`
 	Path      string `json:"path"`
+	Inspect   bool   `json:"inspect,omitempty"`
 	ImageOnly bool   `json:"imageOnly,omitempty"`
 	Offset    int64  `json:"offset,omitempty"`
 	ChunkSize int    `json:"chunkSize,omitempty"`
@@ -50,7 +52,7 @@ type workspaceQuery func(context.Context, *os.Root, workspaceRequest) (any, erro
 
 func (s *Server) registerWorkspaceRoutes(mux *http.ServeMux) {
 	slots := make(chan struct{}, 4)
-	register := func(pattern string, timeout time.Duration, query workspaceQuery) {
+	register := func(pattern string, timeout time.Duration, query func(context.Context, workspaceRequest) (any, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			var body workspaceRequest
 			r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
@@ -64,16 +66,14 @@ func (s *Server) registerWorkspaceRoutes(mux *http.ServeMux) {
 				writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "工作区查询繁忙，请稍后重试"})
 				return
 			}
-			root, err := s.openWorkspace(body)
-			if err != nil {
-				writeProtocolError(w, err)
-				return
-			}
-			defer root.Close()
 			ctx, cancel := context.WithTimeout(r.Context(), timeout)
 			defer cancel()
-			result, err := query(ctx, root, body)
+			result, err := query(ctx, body)
 			if err != nil {
+				if errors.Is(err, fs.ErrPermission) {
+					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Host 没有读取权限"})
+					return
+				}
 				if !writeProtocolError(w, err) {
 					writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 				}
@@ -82,11 +82,32 @@ func (s *Server) registerWorkspaceRoutes(mux *http.ServeMux) {
 			writeJSON(w, 200, map[string]any{"ok": true, "result": result})
 		})
 	}
-	register("POST "+capri.WorkspaceContentPath, 5*time.Second, searchContent)
-	register("POST "+capri.WorkspaceFilePath, 5*time.Second, readWorkspaceArtifact)
-	register("POST "+capri.WorkspaceSearchPath, 1500*time.Millisecond, searchWorkspace)
-	register("POST "+capri.WorkspaceGitStatusPath, 4*time.Second, workspaceGitStatus)
-	register("POST "+capri.WorkspaceGitDiffPath, 4*time.Second, workspaceGitDiff)
+	scoped := func(pattern string, timeout time.Duration, query workspaceQuery) {
+		register(pattern, timeout, func(ctx context.Context, body workspaceRequest) (any, error) {
+			root, err := s.openWorkspace(body)
+			if err != nil {
+				return nil, err
+			}
+			defer root.Close()
+			return query(ctx, root, body)
+		})
+	}
+	scoped("POST "+capri.WorkspaceContentPath, 5*time.Second, searchContent)
+	register("POST "+capri.WorkspaceFilePath, 5*time.Second, s.readWorkspaceArtifact)
+	scoped("POST "+capri.WorkspaceSearchPath, 1500*time.Millisecond, searchWorkspace)
+	scoped("POST "+capri.WorkspaceGitStatusPath, 4*time.Second, workspaceGitStatus)
+	scoped("POST "+capri.WorkspaceGitDiffPath, 4*time.Second, workspaceGitDiff)
+}
+
+func (s *Server) checkSessionCwd(body workspaceRequest) error {
+	if body.SessionID == "" || !filepath.IsAbs(body.Cwd) {
+		return protocol.ErrInvalid
+	}
+	state := s.bridge.SessionStateOf(body.SessionID)
+	if state == nil || state.Cwd == "" || filepath.Clean(state.Cwd) != filepath.Clean(body.Cwd) {
+		return protocol.ErrNotFound
+	}
+	return nil
 }
 
 func (s *Server) openWorkspace(body workspaceRequest) (*os.Root, error) {
@@ -97,9 +118,8 @@ func (s *Server) openWorkspace(body workspaceRequest) (*os.Root, error) {
 		return nil, protocol.ErrInvalid
 	}
 	if body.SessionID != "" {
-		state := s.bridge.SessionStateOf(body.SessionID)
-		if state == nil || state.Cwd == "" || filepath.Clean(state.Cwd) != cwd {
-			return nil, protocol.ErrNotFound
+		if err := s.checkSessionCwd(body); err != nil {
+			return nil, err
 		}
 	}
 	dir, err := filepath.EvalSymlinks(cwd)

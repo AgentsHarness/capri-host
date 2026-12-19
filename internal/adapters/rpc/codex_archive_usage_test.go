@@ -96,6 +96,45 @@ func TestCodexArchiveUsageByTurn(t *testing.T) {
 	}
 }
 
+func TestCodexReplayPermissions(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions", "rollout-2026-12-16T08-13-00-local.jsonl")
+	header, _ := json.Marshal(object{"type": "session_meta", "payload": object{"id": "local", "cwd": home}})
+	body := `
+{"type":"turn_context","payload":{"turn_id":"a","sandbox_policy":{"type":"workspace-write"},"approval_policy":"on-request","approvals_reviewer":"auto_review"}}
+{"type":"turn_context","payload":{"turn_id":"a","thread_id":"foreign","sandbox_policy":{"type":"read-only"}}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"b"}}
+{"type":"turn_context","payload":{"sandbox_policy":{"type":"workspace-write"},"approval_policy":"on-request"}}
+{"type":"event_msg","payload":{"type":"turn_completed","turn_id":"b"}}
+{"type":"turn_context","payload":{"turn_id":"c","sandbox_policy":{"type":"danger-full-access"},"approval_policy":"never"}}
+{"type":"turn_context","payload":{"turn_id":"d","sandbox_policy":{"type":"read-only"},"approval_policy":"never","approvals_reviewer":"auto_review"}}
+{"type":"turn_context","payload":{"turn_id":"e","sandbox_policy":{"type":"workspace-write"},"approval_policy":{"granular":{}}}}
+`
+	archiveFile(t, path+".zst", compressedFixture(t, string(header)+body+`{"type":`))
+	var turns []object
+	for _, id := range []string{"a", "b", "c", "d", "e", "missing"} {
+		item := object{"type": "userMessage", "content": []any{archiveText(id)}}
+		turns = append(turns, object{"id": id, "items": []any{item}})
+	}
+	thread := object{"archiveHome": home, "path": path, "cwd": home, "id": "local"}
+	codexArchiveUsage(t.Context(), thread, turns)
+	var replay archiveReplay
+	replay.codexEvents(turns, 1)
+	got := map[string]any{}
+	for _, row := range replay.rows {
+		params := row["params"].(object)
+		meta := params["_meta"].(object)
+		if params["update"].(object)["sessionUpdate"] == "user_message_chunk" {
+			got[meta["promptId"].(string)] = meta["permission"]
+		}
+	}
+	for id, want := range map[string]any{"a": "auto", "b": "workspace-write", "c": "danger-full-access", "d": "read-only", "e": "custom", "missing": nil} {
+		if value, ok := got[id]; !ok || value != want {
+			t.Fatalf("turn %s: got %v, want %v", id, value, want)
+		}
+	}
+}
+
 func TestCodexArchiveUsageRejectsOtherRollouts(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

@@ -36,10 +36,8 @@ type codexState struct {
 
 func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 	method := "thread/start"
-	params := object{"cwd": cwd, "approvalPolicy": "on-request", "sandbox": connection.permission}
-	if connection.permission == "danger-full-access" {
-		params["approvalPolicy"] = "never"
-	}
+	params := object{"cwd": cwd}
+	codexThreadPolicy(params, connection.permission)
 	if connection.id != "" {
 		method = "thread/resume"
 		params["threadId"] = connection.id

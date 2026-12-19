@@ -43,7 +43,7 @@ func readZstd(src io.Reader) (*zstd.Decoder, error) {
 
 // A concurrent append can leave the last JSON line or zstd frame incomplete.
 // Consume complete lines only and never repair or truncate an agent's file.
-func scanLog(ctx context.Context, src io.Reader, visit func([]byte) error) error {
+func logScanner(src io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(src)
 	scanner.Buffer(make([]byte, 64<<10), 64<<20)
 	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
@@ -52,6 +52,11 @@ func scanLog(ctx context.Context, src io.Reader, visit func([]byte) error) error
 		}
 		return bufio.ScanLines(data, atEOF)
 	})
+	return scanner
+}
+
+func scanLog(ctx context.Context, src io.Reader, visit func([]byte) error) error {
+	scanner := logScanner(src)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err

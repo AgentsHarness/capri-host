@@ -39,25 +39,32 @@ func TestCodexPermissionSurvivesReopenAndRestart(t *testing.T) {
 	driver.Env = append(driver.Env, "CAPRI_TEST_RPC_RESUME=1")
 	check("read-only", nil)
 	check("workspace-write", &capri.ModePatch{Permission: "workspace-write"})
-	check("read-only", &capri.ModePatch{Permission: "read-only"})
+	check("auto", &capri.ModePatch{Permission: "auto"})
 	host.Shutdown()
 	host = runtime.New(cfg, driver)
-	check("read-only", nil)
+	check("auto", nil)
 	if _, err := host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: "unrecognized"}); err == nil {
 		t.Fatal("invalid grant")
 	}
-	check("read-only", nil)
+	check("auto", nil)
+	check("read-only", &capri.ModePatch{Permission: "read-only"})
 }
 
 func TestCodexTurnPolicy(t *testing.T) {
-	for _, tc := range []struct{ permission, sandbox, approval string }{
-		{"read-only", "readOnly", "on-request"},
-		{"workspace-write", "workspaceWrite", "on-request"},
-		{"danger-full-access", "dangerFullAccess", "never"},
+	for _, tc := range []struct{ permission, sandbox, policy, approval, reviewer string }{
+		{"read-only", "read-only", "readOnly", "on-request", "user"},
+		{"workspace-write", "workspace-write", "workspaceWrite", "on-request", "user"},
+		{"auto", "workspace-write", "workspaceWrite", "on-request", "auto_review"},
+		{"danger-full-access", "danger-full-access", "dangerFullAccess", "never", "user"},
 	} {
+		thread := object{}
+		codexThreadPolicy(thread, tc.permission)
+		if thread["sandbox"] != tc.sandbox || thread["approvalPolicy"] != tc.approval || thread["approvalsReviewer"] != tc.reviewer {
+			t.Fatal(tc, thread)
+		}
 		params := object{}
 		codexTurnPolicy(params, tc.permission)
-		if params["sandboxPolicy"].(object)["type"] != tc.sandbox || params["approvalPolicy"] != tc.approval || params["approvalsReviewer"] != "user" {
+		if params["sandboxPolicy"].(object)["type"] != tc.policy || params["approvalPolicy"] != tc.approval || params["approvalsReviewer"] != tc.reviewer {
 			t.Fatal(tc, params)
 		}
 	}

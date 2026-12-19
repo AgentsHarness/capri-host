@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,17 +30,99 @@ type artifactPart struct {
 	Version  string `json:"version"`
 }
 
-func readWorkspaceArtifact(ctx context.Context, root *os.Root, body workspaceRequest) (any, error) {
-	if body.SessionID == "" || !validGitFile(root, body.Path) || body.Offset < 0 || body.ChunkSize < 0 || body.ChunkSize > maxArtifactChunk {
+type artifactEntry struct {
+	Name      string `json:"name"`
+	Directory bool   `json:"directory"`
+}
+
+type artifactInfo struct {
+	Path      string          `json:"path"`
+	Parent    string          `json:"parent,omitempty"`
+	Directory bool            `json:"directory"`
+	Entries   []artifactEntry `json:"entries,omitempty"`
+	Total     int             `json:"total"`
+	PageSize  int             `json:"pageSize,omitempty"`
+}
+
+func artifactPath(cwd, path string) (string, error) {
+	if relative, ok := localHomeRelative(path); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, relative), nil
+	}
+	if os.PathSeparator == '\\' && isWindowsRooted(path) {
+		return cleanWindowsLocalPath(path, cwd), nil
+	}
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	return filepath.Join(cwd, path), nil
+}
+
+func inspectArtifact(ctx context.Context, name string, directory bool, offset int64) (artifactInfo, error) {
+	result := artifactInfo{Path: filepath.ToSlash(name), Directory: directory}
+	if parent := filepath.Dir(name); parent != name {
+		result.Parent = filepath.ToSlash(parent)
+	}
+	if !directory {
+		return result, nil
+	}
+	entries, err := os.ReadDir(name)
+	if err != nil {
+		return result, err
+	}
+	result.Total = len(entries)
+	result.PageSize = 250
+	start := int(min(offset, int64(len(entries))))
+	for _, entry := range entries[start:min(start+result.PageSize, len(entries))] {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		result.Entries = append(result.Entries, artifactEntry{Name: entry.Name(), Directory: isLocalDirEntry(entry, name)})
+	}
+	return result, nil
+}
+
+func (s *Server) readWorkspaceArtifact(ctx context.Context, body workspaceRequest) (any, error) {
+	if err := s.checkSessionCwd(body); err != nil {
+		return nil, err
+	}
+	if body.Path == "" || body.Offset < 0 || body.ChunkSize < 0 || body.ChunkSize > maxArtifactChunk {
 		return nil, protocol.ErrInvalid
+	}
+	name, err := artifactPath(body.Cwd, body.Path)
+	if err != nil {
+		return nil, err
+	}
+	target, err := os.Stat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, protocol.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if target.IsDir() {
+		if body.ImageOnly {
+			return nil, protocol.ErrUnsupported
+		}
+		if body.Version != "" {
+			return nil, protocol.ErrConflict
+		}
+	}
+	if target.IsDir() || body.Inspect {
+		return inspectArtifact(ctx, name, target.IsDir(), body.Offset)
+	}
+	if !target.Mode().IsRegular() {
+		return nil, protocol.ErrUnsupported
 	}
 	if body.Offset > 0 && (body.Version == "" || body.ChunkSize == 0) {
 		return nil, protocol.ErrInvalid
 	}
-	name := filepath.FromSlash(body.Path)
-	f, err := root.Open(name)
+	f, err := os.Open(name)
 	if err != nil {
-		return nil, protocol.ErrNotFound
+		return nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
@@ -80,7 +163,7 @@ func readWorkspaceArtifact(ctx context.Context, root *os.Root, body workspaceReq
 	if _, err = io.ReadFull(io.NewSectionReader(f, body.Offset, count), data); err != nil {
 		return nil, protocol.ErrConflict
 	}
-	after, err := root.Lstat(name)
+	after, err := os.Stat(name)
 	if err != nil || !os.SameFile(info, after) || after.Size() != size || !after.ModTime().Equal(info.ModTime()) {
 		return nil, protocol.ErrConflict
 	}
@@ -88,19 +171,12 @@ func readWorkspaceArtifact(ctx context.Context, root *os.Root, body workspaceReq
 }
 
 func artifactType(header []byte, ext string, imageOnly bool) (string, error) {
-	if imageOnly {
-		switch ext {
-		case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg":
-		default:
-			return "", protocol.ErrUnsupported
-		}
-	}
 	mime := http.DetectContentType(header)
 	switch mime {
 	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp":
 		return mime, nil
 	}
-	if ext == ".svg" && svgDocument(header) {
+	if (ext == ".svg" || imageOnly) && svgDocument(header) {
 		return "image/svg+xml", nil
 	}
 	if imageOnly {

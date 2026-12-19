@@ -70,13 +70,8 @@ func (p *peer) forkCodex(ctx context.Context, turns []object, selected branchPoi
 	p.mu.Lock()
 	permission, model, effort := p.permission, p.model, p.effort
 	p.mu.Unlock()
-	params := object{
-		"threadId": p.id, "cwd": p.cwd, "excludeTurns": true,
-		"sandbox": permission, "approvalPolicy": "on-request", "approvalsReviewer": "user",
-	}
-	if permission == "danger-full-access" {
-		params["approvalPolicy"] = "never"
-	}
+	params := object{"threadId": p.id, "cwd": p.cwd, "excludeTurns": true}
+	codexThreadPolicy(params, permission)
 	if model != "" {
 		params["model"] = model
 	}

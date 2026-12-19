@@ -5,6 +5,7 @@ import { Readable, Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 
 import { activity, watchActivity } from './harness_activity.mjs'
+import { watchAssistant } from './harness_stream.mjs'
 import { commands, skills, commandInput, runCommand, watchCommands, modelInfo } from './harness_commands.mjs'
 import { branch } from './harness_branch.mjs'
 import { catalog } from './harness_catalog.mjs'
@@ -51,7 +52,14 @@ export async function apply(ctx, settings = {}) {
   const activate = settings.preview ? null : registerAutomation(ctx, config, send)
   const attaching = new Map()
   const describeApproval = watchApprovals(ctx)
-  const describeThought = watchThoughts(ctx)
+  let PartialArguments
+  try {
+    const values = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-util-values')))
+    PartialArguments = values.PartialArguments
+  } catch (err) {
+    if (err.code !== 'MODULE_NOT_FOUND') throw err
+  }
+  const projectAssistant = watchAssistant(ctx, send, PartialArguments)
   watchActivity(ctx, send)
   ctx.on('session/event', (session, event) => {
     if (event.type !== 'assistant/message' || !event.data.usage || session.header.origin === 'subagent') return
@@ -73,7 +81,8 @@ export async function apply(ctx, settings = {}) {
     },
   }))
   const writable = new WritableStream({ async write(frame) {
-    await send(describeThought(describeApproval(frame)))
+    const projected = projectAssistant(describeApproval(frame))
+    if (projected) await send(projected)
     if (!attaching.has(frame.id)) return
     const id = attaching.get(frame.id) ?? frame.result?.sessionId
     attaching.delete(frame.id)
@@ -88,48 +97,6 @@ export async function apply(ctx, settings = {}) {
     }
   } })
   acp.apply(ctx, { ...config, stream: { readable, writable } })
-}
-
-// DSH queues one ACP update per nonempty reasoning block, in content order.
-// Match it to the committed message before the ACP projection drops timing.
-function watchThoughts(ctx) {
-  const pending = new Map()
-  const key = (session, message) => JSON.stringify([session, message])
-  ctx.on('session/event', (session, event) => {
-    if (event.type !== 'assistant/message' || session.header.origin === 'subagent') return
-    const { message, stream } = event.data
-    if (!message?.id || !Array.isArray(message.content)) return
-    const records = Array.isArray(stream) ? stream : []
-    const thoughts = []
-    for (const [index, block] of message.content.entries()) {
-      if (block.type !== 'reasoning' || !block.text) continue
-      const boundaries = records.filter(({ type, chunk }) => type === 'chunk' && chunk?.index === index &&
-        (chunk.type === 'block-start' || chunk.type === 'block-end'))
-      const [start, end] = boundaries
-      const span = { index }
-      if (boundaries.length === 2 && start.chunk.type === 'block-start' && start.chunk.blockType === 'reasoning' &&
-          end.chunk.type === 'block-end' && end.chunk.block?.type === 'reasoning' && end.chunk.block.text === block.text) {
-        span.startMs = start.time
-        span.endMs = end.time
-      }
-      thoughts.push({ text: block.text, span })
-    }
-    if (!thoughts.length) return
-    // Bound unmatched messages if the native ACP output queue fails.
-    if (pending.size >= 64) pending.delete(pending.keys().next().value)
-    pending.set(key(session.id, message.id), thoughts)
-  })
-  return frame => {
-    const update = frame.params?.update
-    if (update?.sessionUpdate !== 'agent_thought_chunk') return frame
-    const id = key(frame.params.sessionId, update.messageId)
-    const thoughts = pending.get(id)
-    if (!thoughts) return frame
-    const next = thoughts.shift()
-    if (!thoughts.length) pending.delete(id)
-    if (next.text !== update.content?.text) return frame
-    return { ...frame, params: { ...frame.params, capriThought: next.span } }
-  }
 }
 
 // ACP requests carry only a call id. Include the native reason and operation
@@ -226,7 +193,7 @@ async function dispatch(ctx, method, params, input, active, send, steer, activat
         permission: permissions.current(agent.session),
         options: permissions.catalog().options.map(option => {
           const spec = permissions.resolve(option.value)
-          if (option.value === 'auto') return { ...option, name: '自动审查',
+          if (option.value === 'auto') return { ...option, name: '帮我审批',
             description: '不限制文件访问。模型逐次审查工具调用，拒绝时请求人工审批。' }
           const access = { 'read-only': '只读工作区', 'workspace-write': '允许写入工作区', 'danger-full-access': '不限制文件访问' }
           const approval = spec.approval === 'ask' ? '敏感操作按需审批' : '无需审批'

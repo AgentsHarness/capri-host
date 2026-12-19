@@ -122,6 +122,11 @@ func (current *session) envelope(update map[string]any, stamp int64) map[string]
 	if update["sessionUpdate"] == "agent_thought_chunk" {
 		current.streamThought.Attach(meta)
 	}
+	if update["sessionUpdate"] == "user_message_chunk" {
+		if mode := current.restoredModeLocked(); mode != nil {
+			meta["permission"] = mode.Permission
+		}
+	}
 	if current.active != nil {
 		meta["promptId"] = current.active.ID
 	}

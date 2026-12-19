@@ -343,13 +343,17 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	}
 	now := time.Now().UnixMilli()
 	record := Record{ID: uniqueID(kind), Runtime: kind, Cwd: cwd, Created: now, Updated: now}
+	if provider, ok := driver.(protocol.RestoredMode); ok && cfg.RuntimeMode != nil {
+		mode := provider.RestoredMode(*cfg.RuntimeMode)
+		record.Permission, record.Plan = mode.Permission, mode.Plan
+	}
 	current := manager.newSession(record)
 	current.op.Lock()
 	defer current.endOp()
 	if err := current.open(ctx); err != nil {
 		return "", result, err
 	}
-	if cfg.RuntimeMode != nil {
+	if cfg.RuntimeMode != nil && record.Permission == "" {
 		current.mu.Lock()
 		peer := current.peer
 		current.mu.Unlock()
@@ -497,7 +501,7 @@ func (current *session) ResumeSession(ctx context.Context, id, cwd string, meta 
 	return current.LoadSession(ctx, id, cwd, meta...)
 }
 
-func (current *session) LoadSession(_ context.Context, id, cwd string, _ ...map[string]any) (map[string]any, error) {
+func (current *session) LoadSession(ctx context.Context, id, cwd string, _ ...map[string]any) (map[string]any, error) {
 	current.mu.Lock()
 	defer current.mu.Unlock()
 	if current.closed || cwd != "" && filepath.Clean(cwd) != current.record.Cwd {
@@ -511,15 +515,30 @@ func (current *session) LoadSession(_ context.Context, id, cwd string, _ ...map[
 	if current.peer != nil {
 		current.lastUse = time.Now()
 	}
+	var models capri.ModelCatalog
+	var mode capri.ModePatch
+	if provider, ok := current.driver.(protocol.SessionControls); ok && current.record.NativeID != "" {
+		source := current.record.source(0)
+		current.mu.Unlock()
+		models, mode = provider.RestoreControls(ctx, source)
+		current.mu.Lock()
+		if current.closed || current.record.NativeID != source.NativeID {
+			return nil, protocol.ErrConflict
+		}
+	}
 	result := map[string]any{"busy": current.active != nil || !current.compactAt.IsZero(),
 		"compacting": current.manual != nil && !current.compactAt.IsZero(), "runtimeId": current.record.Runtime}
 	// Restoring the caption from the index must not open an idle peer. The
 	// session's live catalog is fetched separately when controls are ready.
-	if current.record.Model != "" {
+	if models.CurrentModelID != "" {
+		result["models"] = models
+	} else if current.record.Model != "" {
 		result["models"] = map[string]any{"currentModelId": current.record.Model, "reasoningEffort": current.record.Effort}
 	}
-	if mode := current.restoredModeLocked(); mode != nil {
-		result["modes"] = mode
+	if mode.Permission != "" {
+		result["modes"] = &mode
+	} else if restored := current.restoredModeLocked(); restored != nil {
+		result["modes"] = restored
 	}
 	return result, nil
 }

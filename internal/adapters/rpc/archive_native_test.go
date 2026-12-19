@@ -49,7 +49,11 @@ func TestNativeExternalHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			terminal := make(chan protocol.Event, 1)
-			p, opened, err := external.Open(ctx, protocol.OpenOptions{ID: "external", Cwd: cwd}, protocol.Sink{Emit: func(e protocol.Event) {
+			options := protocol.OpenOptions{ID: "external", Cwd: cwd}
+			if kind == "codex" {
+				options.Permission = "auto"
+			}
+			p, opened, err := external.Open(ctx, options, protocol.Sink{Emit: func(e protocol.Event) {
 				if e.Type == protocol.Done || e.Type == protocol.Failed || e.Type == protocol.Cancelled {
 					terminal <- e
 				}
@@ -101,6 +105,9 @@ func TestNativeExternalHistory(t *testing.T) {
 				raw, _ := json.Marshal(page.Updates)
 				if err != nil || len(page.PromptStarts) != turns || page.PromptPreviews[0] != "external-first" || strings.Count(string(raw), "native-answer-1") != 1 || !strings.Contains(string(raw), "branchEntryId") {
 					t.Fatalf("history %d: %v %s", turns, err, raw)
+				}
+				if kind == "codex" && !strings.Contains(string(raw), `"permission":"auto"`) {
+					t.Fatalf("missing native approval reviewer in replay: %s", raw)
 				}
 			}
 			check(1)

@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -89,7 +88,7 @@ func codexRollout(thread object) (io.Reader, func(), error) {
 }
 
 type rolloutTurn struct {
-	model                        string
+	model, permission            string
 	charges, snapshots           []protocol.UsageDelta
 	started, records, incomplete bool
 	total                        int64
@@ -104,6 +103,7 @@ func codexArchiveUsage(ctx context.Context, thread object, turns []object) {
 	for _, turn := range turns {
 		delete(turn, "archiveUsage")
 		delete(turn, "archiveModel")
+		delete(turn, "archivePermission")
 		turn["archiveUsageIncomplete"] = true
 		if id := stdio.Text(turn["id"]); id != "" {
 			bills[id] = &rolloutTurn{}
@@ -125,6 +125,9 @@ func codexArchiveUsage(ctx context.Context, thread object, turns []object) {
 		if bill == nil {
 			continue
 		}
+		if bill.permission != "" {
+			turn["archivePermission"] = bill.permission
+		}
 		deltas := bill.charges
 		if !bill.records {
 			deltas = bill.snapshots
@@ -140,6 +143,9 @@ func codexArchiveUsage(ctx context.Context, thread object, turns []object) {
 
 type rolloutPayload struct {
 	Type, Model string
+	Sandbox     any    `json:"sandbox_policy"`
+	Reviewer    string `json:"approvals_reviewer"`
+	Approval    any    `json:"approval_policy"`
 	ThreadID    string `json:"thread_id"`
 	TurnID      string `json:"turn_id"`
 	ResponseID  string `json:"response_id"`
@@ -151,9 +157,31 @@ type rolloutPayload struct {
 	}
 }
 
+func (data *rolloutPayload) permission() string {
+	switch stdio.Text(stdio.Map(data.Sandbox)["type"]) {
+	case "read-only":
+		return "read-only"
+	case "danger-full-access":
+		if data.Approval == "never" {
+			return "danger-full-access"
+		}
+	case "workspace-write":
+		if data.Approval == "on-request" {
+			switch data.Reviewer {
+			case "auto_review", "guardian_subagent":
+				return "auto"
+			case "user", "":
+				return defaultCodexPermission
+			}
+		}
+	case "":
+		return ""
+	}
+	return "custom"
+}
+
 func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map[string]*rolloutTurn) bool {
-	scanner := bufio.NewScanner(src)
-	scanner.Buffer(make([]byte, 64<<10), 64<<20)
+	scanner := logScanner(src)
 	var header struct {
 		Type    string
 		Payload struct{ ID, Cwd string }
@@ -179,8 +207,16 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 		bill := bills[data.TurnID]
 		switch row.Type {
 		case "turn_context":
-			if bill != nil && bill.model == "" && (data.ThreadID == "" || data.ThreadID == header.Payload.ID) {
-				bill.model = data.Model
+			if data.TurnID == "" {
+				bill = bills[active]
+			}
+			if bill != nil && (data.ThreadID == "" || data.ThreadID == header.Payload.ID) {
+				if bill.model == "" {
+					bill.model = data.Model
+				}
+				if permission := data.permission(); permission != "" {
+					bill.permission = permission
+				}
 			}
 		case "token_usage_record":
 			if bill != nil {
@@ -198,7 +234,7 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 				if bill != nil {
 					bill.started = true
 				}
-			case "task_complete", "turn_complete", "turn_aborted":
+			case "task_complete", "turn_complete", "turn_completed", "turn_aborted":
 				active = ""
 			case "token_count":
 				if data.Info == nil || data.Info.Total.Total <= total {

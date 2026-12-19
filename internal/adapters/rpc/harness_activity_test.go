@@ -24,13 +24,14 @@ import { activity, watchActivity } from './harness_activity.mjs'
 const send = frame => process.stdout.write(JSON.stringify(frame) + '\n')
 const listeners = new Map()
 const subscribers = new Map()
-const root = id => ({ id, session: { header: { id } } })
+const root = id => ({ id, session: { id, header: { id } } })
 const a = root('native-a'), b = root('native-b')
 const child = { id: 'child', session: { header: { id: 'child', origin: 'subagent', parentSession: a.id } } }
 const agents = new Map([a,b,child].map(agent => [agent.id,agent]))
 const job = { owner: a.id, id: 'job-a', label: 'build', kind: 'bash', status: 'running', output: { total: 55 } }
 const foreign = { ...job, id: 'job-b', owner: b.id }
 const shared = { ...job, id: 'shared', owner: undefined }
+const shell = { ...job, id: 'foreground' }
 const info = { runId: 'run-id', id: child.id, provider: 'spawn', parentSessionId: a.id, local: true }
 const services = {
   jobs: {
@@ -41,7 +42,7 @@ const services = {
     } },
     list(owner) {
       assert.ok(owner === a.id || owner === b.id)
-      return [job, foreign, shared]
+      return [job, foreign, shared, shell]
     },
     readAt(id, from, owner) {
       if (job.output.total > 256 * 1024) {
@@ -94,8 +95,34 @@ function setup() {
 async function dispatch(method, params) {
   if (method === 'fixture/setup') {
     setup()
+    const event = listeners.get('session/event')
+    event(a.session, { type: 'tool/call', data: { callId: 'cmd', arguments: '{}' } })
+    event(a.session, { type: 'job/registered', data: { jobId: shell.id, toolCall: { callId: 'cmd' } } })
+    subscribers.get(a.id)({ type: 'registered', job: shell })
     await assert.rejects(activity(ctx, a, '_capri/activity/taskList', { sessionId: b.id }))
     await assert.rejects(activity(ctx, child, '_capri/activity/taskList', { sessionId: child.id }))
+    return {}
+  }
+  if (method === 'fixture/shell') {
+    const event = listeners.get('session/event')
+    const notify = subscribers.get(a.id)
+    notify({ type: 'settled', job: { ...shell, status: 'completed' } })
+    notify({ type: 'removed', job: shell })
+    event(a.session, { type: 'tool/result', data: { message: { toolCallId: 'cmd' } } })
+    for (const kind of ['promoted', 'background']) {
+      shell.id = kind
+      const args = JSON.stringify({ run_in_background: kind === 'background' })
+      event(a.session, { type: 'tool/call', data: { callId: kind, arguments: args } })
+      event(a.session, { type: 'job/registered', data: { jobId: kind, toolCall: { callId: kind } } })
+      notify({ type: 'registered', job: shell })
+      const list = () => activity(ctx, a, '_capri/activity/taskList', { sessionId: a.id })
+      assert.equal((await list()).items.some(row => row.taskId === kind), kind === 'background')
+      listeners.get('tools/result')({ agent: a, callId: kind }, { value: { kind, jobId: kind } })
+      assert.ok((await list()).items.some(row => row.taskId === kind))
+      for (let pass = 0; pass < 2; pass++) notify({type: 'settled', job: { ...shell, status: 'completed' }})
+      notify({ type: 'removed', job: shell })
+    }
+    shell.owner = undefined
     return {}
   }
   if (method === 'fixture/end') {
@@ -192,12 +219,18 @@ func TestHarnessActivity(t *testing.T) {
 			t.Fatal("task registry", rows, err)
 		}
 	}
-	for _, id := range []string{"shared", "job-b"} {
+	for _, id := range []string{"shared", "job-b", "foreground"} {
 		if _, err := d.ActivityLog(ctx, first, id); !errors.Is(err, protocol.ErrNotFound) {
 			t.Fatal(id, err)
 		}
 		if reply, err := d.KillActivityTask(ctx, first, id, capri.TaskKillClientUI); err != nil || reply.Outcome != capri.TaskNotFound {
 			t.Fatal(id, reply, err)
+		}
+	}
+	fixture("shell")
+	for _, id := range []string{"promoted", "background"} {
+		if next(protocol.TaskBackgrounded).Task.TaskID != id || next(protocol.TaskCompleted).Task.TaskID != id {
+			t.Fatal("unbalanced background lifecycle", id)
 		}
 	}
 	for range 2 {

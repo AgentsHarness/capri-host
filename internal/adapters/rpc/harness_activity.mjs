@@ -39,11 +39,13 @@ function log(jobs, job) {
   }
 }
 
-function jobAction(jobs, sessionId, method, params) {
+function jobAction(jobs, agent, method, params) {
   if (!jobs) return { unsupported: true }
+  const sessionId = agent.id
+  const state = attached.get(agent)
   // DSH's caller-scoped list also includes unowned jobs. Never read, stop
   // or forward output from that shared bucket, even with a known job ID.
-  const owned = jobs.list(sessionId).filter(job => job.owner === sessionId && job.id)
+  const owned = jobs.list(sessionId).filter(job => job.owner === sessionId && state?.tasks.has(job.id))
   if (method === 'taskList') return { items: owned.map(task) }
   const taskId = params.taskId
   const job = owned.find(item => item.id === taskId)
@@ -136,7 +138,7 @@ export async function activity(ctx, agent, method, params) {
   let result
   switch (action) {
     case 'taskList': case 'taskOutput': case 'taskKill':
-      result = jobAction(ctx.get('jobs'), sessionId, action, params)
+      result = jobAction(ctx.get('jobs'), agent, action, params)
       break
     case 'subagentList': case 'subagentCancel': case 'subagentMessage':
       result = await subagentAction(ctx, agent, action, params)
@@ -159,6 +161,94 @@ export function shareLifetime(agent, expires) {
   state.refresh()
 }
 
+function watchJobs(ctx, agent, state, emit, send) {
+  const jobs = ctx.get('jobs')
+  if (!jobs) return
+  const pending = new Map()
+  const background = new Set()
+  const running = new Set()
+  for (const job of jobs.list(agent.id)) {
+    if (job.owner === agent.id && job.id && !job.toolCall?.callId) state.tasks.add(job.id)
+  }
+  function expose(job) {
+    if (running.has(job.id)) return
+    const row = task(job)
+    state.tasks.add(job.id)
+    if (row.running) running.add(job.id)
+    emit('task_backgrounded', { ...row, running: true, failed: false })
+    if (!row.running) emit('task_completed', row)
+  }
+  function release(id) {
+    clearTimeout(pending.get(id)?.timer)
+    pending.delete(id)
+  }
+  state.call = data => {
+    let args = data.arguments
+    if (typeof args === 'string') {
+      try { args = JSON.parse(args) } catch { return }
+    }
+    if (args?.run_in_background === true) background.add(data.callId)
+  }
+  state.register = (id, callId) => {
+    if (!id || !callId || background.has(callId)) return
+    state.tasks.delete(id)
+    pending.set(id, { callId })
+  }
+  state.finish = (callId, value) => {
+    background.delete(callId)
+    for (const [id, entry] of pending) {
+      if (entry.callId !== callId) continue
+      if (entry.job && value?.jobId === id && (value.kind === 'promoted' || value.kind === 'background')) expose(entry.job)
+      release(id)
+    }
+  }
+  const unsubscribe = jobs.events.subscribe({ owner: agent.id }, event => {
+    if (!current(ctx, agent, agent.id)) return
+    if (event.type === 'output') {
+      const entry = pending.get(event.id)
+      if (!entry?.job || event.owner !== agent.id || !event.total) return
+      if (entry.job.kind !== 'bash' && entry.job.kind !== 'pwsh') return
+      entry.total = event.total
+      if (entry.timer) return
+      entry.timer = setTimeout(() => {
+        entry.timer = undefined
+        const job = entry.job
+        if (!current(ctx, agent, agent.id) || !task(job).running) return
+        let snapshot
+        try { snapshot = log(jobs, { ...job, output: { total: entry.total } }) } catch { return }
+        const update = { sessionUpdate: 'tool_call_update', toolCallId: entry.callId,
+          title: job.kind, status: 'in_progress', transient: true,
+          content: [{ type: 'content', content: { type: 'text', text: snapshot.output } }] }
+        void Promise.resolve(send({ method: 'session/update', params: { sessionId: agent.id, update } })).catch(() => {})
+      }, 80)
+      return
+    }
+    const job = event.job
+    if (job?.owner !== agent.id || !job.id) return
+    if (event.type === 'removed') {
+      release(job.id)
+      state.tasks.delete(job.id)
+      running.delete(job.id)
+      return
+    }
+    if (event.type === 'registered') {
+      state.register(job.id, job.toolCall?.callId)
+      const entry = pending.get(job.id)
+      if (entry) entry.job = job
+      else expose(job)
+    } else if (event.type === 'settled') {
+      const entry = pending.get(job.id)
+      if (entry) entry.job = job
+      if (running.delete(job.id)) emit('task_completed', task(job))
+    } else return
+    state.refresh()
+  })
+  state.unsubscribe = () => {
+    unsubscribe()
+    for (const id of pending.keys()) release(id)
+  }
+}
+
 export function watchActivity(ctx, send) {
   const emit = (event, params) => {
     // A closed pipe must not reject an already committed DSH lifecycle edge.
@@ -166,7 +256,7 @@ export function watchActivity(ctx, send) {
   }
   ctx.on('agent/created', ({ agent }) => {
     if (!current(ctx, agent, agent.id) || attached.has(agent)) return
-    const state = { runs: new Map(), controller: new AbortController(), busy: false }
+    const state = { runs: new Map(), tasks: new Set(), controller: new AbortController(), busy: false }
     const poll = needed => {
       if (needed && !state.timer) {
         state.timer = setInterval(state.refresh, 4000)
@@ -197,15 +287,24 @@ export function watchActivity(ctx, send) {
       emit('resources', { sessionId: agent.id, busy })
     }
     attached.set(agent, state)
-    state.unsubscribe = ctx.get('jobs')?.events.subscribe({ owner: agent.id }, event => {
-      if (event.type !== 'registered' && event.type !== 'settled') return
-      if (event.job.owner !== agent.id || !current(ctx, agent, agent.id)) return
-      state.refresh()
-      emit(event.type === 'registered' ? 'task_backgrounded' : 'task_completed', task(event.job))
-    })
+    watchJobs(ctx, agent, state, emit, send)
+  })
+  ctx.on('tools/result', (exec, result) => {
+    attached.get(exec.agent)?.finish?.(exec.callId, result.value)
   })
   ctx.on('session/event', (session, event) => {
-    if (event.type === 'tool/result') refreshResources(ctx.agents.get(session.id))
+    if (event.type === 'job/registered' || event.type === 'tool/call' || event.type === 'tool/result') {
+      const agent = ctx.agents.get(session.id)
+      if (agent?.session !== session) return
+      const state = attached.get(agent)
+      if (event.type === 'job/registered') state?.register?.(event.data.jobId, event.data.toolCall?.callId)
+      else if (event.type === 'tool/call') state?.call?.(event.data)
+      else {
+        state?.finish?.(event.data.message?.toolCallId)
+        refreshResources(agent)
+      }
+      return
+    }
     // DSH publishes the catalog entry after start. Only take the initial
     // task from this live, direct activation, never replay child history.
     const catalogued = event.type === 'subagent/catalog'

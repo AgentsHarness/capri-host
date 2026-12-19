@@ -47,6 +47,7 @@ func codexModes(ctx context.Context, client *stdio.Client) (capri.RuntimeModes, 
 	modes := capri.RuntimeModes{Permission: defaultCodexPermission, Options: []capri.ModeOption{
 		{Value: "read-only", Name: "Read Only", Description: "只读工作区，变更需要审批"},
 		{Value: "workspace-write", Name: "Workspace Write", Description: "可写入工作区，额外权限按需审批"},
+		{Value: "auto", Name: "帮我审批", Description: "可写入工作区，由 Codex 自动审核额外权限请求"},
 		{Value: "danger-full-access", Name: "Full Access", Unrestricted: true, Description: "不限制文件和网络访问，不再询问审批"},
 	}}
 	// Older app-servers reject the experimental method. Permission presets
@@ -141,16 +142,26 @@ func decodeResult(result object, dst any) error {
 	return json.Unmarshal(data, dst)
 }
 
-func codexTurnPolicy(params object, permission string) {
+func codexApproval(params object, permission string) (sandbox, policy string) {
 	params["approvalPolicy"] = "on-request"
 	params["approvalsReviewer"] = "user"
-	policy := "workspaceWrite"
 	switch permission {
+	case "auto":
+		params["approvalsReviewer"] = "auto_review"
 	case "read-only":
-		policy = "readOnly"
+		return permission, "readOnly"
 	case "danger-full-access":
-		policy = "dangerFullAccess"
 		params["approvalPolicy"] = "never"
+		return permission, "dangerFullAccess"
 	}
+	return defaultCodexPermission, "workspaceWrite"
+}
+
+func codexThreadPolicy(params object, permission string) {
+	params["sandbox"], _ = codexApproval(params, permission)
+}
+
+func codexTurnPolicy(params object, permission string) {
+	_, policy := codexApproval(params, permission)
 	params["sandboxPolicy"] = object{"type": policy}
 }

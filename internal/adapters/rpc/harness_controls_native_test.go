@@ -21,9 +21,13 @@ func TestNativeHarnessAutoReview(t *testing.T) {
 	if err != nil || modes.Permission == "auto" || !slices.ContainsFunc(modes.Options, auto) {
 		t.Fatal(modes, err)
 	}
-	modes, err = f.host.RuntimeModes(f.ctx, target, &capri.ModePatch{Permission: "auto"})
+	modes, err = f.host.RuntimeModes(f.ctx, target, &capri.ModePatch{Permission: "auto", Plan: new(true)})
 	if err != nil || modes.Permission != "auto" {
 		t.Fatal(modes, err)
+	}
+	const selected = `["fixture","beta"]`
+	if _, err := f.host.SetModel(f.ctx, target.SessionID, selected, "high", 0); err != nil {
+		t.Fatal(err)
 	}
 	other := f.second()
 	modes, err = f.host.RuntimeModes(f.ctx, capri.RuntimeModesRequest{RuntimeID: "dsh", SessionID: other.target.SessionID}, nil)
@@ -32,6 +36,15 @@ func TestNativeHarnessAutoReview(t *testing.T) {
 	}
 	if _, err := f.host.CloseSession(f.ctx, f.target.SessionID); err != nil {
 		t.Fatal(err)
+	}
+	resumed, err := f.host.ResumeSession(f.ctx, f.target.SessionID, "")
+	selection, _ := resumed["modes"].(*capri.ModePatch)
+	models, _ := resumed["models"].(capri.ModelCatalog)
+	if err != nil || selection == nil || selection.Permission != "auto" || selection.Plan == nil || !*selection.Plan {
+		t.Fatal("cold session controls", resumed, err)
+	}
+	if models.CurrentModelID != selected || models.ReasoningEffort != "high" {
+		t.Fatal("cold model selection", resumed)
 	}
 	modes, err = f.host.RuntimeModes(f.ctx, target, nil)
 	if err != nil || modes.Permission != "auto" {

@@ -19,6 +19,7 @@ type archiveReplay struct {
 	start         int64
 	lastAssistant object
 	anchor        string
+	permission    string
 }
 
 func (r *archiveReplay) add(stamp int64, update object) object {
@@ -27,6 +28,9 @@ func (r *archiveReplay) add(stamp int64, update object) object {
 
 func (r *archiveReplay) addWithSpan(stamp int64, update object, span protocol.ThoughtSpan) object {
 	meta := object{"agentTimestampMs": float64(stamp), "turnStartMs": float64(r.start), "streamStartMs": float64(r.start), "promptId": r.prompt}
+	if update["sessionUpdate"] == "user_message_chunk" && r.permission != "" {
+		meta["permission"] = r.permission
+	}
 	span.Attach(meta)
 	row := object{"timestamp": float64(stamp), "method": "session/update", "params": object{"sessionId": r.source.ID, "update": update, "_meta": meta}}
 	r.rows = append(r.rows, row)
@@ -203,6 +207,7 @@ func codexUserBlock(block object) object {
 func (r *archiveReplay) codexEvents(turns []object, created int64) {
 	for i, turn := range turns {
 		r.prompt = stdio.Text(turn["id"])
+		r.permission = stdio.Text(turn["archivePermission"])
 		r.start = cmp.Or(number(turn["startedAt"])*1000, created)
 		end := cmp.Or(number(turn["completedAt"])*1000, r.start+number(turn["durationMs"]))
 		hasUser := false

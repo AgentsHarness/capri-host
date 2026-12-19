@@ -184,6 +184,9 @@ func TestNativeRPCSession(t *testing.T) {
 				for {
 					select {
 					case e, open := <-events:
+						if kind == "dsh" && (e["type"] == "task_backgrounded" || e["type"] == "task_completed") {
+							t.Fatal("foreground tool produced a task", e)
+						}
 						if !open || e["type"] == "error" || e["type"] == "done" && want != "done" {
 							t.Fatal("waiting for", want, e)
 						}

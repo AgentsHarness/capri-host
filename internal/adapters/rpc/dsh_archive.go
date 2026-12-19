@@ -17,6 +17,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 type dshHeader struct {
@@ -336,6 +337,73 @@ func (driver *Driver) dshCatalogSessions(ctx context.Context, home, id string, a
 		return ctx.Err()
 	})
 	return items, err
+}
+
+func (driver *Driver) RestoreControls(ctx context.Context, source protocol.HistorySource) (capri.ModelCatalog, capri.ModePatch) {
+	var models capri.ModelCatalog
+	var mode capri.ModePatch
+	if driver.Kind != "dsh" || source.NativeID == "" {
+		return models, mode
+	}
+	if connection, err := driver.harnessPeer(source); err == nil {
+		if state, err := connection.Modes(ctx, capri.ModePatch{}); err == nil {
+			mode.Permission, mode.Plan = state.Permission, state.Plan
+		}
+		return connection.dshModels(), mode
+	}
+	home, err := driver.archiveHome()
+	if err != nil {
+		return models, mode
+	}
+	var pending, last capri.ModelCatalog
+	err = visitDSH(ctx, home, source.NativeID, func(root *os.Root, log dshLog) error {
+		if log.ID != source.NativeID || !protocol.SameWorkspace(log.Cwd, source.Cwd) {
+			return protocol.ErrConflict
+		}
+		return log.events(ctx, root, func(event dshEvent) error {
+			switch event.Type {
+			case "permission/preset":
+				mode.Permission = stdio.Text(event.Data["preset"])
+			case "plan/mode":
+				if active, ok := event.Data["active"].(bool); ok {
+					mode.Plan = &active
+				}
+			case "model/selection":
+				pending = dshSelection(event.Data)
+			case "request/header":
+				header := stdio.Map(event.Data["header"])
+				last = dshSelection(stdio.Map(header["config"]))
+				if stdio.Map(header["adapterDefaults"])["reasoningEffort"] == true {
+					last.ReasoningEffort = ""
+				}
+				if pending.CurrentModelID == last.CurrentModelID && pending.ReasoningEffort == last.ReasoningEffort {
+					pending = capri.ModelCatalog{}
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return models, capri.ModePatch{}
+	}
+	if pending.CurrentModelID != "" {
+		return pending, mode
+	}
+	return last, mode
+}
+
+func dshSelection(data object) capri.ModelCatalog {
+	provider, model := stdio.Text(data["provider"]), stdio.Text(data["model"])
+	if provider == "" || model == "" {
+		return capri.ModelCatalog{}
+	}
+	var value strings.Builder
+	encoder := json.NewEncoder(&value)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode([]string{provider, model}); err != nil {
+		return capri.ModelCatalog{}
+	}
+	return capri.ModelCatalog{CurrentModelID: strings.TrimSpace(value.String()), ReasoningEffort: stdio.Text(data["reasoningEffort"])}
 }
 
 func (driver *Driver) replayDSH(ctx context.Context, home string, replay *archiveReplay) error {

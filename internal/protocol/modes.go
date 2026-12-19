@@ -18,6 +18,10 @@ type RestoredMode interface {
 	RestoredMode(capri.ModePatch) capri.ModePatch
 }
 
+type SessionControls interface {
+	RestoreControls(context.Context, HistorySource) (capri.ModelCatalog, capri.ModePatch)
+}
+
 // Per-turn overrides survive idle eviction. Profiles that persist their
 // own mode choices return an empty patch.
 type ModeOverrides interface {

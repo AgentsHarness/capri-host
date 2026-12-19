@@ -54,7 +54,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `session/rewind` | `sessionId`、`runtimeId`、`cwd`、`action`，按动作传 `entryId`、`mode` 和确认字段 | `list` 返回 `points`，`preview` 返回 `previewId` 和文件影响，`execute` 返回实际 `mode`、`targetPromptIndex`、可选 `promptText`、`revertedFiles` 及 `warning` |
 | `session/compact` | `sessionId`、可选 `customInstructions`（`compactNoArgs:true` 时省略） | `result` 为压缩结果；压缩期间和结束后通过 `auto_compact_*` 通知客户端 |
 | `workspace/search` | `cwd`、可选 `sessionId`、`query`、可选 `limit` | `result.matches` 为工作区相对路径及匹配位置 |
-| `workspace/file` | `sessionId`、`cwd`、相对路径 `path`、可选 `imageOnly`、`chunkSize`、`offset`、`version` | 仅限会话工作区内的普通文件，拒绝符号链接。返回 `mimeType`、Base64 `data`、文件字节数 `size`、`offset` 和 `version`。分段请求每段最多 4 MiB，非零偏移须携带版本，版本变化返回 409。自动显示图片时传 `imageOnly:true` 校验类型。省略 `chunkSize` 的旧客户端只接收可放入单次中转的完整文件。 |
+| `workspace/file` | `sessionId`、`cwd`、`path`、可选 `inspect`、`imageOnly`、`chunkSize`、`offset`、`version` | 设备所有者可读取 Host 有权访问的普通文件和目录。文件返回 `mimeType`、Base64 `data`、字节数 `size`、`offset` 和 `version`。每段最多 4 MiB，非零文件偏移须携带版本，版本变化返回 409。自动显示图片时传 `imageOnly:true` 校验类型。省略 `chunkSize` 的旧客户端只接收可放入单次中转的完整文件。 |
 | `workspace/git/status`、`workspace/git/diff` | `cwd`、可选 `sessionId`，diff 带 `path` 和 `staged` | 当前目录只读 Git 状态和单文件补丁 |
 | `queue/status` | `sessionId` | `queue`，没有队列快照时为 `null` |
 | `client-response` | 所有交互回传 `sessionId`、`requestId`、`receivedAt`、`interactionKind`，另带 `result` 或 `error` 之一 | `ok:true` 表示原连接写入成功 |
@@ -163,7 +163,8 @@ FE 先按角色、能力和会话状态筛选。已注册的本地处理器及�
 
 #### 工作区参数及边界
 
-- `workspace/*` 使用 `{ok,result}`。会话操作同时传原始 `sessionId` 与对应的绝对 `cwd`，空态只传用户所选目录。Host 通过会话归属查目录，解析符号链接，排除文件系统根和 `.git` 元数据。文件路径以 `/` 分隔，相对所选目录。子目录只允许文件级改动，整库写入、同步、普通工作树创建要求实际工作树根目录。
+- `workspace/*` 使用 `{ok,result}`。会话操作同时传原始 `sessionId` 与对应的绝对 `cwd`，空态只传用户所选目录。搜索和 Git 操作限定在所选目录下，解析符号链接，排除文件系统根和 `.git` 元数据。子目录只允许文件级改动，整库写入、同步、普通工作树创建要求实际工作树根目录。
+- Host 声明 `workspace.fileBrowse` 时，`workspace/file` 接受绝对路径、`~` 和相对会话目录的路径，支持上级目录、隐藏项和符号链接。传 `inspect:true` 只读取路径信息，返回绝对路径 `path`、可选上级 `parent` 和目录标记 `directory`。目录还返回 `total`、`pageSize` 及本页 `entries[{name,directory}]`，空目录可省略条目。`offset` 按条目计，从 0 开始。路径以 `/` 分隔。
 - 两类搜索接受 `query` 和可选 `limit`，使用 Git 可见文件或有界目录遍历，遵循忽略规则。匹配位置按 UTF-16 计，路径最多 50 项。正文按大小写不敏感的字面量搜索，每行取首处，行号从 1 开始，最多 200 行，单文件 2 MiB、总读取预算 64 MiB、单行 4096 字节，返回 `files`、`totalFiles`、`totalMatches`、`truncated`。
 - `status` 返回实际 `root`、`subdirectory`、`commit`、`branch`、`hasOrigin`、本地跟踪信息和两组变更。未提交仓库省略 `commit`。重命名按删除和新增呈现，最多 1000 项。单文件预览限制 256 KiB 和 1000 行。按块暂存会重新生成并核对完整补丁，只把所选修改块应用到索引，过期返回 409。二进制、截断和模式变更禁止部分写入。
 - `git/log` 支持 `branch` 或优先的 `range`（`A..B`、`A...B`），`skip` 从 0 起，`maxCount` 默认 30、上限 500。`timestamp` 为作者时间的 Unix 秒，`date` 为 ISO 8601。`parents` 按 Git 顺序保留所有父提交，`refs` 是装饰文本，`message` 是标题，`body` 保留多行正文。无提交返回空数组。`diffs` 传 `from`、`to` 和可选 `paths`，面板比较首父，根提交用 `from:"empty"`。`files` 传 `paths` 和 `version`（`working`、`index` 或提交），最多 32 项、合计 2 MiB。
