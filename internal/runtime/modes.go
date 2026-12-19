@@ -25,7 +25,7 @@ func (manager *Manager) RuntimeModes(ctx context.Context, req capri.RuntimeModes
 	if req.RuntimeID == "" || patch != nil && (req.SessionID == "" || patch.Permission == "" && patch.Plan == nil) {
 		return empty, protocol.ErrInvalid
 	}
-	driver := manager.drivers[req.RuntimeID]
+	driver := manager.registry.Load().drivers[req.RuntimeID]
 	if driver == nil || !manager.runtimeInfo(driver).Capabilities[capri.SessionModes] {
 		return empty, unsupported
 	}

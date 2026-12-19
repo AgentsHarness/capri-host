@@ -14,8 +14,9 @@ import (
 // Single-store cursors stay opaque. With several
 // catalogs, advance only stores that returned a continuation on the last page.
 func (manager *Manager) storeList(ctx context.Context, opts capri.ListSessionsOpts) ([]any, string, map[string]any, error) {
+	registry := manager.registry.Load()
 	var previous map[string]string
-	if len(manager.stores) > 1 && opts.Cursor != "" {
+	if len(registry.stores) > 1 && opts.Cursor != "" {
 		if encoded, ok := strings.CutPrefix(opts.Cursor, "capri:"); ok {
 			raw, err := base64.RawURLEncoding.DecodeString(encoded)
 			if err != nil || json.Unmarshal(raw, &previous) != nil || len(previous) == 0 {
@@ -29,7 +30,7 @@ func (manager *Manager) storeList(ctx context.Context, opts capri.ListSessionsOp
 	var meta map[string]any
 	var firstErr error
 	next := make(map[string]string)
-	for _, store := range manager.stores {
+	for _, store := range registry.stores {
 		kind := store.Info().ID
 		page := opts
 		if previous != nil {
@@ -48,13 +49,13 @@ func (manager *Manager) storeList(ctx context.Context, opts capri.ListSessionsOp
 		if cursor != "" {
 			next[kind] = cursor
 		}
-		if meta == nil || kind == manager.defaultID {
+		if meta == nil || kind == registry.defaultID {
 			meta = extra
 		}
 		rows = appendCatalogRows(rows, items, kind)
 	}
-	if len(manager.stores) == 1 {
-		return rows, next[manager.stores[0].Info().ID], meta, firstErr
+	if len(registry.stores) == 1 {
+		return rows, next[registry.stores[0].Info().ID], meta, firstErr
 	}
 	if len(next) == 0 {
 		return rows, "", meta, firstErr
@@ -86,14 +87,15 @@ type workspaceCatalog interface {
 
 // WorkspaceSummaries combines independently owned catalogs with indexed rows.
 func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any, error) {
+	registry := manager.registry.Load()
 	manager.refreshArchives(ctx)
 	rows := manager.list("")
-	single := len(manager.stores) == 1 && len(rows) == 0
+	single := len(registry.stores) == 1 && len(rows) == 0
 	var envelope map[string]any
 	payload := map[string]any{}
 	var recent []any
 	all := map[string]any{}
-	for _, store := range manager.stores {
+	for _, store := range registry.stores {
 		catalog, ok := store.(workspaceCatalog)
 		if !ok {
 			for _, row := range store.Snapshot().Roster {

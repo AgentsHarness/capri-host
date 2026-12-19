@@ -3,10 +3,12 @@ package runtime
 import (
 	"context"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -51,6 +53,47 @@ func TestDriverServicesFollowManagerLifetime(t *testing.T) {
 	m.StartDrivers(t.Context())
 	if active.calls.Load() != 1 || !active.stopped.Load() || missing.calls.Load() != 0 {
 		t.Fatalf("active %d, stopped %v, unavailable %d", active.calls.Load(), active.stopped.Load(), missing.calls.Load())
+	}
+}
+
+func TestRefreshActivatesOnceAndKeepsResidentSession(t *testing.T) {
+	dir := t.TempDir()
+	initial := &testDriver{kind: "original"}
+	missing := &serviceDriver{testDriver: &testDriver{kind: "extra"}, unavailable: true}
+	added := &serviceDriver{testDriver: &testDriver{kind: "extra"}, started: make(chan struct{})}
+	manager := New(Config{Dir: dir, Preferred: "extra", Discover: func(id string) protocol.Driver {
+		if id != "extra" {
+			t.Errorf("unexpected rediscovery of %q", id)
+		}
+		return added
+	}}, initial, missing)
+	defer manager.Shutdown()
+	manager.StartDrivers(t.Context())
+	id := createForTest(t, manager, "", dir)
+	var group sync.WaitGroup
+	for range 8 {
+		group.Go(func() {
+			manager.Snapshot()
+			manager.RefreshRuntimes()
+			manager.Snapshot()
+		})
+	}
+	group.Wait()
+	select {
+	case <-added.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("new driver was not started")
+	}
+	if got := createForTest(t, manager, "", dir); !strings.HasPrefix(got, "extra_") {
+		t.Fatal(got)
+	}
+	sendForTest(t, manager, id, "turn")
+	if initial.get(id).calls != 1 || added.calls.Load() != 1 {
+		t.Fatal("refresh disturbed a resident session or duplicated the worker")
+	}
+	manager.Shutdown()
+	if !added.stopped.Load() {
+		t.Fatal("worker outlived manager")
 	}
 }
 

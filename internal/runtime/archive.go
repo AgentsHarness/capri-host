@@ -18,7 +18,7 @@ import (
 // The sidebar requests the roster and workspace summaries together. Share
 // their scan even if the first HTTP request is cancelled during navigation.
 func (manager *Manager) refreshArchives(ctx context.Context) {
-	if len(manager.archives) == 0 || ctx.Err() != nil {
+	if len(manager.registry.Load().archives) == 0 || ctx.Err() != nil {
 		return
 	}
 	manager.archiveMu.Lock()
@@ -34,13 +34,13 @@ func (manager *Manager) refreshArchives(ctx context.Context) {
 }
 
 func (manager *Manager) discoverArchiveID(ctx context.Context, id string) {
-	if len(manager.archives) == 0 || !manager.reserved(id) {
+	if len(manager.registry.Load().archives) == 0 || !manager.reserved(id) {
 		return
 	}
 	if _, exists := manager.lookup(id); exists {
 		return
 	}
-	if manager.archives[id[:strings.LastIndexByte(id, '_')]] != nil {
+	if manager.registry.Load().archives[id[:strings.LastIndexByte(id, '_')]] != nil {
 		manager.refreshArchives(ctx)
 	}
 }
@@ -64,7 +64,7 @@ func (manager *Manager) scanArchivesLocked(notify bool) chan struct{} {
 		defer cancel()
 		var wg sync.WaitGroup
 		var changed atomic.Bool
-		for kind, archive := range manager.archives {
+		for kind, archive := range manager.registry.Load().archives {
 			wg.Go(func() {
 				manager.libraryMu.RLock()
 				defer manager.libraryMu.RUnlock()

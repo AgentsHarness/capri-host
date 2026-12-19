@@ -42,7 +42,7 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 	if state == nil {
 		return protocol.ErrNotFound
 	}
-	driver := m.drivers[state.RuntimeID]
+	driver := m.registry.Load().drivers[state.RuntimeID]
 	if driver == nil || !driver.Info().Available {
 		return unsupported
 	}

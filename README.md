@@ -32,10 +32,10 @@
 | --- | --- | --- |
 | **Pi** | 自动查找 `pi`，可用 `PI_BIN` 指定 | 查看原生会话树、从历史提问分叉、调用扩展命令 |
 | **Grok Build** | 自动探测 `grok`，可用 `GROK_BIN` 指定 | 跟进子 Agent、管理后台任务、查看工作流 |
-| **Codex** | 设置 `CAPRI_CODEX_BIN=codex` 或填写绝对路径 | 搜索原生历史、审批命令和文件变更、引导运行中的任务 |
-| **DeepSeek Harness** | 设置 `CAPRI_DSH_BIN=dsh` 或填写绝对路径 | 切换模型及推理强度、查看后台任务和子 Agent |
+| **Codex** | 自动查找 `codex`，可用 `CAPRI_CODEX_BIN` 指定 | 搜索原生历史、审批命令和文件变更、引导运行中的任务 |
+| **DeepSeek Harness** | 自动查找 `dsh`，可用 `CAPRI_DSH_BIN` 指定 | 切换模型及推理强度、查看后台任务和子 Agent |
 
-不想设置环境变量？启动 Host 后打开「设置 → Agent 运行时」，填入相应的**命令名或可执行文件路径**，保存并重启。Host 会自行添加 `app-server` 或 `--profile acp` 参数。各项能力取决于本机安装的 CLI 版本和配置。
+安装新的 Agent 后，点击「设置 → Agent 运行时 → 刷新能力」，Host 会重新读取 PATH 并启用新发现的 Agent。要固定某个版本，可在运行时设置中填写可执行文件的绝对路径，保存并重启。Host 会自行添加 `app-server` 或 `--profile acp` 参数。
 
 ### 2. 下载并启动 Host
 
@@ -50,7 +50,7 @@
 例如，已安装 Codex 的 macOS 或 Linux 用户可以在解压目录直接运行：
 
 ```bash
-CAPRI_CODEX_BIN=codex ./capri-host
+./capri-host
 ```
 
 ### 3. 发出第一条任务

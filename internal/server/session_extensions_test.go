@@ -70,6 +70,41 @@ func (d *exampleProvider) GoalClear(string) (map[string]any, error) {
 	return nil, nil
 }
 
+type missingExample struct{ *exampleProvider }
+
+func (driver missingExample) Info() capri.RuntimeInfo {
+	info := driver.exampleProvider.Info()
+	info.Available = false
+	return info
+}
+
+func TestRuntimeRefreshBindsNewExtensionHandlers(t *testing.T) {
+	dir := t.TempDir()
+	absent := missingExample{&exampleProvider{read: true}}
+	installed := &exampleProvider{read: true}
+	host := runtime.New(runtime.Config{Dir: dir, HostID: "device", Discover: func(string) protocol.Driver {
+		return installed
+	}}, absent)
+	defer host.Shutdown()
+	server := New(config.Config{}, host)
+	if host.Snapshot().Ready {
+		t.Fatal("missing driver reported ready")
+	}
+	if status := decodeBody(t, getJSON(t, server, "/api/runtimes")); status["ready"] != false {
+		t.Fatal("reading the runtime catalog started discovery", status)
+	}
+	t.Setenv("SHELL", "/nonexistent/capri-test-shell")
+	status := decodeBody(t, getJSON(t, server, "/api/runtimes?refresh=1"))
+	if status["ready"] != true || status["hostId"] != "device" || status["defaultRuntimeId"] != "example" {
+		t.Fatal(status)
+	}
+	id := createActiveSessionIn(t, server, dir, "example")
+	reply := postJSON(t, server, "/api/extensions/example/notes/read", `{"sessionId":"`+id+`"}`)
+	if reply.Code != 200 || installed.calls != 1 || absent.calls != 0 {
+		t.Fatal(reply.Body.String(), installed.calls, absent.calls)
+	}
+}
+
 func TestSessionExtensionsAndGoalsWithoutACP(t *testing.T) {
 	dir := t.TempDir()
 	driver := &exampleProvider{read: true, write: true}

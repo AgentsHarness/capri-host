@@ -15,6 +15,7 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/eventbus"
 	"github.com/AgentsHarness/capri-host/internal/hub"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-host/internal/runtime"
 	"github.com/AgentsHarness/capri-host/internal/server"
 )
@@ -68,6 +69,7 @@ func main() {
 	bus := eventbus.NewEventBus()
 	host := runtime.New(runtime.Config{
 		HostID: cfg.HostID, HostName: cfg.HostName, Dir: config.Dir(), Preferred: cfg.DefaultRuntime, Bus: bus,
+		Discover: func(id string) protocol.Driver { return adapters.Builtin(cfg, bus, id) },
 	}, adapters.Builtins(cfg, bus)...)
 	srv := server.New(cfg, host)
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/catalog"
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/config"
 )
 
@@ -98,6 +99,9 @@ func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
+		if request.Target == "codex" || request.Target == "dsh" || request.Target == "pi" || request.Target == "grok" {
+			stdio.RefreshPath(r.Context())
+		}
 		path, known = catalog.Detect(request.Target)
 	}
 	if !known {

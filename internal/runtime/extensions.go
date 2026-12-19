@@ -23,7 +23,7 @@ type extensionSet struct {
 
 // Freeze the compiled actions at startup. Availability and permissions are
 // read at dispatch time. No method or path is supplied by a client.
-func (m *Manager) registerExtensions(driver protocol.Driver) {
+func (m *driverRegistry) registerExtensions(driver protocol.Driver) {
 	id := driver.Info().ID
 	set := extensionSet{implemented: make(map[string]bool)}
 	validKey := func(key string) bool {
@@ -83,7 +83,7 @@ func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.Runt
 	_, goals := driver.(protocol.Goals)
 	caps[capri.HostGoal] = info.Available && goals && caps[capri.HostGoal]
 	caps[capri.HostGoalManage] = caps[capri.HostGoal] && caps[capri.HostGoalManage]
-	implemented := m.extensions[info.ID].implemented
+	implemented := m.registry.Load().extensions[info.ID].implemented
 	delete(caps, capri.Billing)
 	for key, enabled := range caps {
 		if !enabled || key == capri.HostGoal || key == capri.HostGoalManage || !strings.Contains(key, ".") {
@@ -97,7 +97,7 @@ func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.Runt
 
 func (m *Manager) ProviderExtensions() []protocol.ProviderAction {
 	var actions []protocol.ProviderAction
-	for _, set := range m.extensions {
+	for _, set := range m.registry.Load().extensions {
 		for _, action := range set.providers {
 			action.ReadAlternatives = slices.Clone(action.ReadAlternatives)
 			actions = append(actions, action)
@@ -110,7 +110,16 @@ func (m *Manager) ProviderExtensions() []protocol.ProviderAction {
 // that choice, never redirect the operation to a different runtime.
 func (m *Manager) RunProviderExtension(ctx context.Context, action protocol.ProviderAction, req protocol.ExtensionRequest) (map[string]any, error) {
 	id, _, _ := strings.Cut(action.Capability, ".")
-	driver := m.drivers[id]
+	registry := m.registry.Load()
+	providers := registry.extensions[id].providers
+	index := slices.IndexFunc(providers, func(bound protocol.ProviderAction) bool {
+		return bound.Path == action.Path && bound.Get == action.Get && bound.Capability == action.Capability
+	})
+	if index < 0 {
+		return nil, protocol.ErrUnsupported
+	}
+	action = providers[index]
+	driver := registry.drivers[id]
 	if driver == nil {
 		return nil, protocol.ErrUnsupported
 	}
@@ -181,7 +190,7 @@ func (m *Manager) GoalController(target capri.Target, runtimeID string, manage, 
 
 func (m *Manager) SessionExtensions() []protocol.Extension {
 	var actions []protocol.Extension
-	for _, registered := range m.extensions {
+	for _, registered := range m.registry.Load().extensions {
 		actions = append(actions, registered.sessions...)
 	}
 	return actions
@@ -193,6 +202,15 @@ func (m *Manager) RunSessionExtension(ctx context.Context, target capri.Target, 
 	if target.SessionID == "" {
 		return nil, protocol.ErrInvalid
 	}
+	id, _, _ := strings.Cut(action.Capability, ".")
+	actions := m.registry.Load().extensions[id].sessions
+	index := slices.IndexFunc(actions, func(bound protocol.Extension) bool {
+		return bound.Name == action.Name && bound.Capability == action.Capability
+	})
+	if index < 0 {
+		return nil, protocol.ErrUnsupported
+	}
+	action = actions[index]
 	driver, source, release, err := m.historyOwner(target.SessionID, runtimeID, target.Cwd, action.Idle)
 	if err != nil {
 		return nil, err

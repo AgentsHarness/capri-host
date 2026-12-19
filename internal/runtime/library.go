@@ -15,7 +15,7 @@ import (
 )
 
 func (m *Manager) library(kind, grant string) (protocol.SessionLibrary, error) {
-	driver := m.drivers[kind]
+	driver := m.registry.Load().drivers[kind]
 	library, ok := driver.(protocol.SessionLibrary)
 	if !ok || !m.runtimeInfo(driver).Capabilities[grant] {
 		return nil, protocol.ErrUnsupported

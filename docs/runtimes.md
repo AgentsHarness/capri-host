@@ -17,7 +17,9 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 ## 配置与选择
 
-从托盘打开「设置」，或在这台 Host 的网页打开 `/settings`。通过 Hub 访问时，使用 `/settings?host=设备ID` 指定目标设备。在「Agent 运行时」选择默认运行时、填写命令名或绝对路径。「探测」在 Host 上查找可执行文件，找到后只填入表单。Grok 和 Pi 留空时自动寻找，Codex 和 DSH 需要显式填写。Pi 历史目录可选，须填写已存在的绝对目录路径。已有浏览器偏好优先于 Host 默认值。
+从托盘打开「设置」，或在这台 Host 的网页打开 `/settings`。通过 Hub 访问时，使用 `/settings?host=设备ID` 指定目标设备。在「Agent 运行时」选择默认运行时、填写命令名或绝对路径。四种运行时留空时均自动寻找。「探测」在 Host 上查找可执行文件，找到后只填入表单。Pi 历史目录可选，须填写已存在的绝对目录路径。已有浏览器偏好优先于 Host 默认值。
+
+Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设置页的「Agent 运行时」中点击「刷新能力」。Host 会重新读取 macOS、Linux 登录 Shell 的 PATH 或 Windows 系统和用户的 Path。命令名会先按 PATH 查找，再尝试 `NVM_BIN`、Volta、asdf、`~/.nvm/versions/node/*/bin` 等目录。刷新只启用新发现的 Agent，已有会话继续使用原进程。
 
 点击「保存」，从托盘菜单重启 Host，或手动重启命令行进程。页面会在重启后重新读取当前可用项、实际默认值和 Pi 工具审批能力，也可以点击「刷新能力」。若端口或钥匙已改，请从新地址打开设置并重新认证。页面会列出优先于文件的运行时环境变量。
 
@@ -34,8 +36,8 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 | `grok_bin` | `GROK_BIN` | 自动探测 Grok Build，也可指定命令名或绝对路径 |
 | `pi_sessions_dir` | `CAPRI_PI_SESSIONS_DIR` | 可选。启动时发现这个绝对路径下的 Pi 原生 JSONL 历史，如 `~/.pi/agent/sessions` 展开后的路径 |
 | `pi_approval_extension` | `CAPRI_PI_APPROVAL_EXTENSION` | 可选。指定随附的 `pi-approval.ts` 绝对路径 |
-| `dsh_bin` | `CAPRI_DSH_BIN` | 设置为 `dsh` 或可执行文件绝对路径后启用 |
-| `codex_bin` | `CAPRI_CODEX_BIN` | 设置为 `codex` 或可执行文件绝对路径后启用 |
+| `dsh_bin` | `CAPRI_DSH_BIN` | 自动查找 `dsh`，可指定命令名或绝对路径 |
+| `codex_bin` | `CAPRI_CODEX_BIN` | 自动查找 `codex`，可指定命令名或绝对路径 |
 
 ```json
 {
@@ -50,14 +52,16 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 ## 模型和推理强度
 
-点击输入框下方的模型名或输入 `/model`，也可以输入 `/model 完整ID [档位]`、`/effort 档位`。同名模型使用完整 ID 消歧。当前会话的选择只对本会话生效。勾选「设为新对话默认」可保存当前浏览器中这台设备、这个运行时的偏好。「恢复默认」恢复使用运行时的默认值。空对话的选择在首次创建时确认，若档位被拒绝，先核对显示的实际值再发送。
+在「通用设置 → 新对话默认值」展开一个 Agent，选择默认模型和该 Agent 支持的权限。偏好按 Host 和 Agent 保存在当前浏览器中。草稿中手动选择的值优先。模型选「自动选择」时，优先沿用可用的 Hub 记忆，再使用 Agent 的默认模型。Pi 的工具审批由 Host 上配置的扩展控制。
+
+点击输入框下方的模型名或输入 `/model`，也可以输入 `/model 完整ID [档位]`、`/effort 档位`。同名模型使用完整 ID 消歧。空对话的选择在首次创建时确认，若档位被拒绝，先核对显示的实际值再发送。
 
 | 运行时 | 空态预览和浏览器偏好 | 会话目录和选择 |
 | --- | --- | --- |
 | Grok | `x.ai/models/list`，支持浏览器偏好 | 根据目标 ACP 快照提供档位和可选窗口。菜单的原生默认配置按钮单独写入，设置中的「模型」管理自定义条目和过滤 |
 | Pi | `--no-session` 离线预览，支持浏览器偏好 | 当前模型读取 `get_available_thinking_levels`，其他条目按各自映射，切换后回读。图片按模型输入类型限制 |
-| Codex | 建立会话后读取 | `model/list` 分页读取可见模型、输入类型和档位，选择作为下一次 `turn/start` 的参数。`model/rerouted` 更新当前值 |
-| DSH | 建立会话后读取 | `configOptions` 支持提供者分组，先选模型再按当前选择器设置强度。图片取自 ACP 握手 |
+| Codex | 创建前可预览 | `model/list` 分页读取可见模型、输入类型和档位，选择作为下一次 `turn/start` 的参数。`model/rerouted` 更新当前值 |
+| DSH | 创建前可预览 | `configOptions` 支持提供者分组，先选模型再按当前选择器设置强度。图片取自 ACP 握手 |
 
 普通驱动在 Peer 实现 `Models`，并声明 `modelCatalog`。只读驱动将 `modelSwitch` 设为假，写方法返回 `ErrUnsupported`。支持切换的驱动应在写入后返回实际目录，即使只成功了一部分。若支持无会话预览，由 Driver 实现 `ModelPreviewer` 并声明 `modelPreview`。按需声明 `reasoningEffort` 和 `modelPreference`。能力版本、作用域及确认方式见[模型协议](capri-protocol.md#模型目录与选择)。
 
@@ -101,7 +105,7 @@ Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均�
 
 ## 支持范围
 
-- 输入 `/` 打开共用命令菜单。已有会话会加载 Pi 的扩展、提示模板和技能（`/skill:名称`）。`/model` 和 `/effort` 使用 Pi 的目录和支持的推理档位。勾选「设为新对话默认」只影响当前浏览器中这台设备的 Pi 新会话。可在同一菜单恢复默认。扩展的 `editor` 保留多行预填和缩进。
+- 输入 `/` 打开共用命令菜单。已有会话会加载 Pi 的扩展、提示模板和技能（`/skill:名称`）。`/model` 和 `/effort` 使用 Pi 的目录和支持的推理档位。扩展的 `editor` 保留多行预填和缩进。
 - 忙时 Enter 按通用偏好排队或引导，Ctrl+L 引导一次。设置和队列上的「下条」切换后续输入偏好。Host 暂存普通待发消息，可编辑正文、删除、排序、立即发送，编辑保留附图。当前回合运行中立即发送会转为原生引导。Pi 的跟进策略选为「一次投递全部」后，运行中的跟进消息交由 Pi 排队。已交给 Pi 的引导及跟进消息只能整体清空未送达部分。`/clear-queue` 清空队列；取消或失败暂停后续消息。未发队列只保存在 Host 内存中。
 - 在空输入框按 `!` 进入直接命令模式，空闲时通过 Pi 的 `bash` 执行，可中止并回放。此操作以 Host 用户身份运行，经过 Pi 的 `user_bash` 钩子。随附的 `tool_call` 审批扩展只覆盖模型工具。
 - 工具使用现有工具卡。支持运行中输出、耗时、截断提示、图片放大、Edit 行号与增删统计、搜索和目录列表。过程中只广播限频预览，结束时保存结果。旧版已保存的工具记录无法补回当时丢弃的内容。

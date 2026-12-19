@@ -14,10 +14,23 @@ import (
 // Builtins includes unavailable drivers so the device can report their status.
 // Drivers with a configured command only run when that command resolves.
 func Builtins(cfg config.Config, bus *eventbus.EventBus) []protocol.Driver {
-	return []protocol.Driver{
-		&rpc.Driver{Kind: "codex", Bin: stdio.Find(cfg.CodexBin), Env: cfg.AgentEnv()},
-		&rpc.Driver{Kind: "dsh", Bin: stdio.Find(cfg.DSHBin), Env: cfg.AgentEnv()},
-		grok.New(cfg, bus),
-		pi.Driver{Bin: stdio.Find(cfg.PiBin), Env: cfg.AgentEnv(), SessionsDir: cfg.PiSessionsDir, ApprovalExtension: cfg.PiApprovalExtension},
+	var drivers []protocol.Driver
+	for _, id := range []string{"codex", "dsh", "grok", "pi"} {
+		drivers = append(drivers, Builtin(cfg, bus, id))
 	}
+	return drivers
+}
+
+func Builtin(cfg config.Config, bus *eventbus.EventBus, id string) protocol.Driver {
+	switch id {
+	case "codex":
+		return &rpc.Driver{Kind: id, Bin: stdio.Find(cfg.CodexBin), Env: cfg.AgentEnv()}
+	case "dsh":
+		return &rpc.Driver{Kind: id, Bin: stdio.Find(cfg.DSHBin), Env: cfg.AgentEnv()}
+	case "grok":
+		return grok.New(cfg, bus)
+	case "pi":
+		return pi.Driver{Bin: stdio.Find(cfg.PiBin), Env: cfg.AgentEnv(), SessionsDir: cfg.PiSessionsDir, ApprovalExtension: cfg.PiApprovalExtension}
+	}
+	return nil
 }

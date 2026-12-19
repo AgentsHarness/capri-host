@@ -68,7 +68,10 @@ type session struct {
 }
 
 func (manager *Manager) newSession(record Record) *session {
-	driver := manager.drivers[record.Runtime]
+	return manager.sessionFor(manager.registry.Load().drivers[record.Runtime], record)
+}
+
+func (manager *Manager) sessionFor(driver protocol.Driver, record Record) *session {
 	native, _ := driver.(protocol.NativeHistory)
 	current := &session{manager: manager, driver: driver, record: record, nativeHistory: native,
 		hosted: queueCapabilities(driver)[capri.HostQueue],
@@ -157,7 +160,7 @@ func (current *session) openWithPreset(ctx context.Context, agentPreset string) 
 		err = protocol.ErrConflict
 	}
 	// Pi keeps names only in memory until it writes the first message.
-	if err == nil && current.manager.archives[record.Runtime] == nil && !record.Persisted && record.Title != "" {
+	if err == nil && current.manager.registry.Load().archives[record.Runtime] == nil && !record.Persisted && record.Title != "" {
 		if renamer, ok := driver.(protocol.NativeRenamer); ok {
 			_, err = renamer.Rename(deadline, peer, record.Title)
 		}

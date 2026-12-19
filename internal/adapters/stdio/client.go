@@ -34,25 +34,6 @@ func Text(value any) string { text, _ := value.(string); return text }
 func Map(value any) Object  { obj, _ := value.(Object); return obj }
 func List(value any) []any  { list, _ := value.([]any); return list }
 
-func Find(bin string) string {
-	if bin == "" {
-		return ""
-	}
-	if path, err := exec.LookPath(bin); err == nil {
-		return path
-	}
-	if filepath.Base(bin) != bin {
-		return ""
-	}
-	home, _ := os.UserHomeDir()
-	for _, dir := range []string{filepath.Join(home, ".asdf", "shims"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"), "/opt/homebrew/bin", "/usr/local/bin"} {
-		if path, err := exec.LookPath(filepath.Join(dir, bin)); err == nil {
-			return path
-		}
-	}
-	return ""
-}
-
 type Client struct {
 	cmd       *exec.Cmd
 	in        io.WriteCloser
@@ -64,7 +45,7 @@ type Client struct {
 }
 
 func WithBinPath(bin string, env []string) []string {
-	path := filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH")
+	path := filepath.Dir(bin) + string(os.PathListSeparator) + searchPath()
 	return append([]string{"PATH=" + path}, env...)
 }
 

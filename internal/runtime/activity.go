@@ -97,7 +97,7 @@ func (m *Manager) SessionActivity(ctx context.Context, req capri.ActivityRequest
 	if err != nil {
 		return capri.Activity{}, err
 	}
-	driver := m.drivers[key.runtimeID]
+	driver := m.registry.Load().drivers[key.runtimeID]
 	caps := activityCapabilities(driver)
 	if !caps[capri.TaskList] && !caps[capri.SubagentList] && !caps[capri.TaskProbe] {
 		return capri.Activity{}, unsupported
@@ -233,7 +233,7 @@ func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest,
 	if err != nil {
 		return nil, err
 	}
-	driver := m.drivers[key.runtimeID]
+	driver := m.registry.Load().drivers[key.runtimeID]
 	if !activityCapabilities(driver)[action] {
 		return nil, unsupported
 	}

@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -47,10 +48,17 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.RuntimeModesPath, s.handleRuntimeModes)
 	mux.HandleFunc("POST "+capri.SetRuntimeModePath, s.handleSetRuntimeMode)
 	mux.HandleFunc("GET "+capri.RuntimesPath, func(w http.ResponseWriter, r *http.Request) {
+		if manager, ok := s.bridge.(interface{ RefreshRuntimes() }); ok && r.URL.Query().Get("refresh") == "1" {
+			stdio.RefreshPath(r.Context())
+			manager.RefreshRuntimes()
+		}
+		snapshot := s.deviceSnapshot()
 		writeJSON(w, http.StatusOK, struct {
 			capri.RuntimeCatalog
+			HostID     string `json:"hostId"`
+			Ready      bool   `json:"ready"`
 			InstanceID string `json:"instanceId"`
-		}{RuntimeCatalog: s.deviceSnapshot().RuntimeCatalog, InstanceID: hostInstanceID})
+		}{RuntimeCatalog: snapshot.RuntimeCatalog, HostID: snapshot.HostID, Ready: snapshot.Ready, InstanceID: hostInstanceID})
 	})
 	// Hub link: read the pairing/connection state, and pair at runtime with
 	// a code read off the hub. See http_hub.go.

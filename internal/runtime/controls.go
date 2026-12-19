@@ -15,7 +15,7 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if id == "" {
-		driver := manager.drivers[kind]
+		driver := manager.registry.Load().drivers[kind]
 		if probe, ok := driver.(protocol.ModelPreviewer); ok && driver.Info().Available && driver.Info().Capabilities[capri.ModelPreview] {
 			data, err := probe.Preview(ctx)
 			return normalizeCatalog(data), err

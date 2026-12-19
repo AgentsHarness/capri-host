@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/eventbus"
@@ -24,23 +25,23 @@ type Config struct {
 	HostID, HostName string
 	Dir, Preferred   string
 	Bus              *eventbus.EventBus
+	Discover         func(string) protocol.Driver
 }
 
 type Manager struct {
 	bus            *eventbus.EventBus
 	dir            string
-	defaultID      string
-	drivers        map[string]protocol.Driver
-	stores         []protocol.SessionStore
-	opaque         protocol.OpaqueSessionStore
-	extensions     map[string]extensionSet
+	registry       atomic.Pointer[driverRegistry]
+	refreshMu      sync.Mutex
+	discover       func(string) protocol.Driver
+	preferred      string
+	driverCtx      context.Context
 	mu             sync.RWMutex
 	identity       capri.HostSnapshot
 	closed         bool
 	stopDrivers    context.CancelFunc
 	driverTasks    sync.WaitGroup
 	sessions       map[string]*session
-	archives       map[string]protocol.SessionArchive
 	archiveMu      sync.Mutex
 	libraryMu      sync.RWMutex
 	archiveScan    chan struct{}
@@ -60,57 +61,11 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 	home, _ := os.UserHomeDir()
 	manager := &Manager{bus: cfg.Bus, dir: filepath.Join(cfg.Dir, "sessions"),
 		identity: capri.HostSnapshot{ReadySnapshot: capri.ReadySnapshot{HostID: cfg.HostID, HostName: cfg.HostName}, HomeDir: home, PermissionMode: "ask"},
-		archives: make(map[string]protocol.SessionArchive), drivers: make(map[string]protocol.Driver), sessions: make(map[string]*session),
-		idleChanged: make(chan struct{}, 1), extensions: make(map[string]extensionSet)}
-	for _, driver := range drivers {
-		info := driver.Info()
-		if info.ID == "" || strings.ContainsAny(info.ID, `/\`) || manager.drivers[info.ID] != nil {
-			panic("invalid or duplicate runtime ID: " + info.ID)
-		}
-		manager.drivers[info.ID] = driver
-		if !info.Available {
-			continue
-		}
-		if archive, ok := driver.(protocol.SessionArchive); ok {
-			manager.archives[info.ID] = archive
-		}
-		manager.registerExtensions(driver)
-		if store, ok := driver.(protocol.SessionStore); ok {
-			manager.stores = append(manager.stores, store)
-			if opaque, ok := store.(protocol.OpaqueSessionStore); ok {
-				if manager.opaque != nil {
-					panic("multiple opaque session ID handlers")
-				}
-				manager.opaque = opaque
-			}
-		}
-		if manager.defaultID == "" || info.ID < manager.defaultID {
-			manager.defaultID = info.ID
-		}
-	}
-	if preferred := manager.drivers[cfg.Preferred]; preferred != nil && preferred.Info().Available {
-		manager.defaultID = cfg.Preferred
-	}
-	for _, driver := range drivers {
-		native, ok := driver.(protocol.NativeHistory)
-		if _, store := driver.(protocol.SessionStore); store || !ok || !driver.Info().Available {
-			continue
-		}
-		for _, source := range native.Discover() {
-			if !strings.HasPrefix(source.ID, driver.Info().ID+"_") || filepath.Base(source.ID) != source.ID {
-				continue
-			}
-			record := Record{ID: source.ID, Runtime: driver.Info().ID, NativeID: source.NativeID, Cwd: source.Cwd, File: source.File,
-				StatsBytes: source.Limit, Persisted: true, Title: source.Title, Created: source.Created, Updated: source.Updated}
-			if _, err := os.Stat(filepath.Join(manager.dir, record.ID+".hidden")); !errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if manager.sessions[record.ID] == nil {
-				manager.sessions[record.ID] = manager.newSession(record)
-			}
-		}
-	}
-	manager.restore()
+		sessions: make(map[string]*session), idleChanged: make(chan struct{}, 1),
+		discover: cfg.Discover, preferred: cfg.Preferred}
+	registry := newRegistry(cfg.Preferred, drivers)
+	manager.registry.Store(registry)
+	manager.sessions = manager.initialSessions(registry.drivers)
 	return manager
 }
 
@@ -121,7 +76,7 @@ func (manager *Manager) SetHostName(name string) {
 	manager.mu.Lock()
 	manager.identity.HostName = name
 	manager.mu.Unlock()
-	for _, store := range manager.stores {
+	for _, store := range manager.registry.Load().stores {
 		if setter, ok := store.(interface{ SetHostName(string) }); ok {
 			setter.SetHostName(name)
 		}
@@ -148,7 +103,7 @@ func (manager *Manager) all() []*session {
 // may share one process, and some drivers do not run a local process at all.
 func (manager *Manager) AgentProcesses() map[int]string {
 	agents := make(map[int]string)
-	for _, store := range manager.stores {
+	for _, store := range manager.registry.Load().stores {
 		if processes, ok := store.(interface{ AgentProcesses() map[int]string }); ok {
 			maps.Copy(agents, processes.AgentProcesses())
 		}
@@ -160,7 +115,7 @@ func (manager *Manager) AgentProcesses() map[int]string {
 		current.mu.Unlock()
 		if ok {
 			if pid := peer.AgentPID(); pid > 0 {
-				agents[pid] = manager.drivers[kind].Info().Name
+				agents[pid] = manager.registry.Load().drivers[kind].Info().Name
 			}
 		}
 	}
@@ -168,16 +123,17 @@ func (manager *Manager) AgentProcesses() map[int]string {
 }
 
 func (manager *Manager) Snapshot() capri.Status {
+	registry := manager.registry.Load()
 	host := manager.hostStatus()
 	status := capri.Status{HostSnapshot: host}
 	counts := map[string]int{}
 	var roster []capri.SessionSnapshot
 	var pending []capri.PendingReq
 	var ready, busy bool
-	for _, store := range manager.stores {
+	for _, store := range registry.stores {
 		snapshot := store.Snapshot()
 		kind := store.Info().ID
-		if manager.defaultID == kind {
+		if registry.defaultID == kind {
 			status = snapshot
 		}
 		ready = ready || snapshot.Ready
@@ -192,8 +148,8 @@ func (manager *Manager) Snapshot() capri.Status {
 	status.HostID, status.HostName, status.HomeDir = host.HostID, host.HostName, host.HomeDir
 	status.Ready, status.Busy = ready, busy
 	status.Roster, status.PendingRequests = roster, pending
-	status.DefaultRuntimeID = manager.defaultID
-	if manager.defaultID == "" {
+	status.DefaultRuntimeID = registry.defaultID
+	if registry.defaultID == "" {
 		status.BootError = "未找到可用的 Agent，请配置运行时路径"
 	}
 	for _, current := range manager.all() {
@@ -207,8 +163,8 @@ func (manager *Manager) Snapshot() capri.Status {
 		status.Busy = status.Busy || row.Busy
 		status.Roster = append(status.Roster, row.Snapshot())
 	}
-	status.Runtimes = make([]capri.RuntimeInfo, 0, len(manager.drivers))
-	for _, driver := range manager.drivers {
+	status.Runtimes = make([]capri.RuntimeInfo, 0, len(registry.drivers))
+	for _, driver := range registry.drivers {
 		info := manager.runtimeInfo(driver)
 		info.RunningSessions = counts[info.ID]
 		status.Runtimes = append(status.Runtimes, info)
@@ -249,7 +205,7 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 	capabilities[capri.Compact] = info.Available && capabilities[capri.Compact]
 	capabilities[capri.Commands] = info.Available && capabilities[capri.Commands]
 	capabilities[capri.ClientResponseCap] = supportsClientResponse(driver, info)
-	if manager.archives[info.ID] != nil {
+	if info.Available && manager.registry.Load().archives[info.ID] != nil {
 		capabilities[capri.SessionArchive] = true
 	}
 	_, library := driver.(protocol.SessionLibrary)
@@ -288,11 +244,12 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	if closed {
 		return "", result, protocol.ErrConflict
 	}
+	registry := manager.registry.Load()
 	kind := cfg.RuntimeID
 	if kind == "" {
-		kind = manager.defaultID
+		kind = registry.defaultID
 	}
-	driver := manager.drivers[kind]
+	driver := registry.drivers[kind]
 	if driver == nil || !driver.Info().Available {
 		return "", result, fmt.Errorf("%w，运行时 %q 不可用", protocol.ErrUnsupported, kind)
 	}
@@ -392,7 +349,7 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 		current.stop()
 		return "", result, err
 	}
-	if archive := manager.archives[kind]; archive != nil {
+	if archive := registry.archives[kind]; archive != nil {
 		current.mu.Lock()
 		publicID := archive.ArchiveID(current.record.NativeID)
 		current.mu.Unlock()
@@ -580,19 +537,29 @@ func (manager *Manager) StartDrivers(ctx context.Context) {
 	if manager.closed || manager.stopDrivers != nil || ctx.Err() != nil {
 		return
 	}
-	ctx, manager.stopDrivers = context.WithCancel(ctx)
-	if len(manager.archives) > 0 {
+	manager.driverCtx, manager.stopDrivers = context.WithCancel(ctx)
+	registry := manager.registry.Load()
+	manager.startDriversLocked(registry.drivers, len(registry.archives) > 0)
+}
+
+func (manager *Manager) startDriversLocked(drivers map[string]protocol.Driver, startArchives bool) {
+	ctx := manager.driverCtx
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	if startArchives {
 		manager.driverTasks.Go(func() { manager.watchArchives(ctx) })
 	}
-	for kind, archive := range manager.archives {
-		if active, ok := archive.(protocol.ActiveArchive); ok {
+	for kind, driver := range drivers {
+		if !driver.Info().Available {
+			continue
+		}
+		if active, ok := driver.(protocol.ActiveArchive); ok {
 			if changes := active.ArchiveChanges(); changes != nil {
 				manager.driverTasks.Go(func() { manager.watchArchiveChanges(ctx, kind, active, changes) })
 			}
 		}
-	}
-	for _, driver := range manager.drivers {
-		if worker, ok := driver.(protocol.BackgroundDriver); ok && driver.Info().Available {
+		if worker, ok := driver.(protocol.BackgroundDriver); ok {
 			manager.driverTasks.Go(func() { worker.RunBackground(ctx) })
 		}
 	}
@@ -625,16 +592,36 @@ func (manager *Manager) Shutdown() {
 			current.stop()
 		})
 	}
-	for _, archive := range manager.archives {
+	for _, archive := range manager.registry.Load().archives {
 		group.Go(archive.CloseArchive)
 	}
-	for _, store := range manager.stores {
+	for _, store := range manager.registry.Load().stores {
 		store.Shutdown()
 	}
 	group.Wait()
 }
 
-func (manager *Manager) restore() {
+func (manager *Manager) initialSessions(drivers map[string]protocol.Driver) map[string]*session {
+	sessions := make(map[string]*session)
+	for kind, driver := range drivers {
+		native, ok := driver.(protocol.NativeHistory)
+		if _, store := driver.(protocol.SessionStore); store || !ok || !driver.Info().Available {
+			continue
+		}
+		for _, source := range native.Discover() {
+			if !strings.HasPrefix(source.ID, kind+"_") || filepath.Base(source.ID) != source.ID {
+				continue
+			}
+			record := Record{ID: source.ID, Runtime: kind, NativeID: source.NativeID, Cwd: source.Cwd, File: source.File,
+				StatsBytes: source.Limit, Persisted: true, Title: source.Title, Created: source.Created, Updated: source.Updated}
+			if _, err := os.Stat(filepath.Join(manager.dir, record.ID+".hidden")); !errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if sessions[record.ID] == nil {
+				sessions[record.ID] = manager.sessionFor(driver, record)
+			}
+		}
+	}
 	entries, err := os.ReadDir(manager.dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("读取会话目录失败 %v", err)
@@ -642,13 +629,14 @@ func (manager *Manager) restore() {
 	for _, entry := range entries {
 		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
 			record, err := readRecord(filepath.Join(manager.dir, entry.Name()))
-			if _, store := manager.drivers[record.Runtime].(protocol.SessionStore); store || err != nil || record.ID+".json" != entry.Name() || !strings.HasPrefix(record.ID, record.Runtime+"_") || manager.drivers[record.Runtime] == nil {
+			driver := drivers[record.Runtime]
+			if _, store := driver.(protocol.SessionStore); store || err != nil || record.ID+".json" != entry.Name() || !strings.HasPrefix(record.ID, record.Runtime+"_") || driver == nil {
 				continue
 			}
 			// Reuse discovery when possible. Sessions created outside the
 			// configured discovery directory are known by their exact path.
-			if metadata, ok := manager.drivers[record.Runtime].(protocol.NativeMetadata); ok {
-				if found := manager.sessions[record.ID]; found != nil && found.record.File == record.File && found.record.NativeID == record.NativeID {
+			if metadata, ok := driver.(protocol.NativeMetadata); ok {
+				if found := sessions[record.ID]; found != nil && found.record.File == record.File && found.record.NativeID == record.NativeID {
 					record.applyNative(found.record.Title, found.record.Updated, found.record.StatsBytes)
 				} else if source, err := metadata.Describe(record.source(0)); err == nil {
 					record.applyNative(source.Title, source.Updated, source.Limit)
@@ -656,7 +644,8 @@ func (manager *Manager) restore() {
 					continue
 				}
 			}
-			manager.sessions[record.ID] = manager.newSession(record)
+			sessions[record.ID] = manager.sessionFor(driver, record)
 		}
 	}
+	return sessions
 }

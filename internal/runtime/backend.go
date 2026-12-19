@@ -34,10 +34,11 @@ func (manager *Manager) reserved(id string) bool {
 		return false
 	}
 	prefix, suffix := id[:i], id[i+1:]
-	if manager.drivers[prefix] == nil {
+	driver := manager.registry.Load().drivers[prefix]
+	if driver == nil {
 		return false
 	}
-	_, store := manager.drivers[prefix].(protocol.SessionStore)
+	_, store := driver.(protocol.SessionStore)
 	_, err := hex.DecodeString(suffix)
 	return !store && err == nil
 }
@@ -60,7 +61,8 @@ func (manager *Manager) owner(id string, offline bool) (sessionOwner, error) {
 		return owner, missing
 	}
 	var unloaded bool
-	for _, store := range manager.stores {
+	registry := manager.registry.Load()
+	for _, store := range registry.stores {
 		live := store.HasSession(id)
 		if !live && !ownsHistory(store, id) {
 			continue
@@ -71,8 +73,8 @@ func (manager *Manager) owner(id string, offline bool) (sessionOwner, error) {
 		owner = sessionOwner{id: id, driver: store, records: store, store: store}
 		unloaded = !live
 	}
-	if owner.driver == nil && offline && manager.opaque != nil {
-		store := manager.opaque
+	if owner.driver == nil && offline && registry.opaque != nil {
+		store := registry.opaque
 		owner = sessionOwner{id: id, driver: store, records: store, store: store}
 	}
 	if owner.driver == nil || !offline && unloaded {
@@ -135,7 +137,7 @@ func ownsHistory(store protocol.SessionStore, id string) bool {
 }
 
 func (manager *Manager) storeClaims(id string) bool {
-	for _, store := range manager.stores {
+	for _, store := range manager.registry.Load().stores {
 		if store.HasSession(id) || ownsHistory(store, id) {
 			return true
 		}

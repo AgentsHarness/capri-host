@@ -15,6 +15,20 @@ func isolateConfig(t *testing.T) string {
 	return dir
 }
 
+func TestRuntimeCommands(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("CAPRI_CODEX_BIN", "")
+	t.Setenv("CAPRI_DSH_BIN", "")
+	if cfg := Load(); cfg.CodexBin != "codex" || cfg.DSHBin != "dsh" {
+		t.Fatalf("default commands = %q, %q", cfg.CodexBin, cfg.DSHBin)
+	}
+	t.Setenv("CAPRI_CODEX_BIN", "env-codex")
+	cfg := merge(File{CodexBin: "file-codex", DSHBin: "file-dsh"})
+	if cfg.CodexBin != "env-codex" || cfg.DSHBin != "file-dsh" {
+		t.Fatalf("configured commands = %q, %q", cfg.CodexBin, cfg.DSHBin)
+	}
+}
+
 func TestGrokProcessIdleTimeout(t *testing.T) {
 	isolateConfig(t)
 	t.Setenv("RESIDENT_CAP", "0")

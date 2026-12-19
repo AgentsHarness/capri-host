@@ -113,7 +113,7 @@ func (manager *Manager) collectIdle(ctx context.Context, defaultIdle time.Durati
 	changed := false
 	for kind, pool := range pools {
 		limit, timeout := len(pool), defaultIdle
-		if policy, ok := manager.drivers[kind].(protocol.IdlePolicy); ok {
+		if policy, ok := manager.registry.Load().drivers[kind].(protocol.IdlePolicy); ok {
 			limit, timeout = policy.IdleLimits()
 		}
 		if len(pool) > limit {
