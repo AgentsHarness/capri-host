@@ -16,6 +16,7 @@ import (
 // Accessed under peer.mu, including from the asynchronous notification reader.
 type codexState struct {
 	plan           *bool
+	noLiveReviewer bool
 	planItem       string
 	reasoning      map[codexReasoningKey]codexReasoningItem
 	reviewRoot     string
@@ -36,7 +37,13 @@ type codexState struct {
 
 func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 	method := "thread/start"
-	params := object{"cwd": cwd}
+	params := object{
+		"cwd": cwd,
+		"config": object{
+			"features.exec_permission_approvals": true,
+			"features.request_permissions_tool":  true,
+		},
+	}
 	codexThreadPolicy(params, connection.permission)
 	if connection.id != "" {
 		method = "thread/resume"

@@ -11,7 +11,8 @@ import { branch } from './harness_branch.mjs'
 import { catalog } from './harness_catalog.mjs'
 import { runShell } from './harness_tools.mjs'
 import { manage } from './harness_management.mjs'
-import { mount } from './harness_services.mjs'
+import { mount, scoped } from './harness_services.mjs'
+import { acpPresetContext, agentPresetOptions, loadWebPresets } from './harness_presets.mjs'
 import { registerAutomation } from './harness_automation.mjs'
 import { registerRecommendations, watchPresets } from './harness_extensions.mjs'
 import { registerMarketTool } from './harness_market.mjs'
@@ -21,6 +22,22 @@ import { registerQuestions } from './harness_questions.mjs'
 
 export const name = 'capri-acp'
 export const inject = ['loader', 'profileContext', 'agents', 'llm', 'sessionPersistence', 'sessions']
+
+async function acpModelRoutes(ctx, config) {
+  const catalogs = await Promise.all(ctx.llm.listProviders().map(provider =>
+    ctx.llm.listModels(provider.id).catch(() => [])))
+  const models = catalogs.flat()
+  const lookup = route => route && models.find(model => model.provider === route.provider && model.id === route.model)
+  const current = lookup(config)
+  const saved = lookup(ctx.get('agentDefaultModel')?.currentSelection())
+  const legacyDefault = config.provider === 'deepseek-official' && config.model === 'deepseek-v4-flash'
+  const session = legacyDefault && !current && saved
+    ? { provider: saved.provider, model: saved.id }
+    : { provider: config.provider, model: config.model }
+  const vision = [current, saved, ...models].find(model => model?.inputModalities?.includes('image'))
+  const handshake = vision ? { provider: vision.provider, model: vision.id } : session
+  return { session, handshake }
+}
 
 export async function apply(ctx, settings = {}) {
   const row = [...ctx.loader.entries()].find(entry => entry.options.id === 'acp')
@@ -32,6 +49,8 @@ export async function apply(ctx, settings = {}) {
   for (const [key, value] of Object.entries(config)) {
     if (typeof value?.__jsExpr === 'string') config[key] = row.evaluate(value.__jsExpr)
   }
+  const routes = await acpModelRoutes(ctx, config)
+  const bridge = { ...config, ...routes.handshake }
   const io = sdk.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
   const output = io.writable.getWriter()
   const send = frame => output.write({ jsonrpc: '2.0', ...frame })
@@ -48,8 +67,10 @@ export async function apply(ctx, settings = {}) {
       if (err.code !== 'MODULE_NOT_FOUND') ctx.logger.warn('DSH Auto review: ' + err.message)
     }
   }
+  await loadWebPresets(ctx)
   watchPresets(ctx)
-  const activate = settings.preview ? null : registerAutomation(ctx, config, send)
+  let creating
+  const activate = settings.preview ? null : registerAutomation(ctx, routes.session, send)
   const attaching = new Map()
   const describeApproval = watchApprovals(ctx)
   let PartialArguments
@@ -69,7 +90,14 @@ export async function apply(ctx, settings = {}) {
     transform(frame, controller) {
       if (handleQuestion(frame)) return
       const { method, params, id } = frame
-      if (activate && (method === 'session/new' || method === 'session/resume')) attaching.set(id, params.sessionId)
+      if (method === 'session/new') {
+        if (creating) return send({ id, error: { code: -32603, message: 'DSH 正在创建会话' } })
+        creating = { id, agentPreset: params._meta?.agentPreset }
+      }
+      if (method === 'session/new' || method === 'session/resume') {
+        Object.assign(bridge, routes.session)
+        if (activate) attaching.set(id, params.sessionId)
+      }
       if (method === 'session/cancel' || method === 'session/close') active.get(params.sessionId)?.controller.abort()
       const input = method === 'session/prompt' && commandInput(ctx, params)
       if (!input && !method?.startsWith('_capri/')) return controller.enqueue(frame)
@@ -81,13 +109,21 @@ export async function apply(ctx, settings = {}) {
     },
   }))
   const writable = new WritableStream({ async write(frame) {
+    if (creating && frame.id === creating.id && !frame.method) {
+      creating = undefined
+      if (frame.result?.sessionId) {
+        const agent = ctx.agents.get(frame.result.sessionId)
+        const agentPreset = agent && ctx.get('agentPresets').composedPreset(agent.ctx)
+        frame.result._meta = { ...frame.result._meta, agentPreset }
+      }
+    }
     const projected = projectAssistant(describeApproval(frame))
     if (projected) await send(projected)
     if (!attaching.has(frame.id)) return
     const id = attaching.get(frame.id) ?? frame.result?.sessionId
     attaching.delete(frame.id)
     if (!frame.error && id) {
-      void activate(id).catch(error => ctx.logger.warn('DSH schedule: ' + error.message))
+      void activate().catch(error => ctx.logger.warn('DSH schedule: ' + error.message))
       const agent = ctx.agents.get(id)
       if (agent) {
         void registerDeliverables(ctx, agent).catch(error => ctx.logger.warn('DSH deliverables: ' + error.message))
@@ -96,7 +132,8 @@ export async function apply(ctx, settings = {}) {
       }
     }
   } })
-  acp.apply(ctx, { ...config, stream: { readable, writable } })
+  bridge.stream = { readable, writable }
+  acp.apply(acpPresetContext(ctx, () => creating?.agentPreset), bridge)
 }
 
 // ACP requests carry only a call id. Include the native reason and operation
@@ -179,7 +216,8 @@ async function dispatch(ctx, method, params, input, active, send, steer, activat
   switch (method) {
     case '_capri/modes': {
       const permissions = ctx.get('permissionPresets')
-      const plan = ctx.get('planMode')
+      const plan = scoped(ctx, agent, 'planMode')
+      const presets = ctx.get('agentPresets')
       if (params.plan !== undefined && !plan) throw new Error('当前会话未开启计划服务')
       if (params.permission) {
         if (!permissions.catalog().options.some(option => option.value === params.permission)) throw new Error('未知的权限预设')
@@ -190,6 +228,8 @@ async function dispatch(ctx, method, params, input, active, send, steer, activat
       if (params.permission || params.plan !== undefined) await ctx.sessions.flush(agent.session)
       const state = plan?.get(agent)
       return {
+        agentPreset: presets.composedPreset(agent.ctx),
+        agentPresets: activate ? undefined : await agentPresetOptions(presets),
         permission: permissions.current(agent.session),
         options: permissions.catalog().options.map(option => {
           const spec = permissions.resolve(option.value)

@@ -2,10 +2,13 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-host/internal/runtime"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -48,6 +51,42 @@ func TestCodexPermissionSurvivesReopenAndRestart(t *testing.T) {
 	}
 	check("auto", nil)
 	check("read-only", &capri.ModePatch{Permission: "read-only"})
+}
+
+func TestCodexLiveReviewerRequiresConfirmation(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := &Driver{Kind: "codex", Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=codex"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	opened, _, err := driver.Open(ctx, protocol.OpenOptions{ID: "test", Cwd: t.TempDir()}, protocol.Sink{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	connection := opened.(*peer)
+	for _, test := range []struct {
+		turn string
+		want error
+	}{
+		{"expired", protocol.ErrConflict},
+		{"legacy", protocol.ErrUnsupported},
+	} {
+		connection.codexTurnStarted(test.turn)
+		if _, err := connection.SetLivePermission(ctx, "auto"); !errors.Is(err, test.want) {
+			t.Fatal(test.turn, err)
+		}
+		state, err := connection.Modes(ctx, capri.ModePatch{})
+		if err != nil || state.Permission != "workspace-write" || connection.ModeOverrides().Permission != "workspace-write" {
+			t.Fatal("unconfirmed permission became effective", state, err)
+		}
+		available := slices.ContainsFunc(state.Options, func(option capri.ModeOption) bool { return option.DuringTurn })
+		if available != (test.turn == "expired") {
+			t.Fatal("unexpected live availability", test.turn, state)
+		}
+	}
 }
 
 func TestCodexTurnPolicy(t *testing.T) {

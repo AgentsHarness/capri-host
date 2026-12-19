@@ -30,6 +30,7 @@ type session struct {
 	archiveRevision uint64
 	archiveRead     chan struct{}
 	archiveData     *archiveSnapshot
+	verifiedReplica os.FileInfo
 	archiveUpdated  int64
 	archiveStale    bool
 	liveBase        int64
@@ -69,9 +70,17 @@ type session struct {
 func (manager *Manager) newSession(record Record) *session {
 	driver := manager.drivers[record.Runtime]
 	native, _ := driver.(protocol.NativeHistory)
-	return &session{manager: manager, driver: driver, record: record, nativeHistory: native,
+	current := &session{manager: manager, driver: driver, record: record, nativeHistory: native,
 		hosted: queueCapabilities(driver)[capri.HostQueue],
 		seen:   map[string]bool{}, pending: map[string]dialog{}}
+	if _, ok := driver.(protocol.SessionArchive); ok && !record.NativeReplay {
+		_, err := os.Lstat(current.path(".jsonl"))
+		if errors.Is(err, os.ErrNotExist) {
+			current.record.NativeReplay = true
+			current.record.Persisted = record.Persisted || record.Updated != record.Created
+		}
+	}
+	return current
 }
 
 func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool) {
@@ -91,6 +100,10 @@ func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool
 }
 
 func (current *session) open(ctx context.Context) error {
+	return current.openWithPreset(ctx, "")
+}
+
+func (current *session) openWithPreset(ctx context.Context, agentPreset string) error {
 	if err := current.refreshIdleHistory(); err != nil {
 		return err
 	}
@@ -123,13 +136,14 @@ func (current *session) open(ctx context.Context) error {
 		WithdrawInteraction: func(nativeID string) { current.withdrawInteraction(generation, nativeID) },
 	}
 	options := record.options()
+	options.AgentPreset = agentPreset
 	peer, result, err := driver.Open(deadline, options, sink)
 	// A new Codex thread lives only in app-server until its first write.
 	// Recreate a lost draft only on that specific rejection, never on a
 	// generic read failure or for a session with native or local history.
 	replacingDraft := false
 	if errors.Is(err, protocol.ErrNoRollout) && peer == nil && record.NativeID != "" &&
-		!record.NativeReplay && !record.Persisted && record.File == "" && record.Title == "" && record.Updated == record.Created {
+		!record.Persisted && record.File == "" && record.Title == "" && record.Updated == record.Created {
 		if _, statErr := os.Lstat(current.path(".jsonl")); errors.Is(statErr, os.ErrNotExist) {
 			replacingDraft = true
 			options.NativeID = ""
@@ -248,6 +262,9 @@ func (current *session) queueChanged() {
 
 func (current *session) begin(prompt protocol.Prompt) {
 	current.beginReplay()
+	if current.record.NativeReplay {
+		current.record.Persisted = true
+	}
 	current.active = &prompt
 	current.firstToken = false
 	current.started = time.Now().UnixMilli()

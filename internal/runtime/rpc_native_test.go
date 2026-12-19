@@ -163,6 +163,9 @@ func TestNativeRPCSession(t *testing.T) {
 			}
 			if kind == "dsh" {
 				selection, deny = `["capri-test","beta"]`, "reject-once"
+				if catalog.CurrentModelID != `["capri-test","alpha"]` || host.CheckInput(ctx, id, blocks) == nil {
+					t.Fatal("expected the text-only default before switching models", catalog)
+				}
 				if catalog.SupportsImages == nil || !*catalog.SupportsImages {
 					t.Fatal("image handshake failed")
 				}
@@ -311,6 +314,31 @@ func TestNativeRPCSession(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("missing model request on cancellation turn")
 			}
+			target := capri.RuntimeModesRequest{RuntimeID: kind, SessionID: id}
+			if _, err := host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: "auto", Plan: new(true)}); !errors.Is(err, protocol.ErrBusy) {
+				t.Fatal("live permission change also accepted a plan patch", err)
+			}
+			if kind == "codex" {
+				if _, err := host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: "read-only"}); !errors.Is(err, protocol.ErrBusy) {
+					t.Fatal("live sandbox change", err)
+				}
+			}
+			modes, err := host.RuntimeModes(ctx, target, nil)
+			if err != nil || modes.Permission != "workspace-write" {
+				t.Fatal(modes, err)
+			}
+			for _, option := range modes.Options {
+				want := kind == "dsh" || option.Value == "auto" || option.Value == "workspace-write"
+				if option.DuringTurn != want {
+					t.Fatal("unexpected live permission option", option)
+				}
+			}
+			for _, permission := range []string{"auto", "workspace-write"} {
+				modes, err = host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: permission})
+				if err != nil || modes.Permission != permission || !host.SessionStateOf(id).Busy {
+					t.Fatal("live permission switch", permission, modes, err)
+				}
+			}
 			var reader *Manager
 			var thread string
 			if kind == "codex" {
@@ -401,11 +429,13 @@ enabled = false
         baseURL: %s/v1
         models:
           - id: alpha
-            input: [text, image]
+            input: [text]
           - id: beta
             input: [text, image]
             reasoningEfforts: {low: low, high: high}
 - id: acp
+  config: {provider: deepseek-official, model: deepseek-v4-flash}
+- id: agent-default-model
   config: {provider: capri-test, model: alpha}
 - id: llm-deepseek
   disabled: true

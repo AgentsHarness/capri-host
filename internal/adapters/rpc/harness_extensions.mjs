@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { dataOnly, isAccount, moduleFor, mount, recordedPreset, required, scoped, service } from './harness_services.mjs'
 import { cordis, market } from './harness_market.mjs'
 import { presetScheduled } from './harness_automation.mjs'
+import { defaultPreset, presetModule, presetRoster } from './harness_presets.mjs'
 
 export async function registerRecommendations(ctx) {
   if (!ctx.get('actionCards')) await mount(ctx, 'dsh-action-cards')
@@ -83,13 +84,11 @@ export async function plugins(ctx, agent, input, write) {
   }
 }
 
-const presetModule = '@deepseek-ai/dsh-agent-preset'
-
 export function watchPresets(ctx) {
   ctx.on('agent/created', async ({ agent }) => {
     const presets = ctx.get('agentPresets')
     if (!presets || agent.session.header.origin === 'subagent' || presets.composedPreset(agent.ctx)) return
-    const id = presets.presetForSession(agent.session) ?? agent.session.header.agentPreset ?? presets.defaultId
+    const id = presets.presetForSession(agent.session) ?? agent.session.header.agentPreset ?? defaultPreset(presets)
     if (!id) return
     await presets.mount(agent.ctx, id)
   })
@@ -98,12 +97,12 @@ export function watchPresets(ctx) {
 export async function presets(ctx, agent, input, write) {
   const api = service(ctx, 'agentPresets')
   const editor = service(ctx, 'configEditor')
-  if (!write && input.action === 'list') return { active: await api.remoteComposedPreset(agent), ...await api.remoteExportList() }
+  if (!write && input.action === 'list') return { active: await api.remoteComposedPreset(agent), presets: await presetRoster(api) }
   if (write && input.action === 'reset') return service(ctx, 'settings').mutate('agent-preset-registry', [{ op: 'unset', path: ['selectedDefault'] }])
   const id = required(input.id, '预设 ID')
   if (!/^[a-z0-9_-]+$/i.test(id)) throw new Error('预设名称仅支持字母、数字、下划线和连字符')
   if (!write && input.action === 'read') {
-    const entry = editor.entries().find(row => row.options.name === presetModule && row.options.config?.id === id)
+    const entry = [...ctx.loader.entries()].find(row => row.options.name === presetModule && row.options.config?.id === id)
     if (!entry) throw new Error('未找到预设配置')
     return entry.options.config
   }
@@ -122,7 +121,7 @@ export async function presets(ctx, agent, input, write) {
   const rowId = 'capri-preset-' + id
   const existing = editor.entries().find(row => row.options.name === presetModule && row.options.id === rowId)
   if (input.action === 'remove') {
-    if (!existing || api.defaultId === id || api.composedPreset(agent.ctx) === id) throw new Error('请选用其他预设后再移除此自定义预设')
+    if (!existing || defaultPreset(api) === id || api.composedPreset(agent.ctx) === id) throw new Error('请选用其他预设后再移除此自定义预设')
     for (const { header } of await service(ctx, 'sessionQuery').listSessions()) {
       if (await recordedPreset(ctx, header.id) === id) throw new Error('仍有会话使用此预设，无法移除')
     }

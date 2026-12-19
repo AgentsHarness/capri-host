@@ -83,7 +83,7 @@ func (driver *Driver) previewDSH(ctx context.Context) (capri.ModelCatalog, error
 	}
 	defer client.Close()
 	probe := peer{driver: driver, client: client, images: images}
-	if err := probe.openDSH(ctx, dir); err != nil {
+	if err := probe.openDSH(ctx, dir, ""); err != nil {
 		return capri.ModelCatalog{}, err
 	}
 	catalog, err := probe.currentDSHModels(ctx)

@@ -127,13 +127,17 @@ func (connection *peer) dshTool(update object) {
 		}
 		connection.startTool(tool, strings.Join(parts, "\n"))
 	}
+	setDSHToolOutput(tool, out)
+	connection.sink.Emit(protocol.Event{Type: kind, Tool: tool})
+}
+
+func setDSHToolOutput(tool *protocol.Tool, out object) {
 	if tool.Status == "completed" && tool.Title == "bash" {
 		dshExit(tool, out)
 	}
 	if len(out) > 0 {
 		tool.RawOutput = out
 	}
-	connection.sink.Emit(protocol.Event{Type: kind, Tool: tool})
 }
 
 // DSH reports a successful tool invocation even when its command failed.
@@ -251,6 +255,21 @@ func (connection *peer) codexTool(item object, completed bool, turnID string) {
 		return
 	}
 	out := object{}
+	approval := codexToolDetails(tool, item, completed, turnID, out)
+	event := protocol.Event{Type: protocol.ToolCall, Tool: tool}
+	if !completed {
+		connection.startTool(tool, approval)
+	} else {
+		event.Type = protocol.ToolUpdate
+		connection.updateTool(tool, out)
+		if len(out) > 0 {
+			tool.RawOutput = out
+		}
+	}
+	connection.sink.Emit(event)
+}
+
+func codexToolDetails(tool *protocol.Tool, item object, completed bool, turnID string, out object) string {
 	approval := ""
 	switch tool.Kind {
 	case "execute":
@@ -271,11 +290,7 @@ func (connection *peer) codexTool(item object, completed bool, turnID string) {
 			setCodexToolOutput(tool, item, turnID)
 		}
 	}
-	event := protocol.Event{Type: protocol.ToolCall, Tool: tool}
-	if !completed {
-		connection.startTool(tool, approval)
-	} else {
-		event.Type = protocol.ToolUpdate
+	if completed {
 		tool.Status = codexToolStatus(item)
 		if item["status"] == "declined" {
 			out["declined"] = true
@@ -283,12 +298,8 @@ func (connection *peer) codexTool(item object, completed bool, turnID string) {
 		if (tool.Kind == "execute" || tool.Kind == "edit") && item["durationMs"] != nil {
 			out["durationMs"] = item["durationMs"]
 		}
-		connection.updateTool(tool, out)
-		if len(out) > 0 {
-			tool.RawOutput = out
-		}
 	}
-	connection.sink.Emit(event)
+	return approval
 }
 
 // Codex sends a complete body for adds/deletes and unified hunks for updates.

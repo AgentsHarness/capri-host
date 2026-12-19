@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
+import { scoped } from './harness_services.mjs'
 
 // A DSH turn can contain injected notices, goal continuations and several
 // user messages. Like replay, use the first real user message per turn.
@@ -42,7 +43,7 @@ export async function branch(ctx, agent, params) {
   if (at === undefined) throw new Error('未找到分支位置')
   const permissions = ctx.get('permissionPresets')
   const permission = permissions.current(session)
-  const plan = ctx.get('planMode')
+  const plan = scoped(ctx, agent, 'planMode')
   const mode = plan?.get(agent)
   const model = agent.model.current()
   if (!model || !permissions.catalog().options.some(option => option.value === permission)) {

@@ -136,12 +136,11 @@ export function registerAutomation(ctx, config, send) {
     })
   })
   let starting
-  ensureSchedule = async id => {
+  ensureSchedule = async () => {
     if (!starting) starting = (async () => {
       if (!scheduleScope.get('schedule')) await mount(scheduleScope, 'dsh-schedule')
     })().catch(error => { starting = undefined; throw error })
     await starting
-    if (id && !ctx.get('tools').get('schedule_create', ctx.agents.get(id))) await mount(scheduleScope, 'dsh-tool-schedule')
     update()
     await changes
     return service(scheduleScope, 'schedule')
@@ -187,10 +186,10 @@ export async function presetScheduled(id) {
 }
 
 export async function schedule(ctx, agent, input, write) {
-  const api = await ensureSchedule(agent.id)
+  const api = await ensureSchedule()
   const result = await scheduleOperation(ctx, agent, api, input, write)
   // Publish the updated lease before acknowledging a change to the Host.
-  if (write) await ensureSchedule(agent.id)
+  if (write) await ensureSchedule()
   return result
 }
 

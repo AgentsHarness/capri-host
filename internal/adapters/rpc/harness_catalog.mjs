@@ -1,6 +1,7 @@
 import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isAccount, moduleFor, scoped as service } from './harness_services.mjs'
+import { presetModule, presetRoster } from './harness_presets.mjs'
 import { runTool } from './harness_tools.mjs'
 
 async function plugins(ctx) {
@@ -23,24 +24,29 @@ async function plugins(ctx) {
 async function agents(ctx, agent) {
   const registry = ctx.get('agentPresets')
   const rows = []
+  const active = registry?.composedPreset(agent.ctx)
   if (registry) {
-    const active = await registry.remoteComposedPreset(agent)
-    const { presets } = await registry.remoteExportList()
-    for (const preset of presets) {
+    for (const preset of await presetRoster(registry)) {
       rows.push({
         name: preset.id, description: [preset.name, preset.description, preset.broken].filter(Boolean).join(' · '),
         scope: 'preset', isDefault: preset.isDefault, enabled: !preset.broken, active: preset.id === active,
       })
     }
   }
-  // ACP profiles can supply delegation tools even without a preset registry.
   const tools = service(ctx, agent, 'tools')
-  for (const entry of ctx.loader.entries()) {
-    if (entry.disabled || entry.options.name !== '@deepseek-ai/dsh-tool-subagent') continue
-    const { provider, toolName } = entry.options.config ?? {}
-    if (!provider || !toolName || !ctx.get('subagents')?.getProvider(provider)) continue
+  function addDelegation(row) {
+    if (row.group && Array.isArray(row.config)) return row.config.forEach(addDelegation)
+    if (row.name !== '@deepseek-ai/dsh-tool-subagent') return
+    const { provider, toolName = 'subagent' } = row.config ?? {}
+    if (!provider || !ctx.get('subagents')?.getProvider(provider)) return
     const definition = tools?.get(toolName, agent)
     if (definition) rows.push({ name: provider, scope: 'delegation', toolName, description: definition.description, enabled: true })
+  }
+  for (const entry of ctx.loader.entries()) {
+    if (entry.disabled) continue
+    const row = entry.options
+    if (row.name === presetModule && row.config?.id === active) row.config.plugins.forEach(addDelegation)
+    else if (!row.group) addDelegation(row)
   }
   return rows
 }

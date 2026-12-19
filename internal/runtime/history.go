@@ -114,7 +114,20 @@ func (current *session) saveLocked() error {
 		current.indexPending = false
 		return nil
 	}
-	return os.Rename(file.Name(), current.path(".json"))
+	if err := os.Rename(file.Name(), current.path(".json")); err != nil {
+		return err
+	}
+	if verified := current.verifiedReplica; verified != nil {
+		current.verifiedReplica = nil
+		path := current.path(".jsonl")
+		info, err := os.Lstat(path)
+		if err == nil && os.SameFile(verified, info) && verified.Size() == info.Size() && verified.ModTime().Equal(info.ModTime()) {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				log.Printf("清理旧会话副本失败 %v", err)
+			}
+		}
+	}
+	return nil
 }
 
 func (current *session) envelope(update map[string]any, stamp int64) map[string]any {
@@ -134,7 +147,7 @@ func (current *session) envelope(update map[string]any, stamp int64) map[string]
 }
 
 func (current *session) appendUpdate(update map[string]any, stamp int64) {
-	if current.nativeHistory != nil || current.record.NativeReplay {
+	if _, archive := current.driver.(protocol.SessionArchive); current.nativeHistory != nil || archive || current.record.NativeReplay {
 		if current.active != nil || !current.compactAt.IsZero() || current.manual != nil {
 			if err := json.NewEncoder(&current.liveUpdates).Encode(current.envelope(update, stamp)); err != nil {
 				log.Printf("缓存实时会话事件失败 %v", err)
@@ -194,7 +207,11 @@ func (current *session) flush() {
 
 func (current *session) history(ctx context.Context) ([]map[string]any, error) {
 	if err := current.lockReplay(ctx); err != nil {
-		return nil, err
+		current.mu.Lock()
+		if current.record.NativeReplay || current.closed || ctx.Err() != nil {
+			current.mu.Unlock()
+			return nil, err
+		}
 	}
 	record := current.record
 	var pending map[string]any

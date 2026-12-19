@@ -178,7 +178,7 @@ func harnessOperation(name string) catalogHandler {
 		case "settings/read", "settings/manage", "plugins/inspect", "plugins/manage", "agents/inspect", "agents/manage", "hosts/read", "hosts/manage":
 			value = stdio.RedactConfig(value)
 		}
-		if name == "settings/manage" {
+		if name == "settings/manage" || name == "agents/manage" && actionName(input) != "select" {
 			p.driver.previewMu.Lock()
 			p.driver.previewAt = time.Time{}
 			p.driver.previewMu.Unlock()

@@ -111,6 +111,11 @@ func (connection *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri
 		if state.Plan != nil && connection.codex.plan != nil {
 			*state.Plan = *connection.codex.plan
 		}
+		if connection.turn != "" && !connection.codex.noLiveReviewer && codexReviewerPreset(state.Permission) {
+			for index, option := range state.Options {
+				state.Options[index].DuringTurn = codexReviewerPreset(option.Value)
+			}
+		}
 		return state, nil
 	}
 	args := object{"sessionId": connection.id}
@@ -131,6 +136,51 @@ func (connection *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri
 	if state.Permission == "" || len(state.Options) == 0 {
 		return state, errors.New("运行时未返回权限预设")
 	}
+	for index := range state.Options {
+		state.Options[index].DuringTurn = connection.driver.Kind == "dsh"
+	}
+	return state, nil
+}
+
+func codexReviewerPreset(permission string) bool {
+	return permission == defaultCodexPermission || permission == "auto"
+}
+
+func (connection *peer) SetLivePermission(ctx context.Context, permission string) (capri.RuntimeModes, error) {
+	if connection.driver.Kind == "dsh" {
+		return connection.Modes(ctx, capri.ModePatch{Permission: permission})
+	}
+	if connection.driver.Kind != "codex" || !codexReviewerPreset(permission) {
+		return capri.RuntimeModes{}, protocol.ErrBusy
+	}
+	connection.mu.Lock()
+	turn := connection.turn
+	connection.mu.Unlock()
+	state, err := connection.Modes(ctx, capri.ModePatch{})
+	if err != nil {
+		return state, err
+	}
+	if turn == "" || !slices.ContainsFunc(state.Options, func(option capri.ModeOption) bool {
+		return option.Value == permission && option.DuringTurn
+	}) {
+		return state, protocol.ErrBusy
+	}
+	params := object{"threadId": connection.id, "turnId": turn, "approvalsReviewer": codexReviewer(permission)}
+	result, err := call(connection.client, ctx, "turn/settings/update", params)
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	if err != nil {
+		var rejection *stdio.Rejection
+		if errors.As(err, &rejection) && (rejection.Code == -32601 || rejection.Code == -32602) {
+			connection.codex.noLiveReviewer = true
+			return state, protocol.ErrUnsupported
+		}
+		return state, err
+	}
+	if result["status"] != "applied" {
+		return state, protocol.ErrConflict
+	}
+	connection.permission, state.Permission = permission, permission
 	return state, nil
 }
 
@@ -142,12 +192,17 @@ func decodeResult(result object, dst any) error {
 	return json.Unmarshal(data, dst)
 }
 
+func codexReviewer(permission string) string {
+	if permission == "auto" {
+		return "auto_review"
+	}
+	return "user"
+}
+
 func codexApproval(params object, permission string) (sandbox, policy string) {
 	params["approvalPolicy"] = "on-request"
-	params["approvalsReviewer"] = "user"
+	params["approvalsReviewer"] = codexReviewer(permission)
 	switch permission {
-	case "auto":
-		params["approvalsReviewer"] = "auto_review"
 	case "read-only":
 		return permission, "readOnly"
 	case "danger-full-access":

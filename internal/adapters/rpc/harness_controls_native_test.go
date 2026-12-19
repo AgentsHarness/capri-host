@@ -12,6 +12,63 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+func TestNativeHarnessDraftPresets(t *testing.T) {
+	driver, dir := nativeRPCDriver(t, "dsh")
+	standard := newExtensionFixture(t, driver, dir)
+	host, ctx := standard.host, standard.ctx
+	modes := func(id string) capri.RuntimeModes {
+		t.Helper()
+		state, err := host.RuntimeModes(ctx, capri.RuntimeModesRequest{RuntimeID: "dsh", SessionID: id}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	preview := modes("")
+	if preview.AgentPreset != "standard" || modes(standard.target.SessionID).AgentPreset != preview.AgentPreset {
+		t.Fatal("unexpected default preset", preview)
+	}
+	create := func(preset string) string {
+		t.Helper()
+		id, err := host.CreateSession(ctx, capri.SessionConfig{Cwd: dir, RuntimeID: "dsh", AgentPreset: preset})
+		if err != nil {
+			t.Fatal(preset, err)
+		}
+		return id
+	}
+	for _, preset := range []string{"standard", "chat", "ptc", "minimal", "cordis"} {
+		index := slices.IndexFunc(preview.AgentPresets, func(row capri.AgentPresetOption) bool { return row.ID == preset })
+		if index < 0 {
+			t.Fatalf("missing %s in draft options: %+v", preset, preview.AgentPresets)
+		}
+		id := create(preset)
+		state := modes(id)
+		plan := preset != "chat" && preset != "minimal"
+		if state.AgentPreset != preset || (state.Plan != nil) != plan || preview.AgentPresets[index].SupportsPlan != plan {
+			t.Fatalf("%s: live and draft compositions disagree: %+v", preset, state)
+		}
+		if preset == "chat" {
+			chat := *standard
+			chat.target.SessionID = id
+			const fileTool = `{"action":"read","name":"read"}`
+			chat.reject("tools/read", fileTool)
+			standard.call("tools/read", fileTool)
+			if _, err := host.CloseSession(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if restored := modes(id); restored.AgentPreset != "chat" || restored.Plan != nil {
+				t.Fatalf("lost preset before the first turn: %+v", restored)
+			}
+		}
+	}
+	if _, err := host.CreateSession(ctx, capri.SessionConfig{Cwd: dir, RuntimeID: "dsh", AgentPreset: "missing"}); err == nil {
+		t.Fatal("unknown preset accepted")
+	}
+	if state := modes(create("")); state.AgentPreset != "standard" || state.Permission != preview.Permission {
+		t.Fatal("a draft choice affected another session", state)
+	}
+}
+
 func TestNativeHarnessAutoReview(t *testing.T) {
 	driver, dir := nativeRPCDriver(t, "dsh")
 	f := newExtensionFixture(t, driver, dir)

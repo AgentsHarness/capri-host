@@ -18,10 +18,12 @@ import (
 
 type archiveFixture struct {
 	testDriver
-	items   []protocol.DiscoveredSession
-	failure error
-	scans   atomic.Int32
-	reads   atomic.Int32
+	items     []protocol.DiscoveredSession
+	failure   error
+	scans     atomic.Int32
+	reads     atomic.Int32
+	replayErr error
+	rows      []map[string]any
 }
 
 func (d *archiveFixture) ArchiveID(id string) string {
@@ -38,7 +40,138 @@ func (d *archiveFixture) row(id, cwd, title string) protocol.DiscoveredSession {
 }
 func (d *archiveFixture) Replay(_ context.Context, source protocol.HistorySource) ([]map[string]any, error) {
 	d.reads.Add(1)
+	if d.replayErr != nil {
+		return nil, d.replayErr
+	}
+	if d.rows != nil {
+		return d.rows, nil
+	}
 	return []map[string]any{{"method": "session/update", "params": map[string]any{"sessionId": source.ID, "_meta": map[string]any{"promptId": "old"}, "update": map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "older"}}}}}, nil
+}
+
+func TestArchiveHostCreatedSession(t *testing.T) {
+	for _, kind := range []string{"codex", "dsh"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			driver := &archiveFixture{testDriver: testDriver{kind: kind}}
+			host := newTestManager(dir, driver)
+			id := createForTest(t, host, kind, dir)
+			host.Shutdown()
+			host = newTestManager(dir, driver)
+			host.mergeArchive(kind, driver, nil, time.Now().UnixMilli()+1)
+			page, err := host.SessionUpdates(t.Context(), id, dir)
+			if err != nil || len(page.Updates) != 0 || driver.reads.Load() != 0 {
+				t.Fatal("draft required native storage", page, err)
+			}
+			sendForTest(t, host, id, "private input")
+			peer := driver.get(id)
+			peer.emit(protocol.Event{Type: protocol.Text, Text: "streaming"})
+			page, err = host.SessionUpdates(t.Context(), id, dir)
+			if err != nil || !slices.Equal(page.PromptPreviews, []string{"private input"}) || len(page.Updates) != 2 || driver.reads.Load() != 0 {
+				t.Fatal("first turn was not pinned", page, err)
+			}
+			peer.emit(protocol.Event{Type: protocol.Done})
+			record, err := readRecord(filepath.Join(host.dir, id+".json"))
+			if err != nil || !record.NativeReplay || !record.Persisted || record.Title != "" {
+				t.Fatal(record, err)
+			}
+			if _, err := os.Stat(filepath.Join(host.dir, id+".jsonl")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("duplicated the native transcript", err)
+			}
+			host.Shutdown()
+			restored := newTestManager(dir, driver)
+			defer restored.Shutdown()
+			page, err = restored.SessionUpdates(t.Context(), id, dir)
+			if err != nil || !slices.Equal(page.PromptPreviews, []string{"older"}) || driver.reads.Load() != 1 {
+				t.Fatal("restart did not replay native history", page, err)
+			}
+		})
+	}
+}
+
+func TestArchiveLegacyTranscript(t *testing.T) {
+	dir := t.TempDir()
+	old := &testDriver{kind: "codex"}
+	host := newTestManager(dir, old)
+	id := createForTest(t, host, old.kind, dir)
+	sendForTest(t, host, id, "local")
+	old.get(id).emit(protocol.Event{Type: protocol.Done})
+	host.Shutdown()
+	path := filepath.Join(host.dir, id+".jsonl")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := &archiveFixture{testDriver: testDriver{kind: old.kind}, replayErr: errors.New("unavailable")}
+	restored := newTestManager(dir, driver)
+	defer restored.Shutdown()
+	row := driver.row("shared-native-id", dir, "native title")
+	row.Updated = time.Now().UnixMilli() + 100
+	restored.mergeArchive(driver.kind, driver, []protocol.DiscoveredSession{row}, 0)
+	page, err := restored.SessionUpdates(t.Context(), id, dir)
+	if err != nil || !slices.Equal(page.PromptPreviews, []string{"local"}) {
+		t.Fatal("lost the legacy fallback", page, err)
+	}
+	driver.replayErr = nil
+	sendForTest(t, restored, id, "next")
+	page, err = restored.SessionUpdates(t.Context(), id, dir)
+	if err != nil || !slices.Equal(page.PromptPreviews, []string{"older", "next"}) {
+		t.Fatal("did not switch to native replay", page, err)
+	}
+	driver.get(id).emit(protocol.Event{Type: protocol.Done})
+	if after, err := os.Stat(path); err != nil || after.Size() != before.Size() {
+		t.Fatal("changed legacy history", err)
+	}
+}
+
+func TestArchiveVerifiedMigration(t *testing.T) {
+	for _, mode := range []string{"complete", "partial", "changed", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			old := &testDriver{kind: "dsh"}
+			host := newTestManager(dir, old)
+			id := createForTest(t, host, old.kind, dir)
+			sendForTest(t, host, id, "original")
+			old.get(id).emit(protocol.Event{Type: protocol.Text, Text: "answer"})
+			old.get(id).emit(protocol.Event{Type: protocol.Done})
+			current, _ := host.lookup(id)
+			rows, err := current.history(t.Context())
+			host.Shutdown()
+			if err != nil || len(rows) != 3 {
+				t.Fatal(rows, err)
+			}
+			switch mode {
+			case "partial":
+				rows = rows[:1]
+			case "changed":
+				update := rows[1]["params"].(map[string]any)["update"].(map[string]any)
+				update["content"] = map[string]any{"type": "text", "text": "different"}
+			case "empty":
+				rows = rows[:0]
+			}
+			driver := &archiveFixture{testDriver: testDriver{kind: old.kind}, rows: rows}
+			restored := newTestManager(dir, driver)
+			defer restored.Shutdown()
+			page, err := restored.SessionUpdates(t.Context(), id, dir)
+			if err != nil || !slices.Equal(page.PromptPreviews, []string{"original"}) {
+				t.Fatal(page, err)
+			}
+			_, err = os.Stat(current.path(".jsonl"))
+			if mode != "complete" {
+				if err != nil {
+					t.Fatal("discarded unverified history", err)
+				}
+				return
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("retained verified duplicate", err)
+			}
+			record, err := readRecord(current.path(".json"))
+			if err != nil || !record.NativeReplay || !record.Persisted || record.Title != "" {
+				t.Fatal(record, err)
+			}
+		})
+	}
 }
 
 func TestArchiveSnapshotAndConcurrentLists(t *testing.T) {

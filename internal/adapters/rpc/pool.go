@@ -75,7 +75,7 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 	if driver.Kind == "dsh" {
 		name = "DeepSeek Harness"
 		for _, key := range []string{
-			capri.ImageHandshake, capri.Commands, capri.NativeGoalCommand,
+			capri.ImageHandshake, capri.Commands, capri.NativeGoalCommand, capri.AgentPresets,
 			capri.TaskList, capri.TaskOutput, capri.TaskKill, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage,
 			capri.LiteralSlashPadding, capri.DSHSkills, capri.DSHTeam, capri.DSHTeamManage,
 		} {
@@ -217,7 +217,7 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 			err = connection.openCodex(ctx, record.Cwd)
 		}
 	} else {
-		err = connection.openDSH(ctx, record.Cwd)
+		err = connection.openDSH(ctx, record.Cwd, record.AgentPreset)
 	}
 	if err == nil && (connection.id == "" || record.NativeID != "" && record.NativeID != connection.id) {
 		err = errors.New("Agent 返回的原生会话 ID 不匹配")

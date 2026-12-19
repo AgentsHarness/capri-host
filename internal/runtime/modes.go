@@ -47,22 +47,24 @@ func (manager *Manager) RuntimeModes(ctx context.Context, req capri.RuntimeModes
 	}
 	defer release()
 	if patch == nil {
-		return readModes(ctx, peer, capri.ModePatch{})
+		return readModes(ctx, peer, capri.ModePatch{}, false)
 	}
 	if current := owner.current; current != nil {
-		current.mu.Lock()
-		busy := current.compactBusyLocked() || current.manual != nil || current.replying != 0
-		current.mu.Unlock()
-		if busy {
-			return empty, protocol.ErrBusy
-		}
 		return current.applyModes(ctx, peer, *patch, true)
 	}
-	return readModes(ctx, peer, *patch)
+	return readModes(ctx, peer, *patch, false)
 }
 
 func (current *session) applyModes(ctx context.Context, peer protocol.Peer, patch capri.ModePatch, persist bool) (capri.RuntimeModes, error) {
-	state, err := readModes(ctx, peer, patch)
+	current.mu.Lock()
+	live := current.active != nil
+	blocked := current.manual != nil || !current.compactAt.IsZero() || current.replying != 0 || current.settling || current.cancelSettled ||
+		!live && (len(current.pending) > 0 || len(current.queue) > 0)
+	current.mu.Unlock()
+	if blocked || live && patch.Plan != nil {
+		return capri.RuntimeModes{}, protocol.ErrBusy
+	}
+	state, err := readModes(ctx, peer, patch, live)
 	if err != nil {
 		return capri.RuntimeModes{}, err
 	}
@@ -92,12 +94,20 @@ func (current *session) applyModes(ctx context.Context, peer protocol.Peer, patc
 	return state, nil
 }
 
-func readModes(ctx context.Context, peer protocol.Peer, patch capri.ModePatch) (capri.RuntimeModes, error) {
-	controller, ok := peer.(protocol.ModeController)
-	if !ok {
+func readModes(ctx context.Context, peer protocol.Peer, patch capri.ModePatch, live bool) (capri.RuntimeModes, error) {
+	var state capri.RuntimeModes
+	var err error
+	if live {
+		controller, ok := peer.(protocol.LivePermissionController)
+		if !ok {
+			return state, protocol.ErrBusy
+		}
+		state, err = controller.SetLivePermission(ctx, patch.Permission)
+	} else if controller, ok := peer.(protocol.ModeController); ok {
+		state, err = controller.Modes(ctx, patch)
+	} else {
 		return capri.RuntimeModes{}, unsupported
 	}
-	state, err := controller.Modes(ctx, patch)
 	if err != nil {
 		return capri.RuntimeModes{}, err
 	}

@@ -29,6 +29,7 @@ type OpenOptions struct {
 	ID, Cwd, NativeID, File string
 	RequireFile             bool
 	Model, Effort           string
+	AgentPreset             string
 	Permission              string
 	Plan                    *bool
 	// Optional session seeds for agents that support native session creation.

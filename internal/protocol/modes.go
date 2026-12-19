@@ -31,3 +31,7 @@ type ModeOverrides interface {
 type ModeController interface {
 	Modes(context.Context, capri.ModePatch) (capri.RuntimeModes, error)
 }
+
+type LivePermissionController interface {
+	SetLivePermission(context.Context, string) (capri.RuntimeModes, error)
+}

@@ -99,6 +99,19 @@ func serveRPC(kind string, resume bool) {
 			result["data"] = []object{{"thread": object{"id": native, "cwd": "/repo"}, "snippet": params["searchTerm"]}}
 		case "collaborationMode/list":
 			result = object{"data": []any{}}
+		case "turn/settings/update":
+			if params["threadId"] != native || params["approvalsReviewer"] != "auto_review" || len(params) != 3 {
+				return
+			}
+			switch params["turnId"] {
+			case "expired":
+				result = object{"status": "targetUnavailable"}
+			case "legacy":
+				out.Encode(object{"id": frame["id"], "error": object{"code": -32601, "message": "method not found"}})
+				continue
+			default:
+				return
+			}
 		case "config/read":
 			result = object{"config": object{"model_reasoning_effort": "high"}}
 		case "_capri/modelInfo":

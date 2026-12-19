@@ -92,6 +92,7 @@ func (r *archiveReplay) finish(stamp int64, status string, message string) {
 func (r *archiveReplay) dshEvents(events []any) {
 	var hasUser, shell bool
 	var command string
+	toolNames := make(map[string]string)
 	for _, v := range events {
 		e := stdio.Map(v)
 		stamp, id := number(e["time"]), stdio.Text(e["id"])
@@ -124,18 +125,26 @@ func (r *archiveReplay) dshEvents(events []any) {
 		case "tool/call":
 			tool := protocol.Tool{ID: id, Title: stdio.Text(e["name"]), Kind: "other", Status: "in_progress",
 				RawInput: toolArguments(e["args"]), Extra: object{}}
+			toolNames[id] = tool.Title
 			describeDSHTool(&tool)
 			r.add(stamp, tool.Update(protocol.ToolCall))
 		case "tool/result":
-			tool := protocol.Tool{ID: id, Status: "completed"}
+			tool := protocol.Tool{ID: id, Title: toolNames[id], Status: "completed", Extra: object{}}
+			delete(toolNames, id)
+			describeDSHTool(&tool)
+			out := object{}
 			if e["error"] == true {
 				tool.Status = "failed"
 			}
-			var blocks []object
+			var blocks []any
 			for _, part := range stdio.List(e["content"]) {
+				if tool.Status == "failed" && strings.HasPrefix(stdio.Text(stdio.Map(part)["text"]), "Error: the user rejected escalating this command") {
+					out["declined"] = true
+				}
 				blocks = append(blocks, object{"type": "content", "content": part})
 			}
-			tool.Content = blocks
+			tool.Extra["content"] = blocks
+			setDSHToolOutput(&tool, out)
 			r.add(stamp, tool.Update(protocol.ToolUpdate))
 		case "turn/end":
 			r.finish(stamp, stdio.Text(e["reason"]), "")
@@ -281,12 +290,15 @@ func (r *archiveReplay) codexTool(stamp int64, item object) {
 	if tool == nil {
 		return
 	}
+	out := object{}
+	codexToolDetails(tool, item, false, r.prompt, out)
 	r.add(stamp, tool.Update(protocol.ToolCall))
 	if item["status"] == "inProgress" {
 		return
 	}
-	tool.Status = codexToolStatus(item)
-	tool.RawInput = nil
-	setCodexToolOutput(tool, item, r.prompt)
+	codexToolDetails(tool, item, true, r.prompt, out)
+	if len(out) > 0 {
+		tool.RawOutput = out
+	}
 	r.add(cmp.Or(number(item["completedAtMs"]), stamp), tool.Update(protocol.ToolUpdate))
 }

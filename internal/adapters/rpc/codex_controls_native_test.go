@@ -52,6 +52,85 @@ func controlResponse(w http.ResponseWriter, n int32, text string) {
 	fmt.Fprintf(w, `data: {"type":"response.completed","response":{"id":"reply%d","usage":{"input_tokens":%d,"output_tokens":10,"total_tokens":%d,"input_tokens_details":{"cached_tokens":12},"output_tokens_details":{"reasoning_tokens":4}}}}`+"\n\n", n, n*100, n*100+10)
 }
 
+func TestNativeCodexReadOnlyApprovals(t *testing.T) {
+	cwd := t.TempDir()
+	var count atomic.Int32
+	driver := controlDriver(t, "codex", func(writer http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		call := count.Add(1)
+		var tool, args string
+		switch call {
+		case 1:
+			tool = "exec_command"
+			args = fmt.Sprintf(`{"cmd":"printf capri","sandbox_permissions":"with_additional_permissions","additional_permissions":{"file_system":{"write":[%q]}},"justification":"approve command"}`, cwd)
+		case 2:
+			if !strings.Contains(string(body), "rejected by user") {
+				t.Error("Codex did not receive the command refusal")
+			}
+			tool = "request_permissions"
+			args = fmt.Sprintf(`{"permissions":{"file_system":{"write":[%q]}},"reason":"approve directory"}`, cwd)
+		case 3:
+			if !strings.Contains(string(body), `\"write\":[\"`+cwd+`\"]`) || !strings.Contains(string(body), `\"scope\":\"turn\"`) {
+				t.Error("Codex did not receive the turn-scoped grant")
+			}
+			controlResponse(writer, call, "finished")
+			return
+		default:
+			t.Errorf("unexpected model call %d", call)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writer.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(writer, `data: {"type":"response.output_item.done","item":{"type":"function_call","name":%q,"call_id":"call_%d","arguments":%q}}`+"\n\n", tool, call, args)
+		fmt.Fprintf(writer, `data: {"type":"response.completed","response":{"id":"resp_%d"}}`+"\n\n", call)
+	})
+	fixture := newExtensionFixture(t, driver, cwd)
+	host, ctx, id := fixture.host, fixture.ctx, fixture.target.SessionID
+	target := capri.RuntimeModesRequest{RuntimeID: "codex", SessionID: id}
+	if _, err := host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: "read-only"}); err != nil {
+		t.Fatal(err)
+	}
+	events, unsubscribe := host.Subscribe()
+	defer unsubscribe()
+	if _, _, err := host.PromptWithOpts(ctx, id, []capri.ContentBlock{{"type": "text", "text": "test approvals"}}, capri.PromptOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	decisions := []struct{ reason, option string }{{"approve command", "decline"}, {"approve directory", "accept"}}
+	for {
+		select {
+		case event := <-events:
+			switch event["type"] {
+			case "error":
+				t.Fatal(event)
+			case "client_request":
+				pending := host.Snapshot().PendingRequests
+				if len(decisions) == 0 || len(pending) != 1 || pending[0].RequestID != event["requestId"] || pending[0].InteractionKind != "permission" {
+					t.Fatal("unexpected approval", event, pending)
+				}
+				card, decision := pending[0], decisions[0]
+				details := fmt.Sprint(card.Params)
+				if !strings.Contains(details, decision.reason) || !strings.Contains(details, "写入："+cwd) {
+					t.Fatal("missing approval details", details)
+				}
+				if err := host.RespondInteraction(capri.ClientResponse{
+					SessionID: id, RequestID: card.RequestID, ReceivedAt: card.ReceivedAt, InteractionKind: card.InteractionKind,
+					Result: map[string]any{"outcome": "accepted", "optionId": decision.option},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				decisions = decisions[1:]
+			case "done":
+				if len(decisions) != 0 || count.Load() != 3 || len(host.Snapshot().PendingRequests) != 0 {
+					t.Fatal("missing or unsettled approvals", decisions)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
 func TestNativeCodexPlanUsageAndCompaction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()

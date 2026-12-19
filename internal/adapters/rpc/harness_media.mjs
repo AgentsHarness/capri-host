@@ -8,7 +8,6 @@ const mediaLimit = 6 * 1024 * 1024
 
 export async function registerDeliverables(ctx, agent) {
   const tools = scoped(ctx, agent, 'tools')
-  if (!tools.get('present', agent)) await mount(ctx, 'dsh-tool-present', { maxFiles: 8 })
   if (process.env.DSH_PRIMARY_RUNTIME && !tools.get('load_workspace_dependencies', agent)) {
     await mount(ctx, 'dsh-tool-workspace-dependencies', { source: resolve(process.env.DSH_PRIMARY_RUNTIME) })
   }

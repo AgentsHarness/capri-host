@@ -537,7 +537,19 @@ func TestNativeHarnessPresets(t *testing.T) {
 	driver, cwd := nativeRPCDriver(t, "dsh")
 	f := newExtensionFixture(t, driver, cwd)
 	other := f.second()
+	preview := func(want string) {
+		t.Helper()
+		modes, err := f.host.RuntimeModes(f.ctx, capri.RuntimeModesRequest{RuntimeID: "dsh"}, nil)
+		if err != nil || modes.AgentPreset != want {
+			t.Fatalf("draft default: want %q, got %+v, %v", want, modes, err)
+		}
+	}
+	preview("standard")
 	f.call("agents/manage", `{"action":"save","id":"sample","name":"Test","plugins":[]}`)
+	f.call("agents/manage", `{"action":"default","id":"sample"}`)
+	preview("sample")
+	f.call("agents/manage", `{"action":"reset"}`)
+	preview("standard")
 	other.call("agents/manage", `{"action":"select","id":"sample"}`)
 	remove := `{"action":"remove","id":"sample"}`
 	f.reject("agents/manage", remove)

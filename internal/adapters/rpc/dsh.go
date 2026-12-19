@@ -12,12 +12,14 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-func (connection *peer) openDSH(ctx context.Context, cwd string) error {
+func (connection *peer) openDSH(ctx context.Context, cwd, agentPreset string) error {
 	params := object{"cwd": cwd, "mcpServers": []any{}}
 	method := "session/new"
 	if connection.id != "" {
 		method = "session/resume"
 		params["sessionId"] = connection.id
+	} else if agentPreset != "" {
+		params["_meta"] = object{"agentPreset": agentPreset}
 	}
 	result, err := call(connection.client, ctx, method, params)
 	if err != nil {
@@ -25,6 +27,12 @@ func (connection *peer) openDSH(ctx context.Context, cwd string) error {
 	}
 	if method == "session/new" {
 		connection.id = stdio.Text(result["sessionId"])
+		if agentPreset != "" && stdio.Map(result["_meta"])["agentPreset"] != agentPreset {
+			if connection.id != "" {
+				_, _ = call(connection.client, ctx, "session/close", object{"sessionId": connection.id})
+			}
+			return errors.New("DSH 未确认所选对话模式")
+		}
 	}
 	connection.setOptions(result)
 	return nil

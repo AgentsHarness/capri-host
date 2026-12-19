@@ -180,7 +180,7 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 		}
 		if !exists {
 			// A branch may be registered between the native list and this merge.
-			if record.NativeReplay && record.Updated < started && current.peer == nil && !current.indexPending {
+			if record.NativeReplay && record.Persisted && record.Updated < started && current.peer == nil && !current.indexPending {
 				current.closed = true
 				delete(manager.sessions, id)
 				changed = append(changed, id)
@@ -210,17 +210,13 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 	return changed
 }
 
-// Caller holds op and mu. Only a later native write supersedes a local
-// transcript. Opening an imported thread for reading never changes its title.
+// Caller holds op and mu.
 func (current *session) mergeArchiveRecord(source protocol.DiscoveredSession) bool {
 	record := &current.record
 	previous := current.archiveUpdated
 	current.archiveUpdated = source.Updated
 	newer := source.Updated > record.Updated
-	if !record.NativeReplay && !newer {
-		return false
-	}
-	changed := record.Title != source.Title || newer || !record.NativeReplay
+	changed := record.Title != source.Title || newer || !record.Persisted
 	if changed || previous != source.Updated {
 		current.archiveRevision++
 		current.archiveData = nil
@@ -231,7 +227,7 @@ func (current *session) mergeArchiveRecord(source protocol.DiscoveredSession) bo
 			current.archiveStale = !ok || !writer.HoldsArchiveWriter()
 		}
 	}
-	record.NativeReplay, record.Persisted = true, true
+	record.Persisted = true
 	record.Title = source.Title
 	record.Updated = max(record.Updated, source.Updated)
 	return changed

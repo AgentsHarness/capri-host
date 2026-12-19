@@ -296,6 +296,14 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	if driver == nil || !driver.Info().Available {
 		return "", result, fmt.Errorf("%w，运行时 %q 不可用", protocol.ErrUnsupported, kind)
 	}
+	if cfg.AgentPreset != "" {
+		if !driver.Info().Capabilities[capri.AgentPresets] {
+			return "", result, unsupported
+		}
+		if strings.TrimSpace(cfg.AgentPreset) != cfg.AgentPreset {
+			return "", result, protocol.ErrInvalid
+		}
+	}
 	if cfg.RuntimeModel != "" && (!modelAccess(driver.Info()) || !driver.Info().Capabilities[capri.ModelSwitch]) {
 		return "", result, unsupported
 	}
@@ -350,7 +358,7 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	current := manager.newSession(record)
 	current.op.Lock()
 	defer current.endOp()
-	if err := current.open(ctx); err != nil {
+	if err := current.openWithPreset(ctx, cfg.AgentPreset); err != nil {
 		return "", result, err
 	}
 	if cfg.RuntimeMode != nil && record.Permission == "" {

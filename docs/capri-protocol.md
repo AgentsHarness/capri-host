@@ -299,6 +299,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 | `Models` | Peer | 查询和选择该会话的模型、思考强度 |
 | `Commands` | Peer | 返回会话可用的原生命令、提示模板和技能元数据 |
 | `NativeHistory` | Driver | 发现原生会话并按需将原生历史转换为会话事件 |
+| `SessionArchive` | Driver | 从原生目录发现和回放会话，包括 Host 新建的 Codex、DSH 会话。首条提问前可在原生记录创建前打开空草稿，之后回合开始时固定原生历史，实时增量只在内存中缓存 |
 | `NativeMetadata` | Driver | 从已知原生文件恢复会话标题和更新时间 |
 | `NativeStats` | Driver | 按原生来源与时间窗聚合 |
 | `LiveStats` | Peer | 用在线累计快照刷新统计 |
