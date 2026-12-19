@@ -30,6 +30,7 @@ type codexState struct {
 	terminals      map[string]capri.ActivityTask
 	terminalLogs   map[string]*codexTerminalLog
 	children       map[string]capri.ActivitySubagent
+	childSpawns    map[string]string
 	childStatus    map[string]codexChildFinish
 	terminalWatch  codexActivityWatch
 	childWatch     codexActivityWatch

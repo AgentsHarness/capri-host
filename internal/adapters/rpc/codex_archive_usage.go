@@ -88,6 +88,7 @@ func codexRollout(thread object) (io.Reader, func(), error) {
 }
 
 type rolloutTurn struct {
+	views                        map[string]object
 	model, permission            string
 	charges, snapshots           []protocol.UsageDelta
 	started, records, incomplete bool
@@ -106,7 +107,7 @@ func codexArchiveUsage(ctx context.Context, thread object, turns []object) {
 		delete(turn, "archivePermission")
 		turn["archiveUsageIncomplete"] = true
 		if id := stdio.Text(turn["id"]); id != "" {
-			bills[id] = &rolloutTurn{}
+			bills[id] = &rolloutTurn{views: missingImageViews(turn)}
 		}
 	}
 	if ctx.Err() != nil {
@@ -191,6 +192,7 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 		return false
 	}
 	var active string
+	var images rolloutImages
 	var total int64
 	for scanner.Scan() {
 		if ctx.Err() != nil {
@@ -204,6 +206,10 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 			return false
 		}
 		data := &row.Payload
+		if current := bills[active]; current != nil && len(current.views) > 0 &&
+			(data.ThreadID == "" || data.ThreadID == header.Payload.ID) && (data.TurnID == "" || data.TurnID == active) {
+			images.projected(scanner.Bytes(), row.Type, data.Type, current.views)
+		}
 		bill := bills[data.TurnID]
 		switch row.Type {
 		case "turn_context":
@@ -230,6 +236,7 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 			// while inside the exact task_started/task_complete boundary.
 			switch data.Type {
 			case "task_started", "turn_started":
+				images = rolloutImages{}
 				active = data.TurnID
 				if bill != nil {
 					bill.started = true

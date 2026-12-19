@@ -118,6 +118,30 @@ func TestNativeCodexChildDelivery(t *testing.T) {
 	}
 }
 
+func TestNativeCodexChildImmediateResult(t *testing.T) {
+	child := map[string]any{"namespace": "multi_agent_v1", "name": "spawn_agent", "arguments": `{"message":"quick-child"}`}
+	fixture, wait := codexActivityFixture(t, child, func(writer http.ResponseWriter, _ *http.Request, body string, index int32) {
+		if strings.Contains(body, "quick-child") && !strings.Contains(body, `"type":"function_call_output"`) {
+			controlResponse(writer, index, "quick-result")
+			return
+		}
+		controlResponse(writer, index, "parent-result")
+	})
+	spawn := wait("subagent_spawned")
+	finish := wait("subagent_finished")
+	if spawn["taskPreview"] != "quick-child" || finish["subagentId"] != spawn["subagentId"] || finish["status"] != "completed" || finish["output"] != "quick-result" {
+		t.Fatal(spawn, finish)
+	}
+	page, err := fixture.host.SessionUpdates(fixture.ctx, fixture.target.SessionID, fixture.target.Cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := json.Marshal(page.Updates)
+	if err != nil || strings.Count(string(history), `"sessionUpdate":"subagent_spawned"`) != 1 || strings.Count(string(history), `"sessionUpdate":"subagent_finished"`) != 1 || strings.Count(string(history), `"output":"quick-result"`) != 1 {
+		t.Fatalf("missing or duplicated child result: %s, %v", history, err)
+	}
+}
+
 func TestNativeCodexChildCancellation(t *testing.T) {
 	child := map[string]any{"namespace": "multi_agent_v1", "name": "spawn_agent", "arguments": `{"message":"local-child-cancel"}`}
 	release := make(chan struct{})

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/BurntSushi/toml"
@@ -241,6 +242,62 @@ func (driver *Driver) replayCodex(ctx context.Context, home string, replay *arch
 		turns = append(inherited, turns...)
 	}
 	codexArchiveUsage(ctx, thread, turns)
+	replay.childResults = sync.OnceValue(func() map[string]codexArchivedChild {
+		return codexArchivedChildren(ctx, dir, t.id)
+	})
 	replay.codexEvents(turns, t.created)
 	return ctx.Err()
+}
+
+type codexArchivedChild struct {
+	codexChildFinish
+	name  string
+	ended int64
+}
+
+func codexArchivedChildren(ctx context.Context, dir, parent string) map[string]codexArchivedChild {
+	state, err := archiveDB(filepath.Join(dir, "state_5.sqlite"))
+	if err != nil {
+		return nil
+	}
+	defer state.Close()
+	rows, err := state.QueryContext(ctx, `SELECT child_thread_id,coalesce(agent_nickname,'')
+        FROM thread_spawn_edges JOIN threads ON threads.id=child_thread_id
+        WHERE parent_thread_id=? AND child_thread_id<>parent_thread_id`, parent)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	history, err := archiveDB(filepath.Join(dir, "thread_history_1.sqlite"))
+	if err != nil {
+		return nil
+	}
+	defer history.Close()
+	latest, err := history.PrepareContext(ctx, `SELECT t.turn_id,t.status,t.completed_at*1000,i.item_json
+        FROM thread_turns t LEFT JOIN thread_items i ON i.thread_id=t.thread_id
+        AND i.turn_id=t.turn_id AND i.item_id=t.final_agent_item_id
+        WHERE t.thread_id=? ORDER BY t.rollout_ordinal DESC LIMIT 1`)
+	if err != nil {
+		return nil
+	}
+	defer latest.Close()
+	results := make(map[string]codexArchivedChild)
+	for rows.Next() {
+		var id, turnID, status string
+		var child codexArchivedChild
+		if rows.Scan(&id, &child.name) != nil {
+			return nil
+		}
+		var raw []byte
+		err = latest.QueryRowContext(ctx, id).Scan(&turnID, &status, &child.ended, &raw)
+		var item object
+		if err != nil || len(raw) > 0 && json.Unmarshal(raw, &item) != nil {
+			continue
+		}
+		child.codexChildFinish = codexChildResult(object{"id": turnID, "status": status, "items": []any{item}})
+		if child.status != "" {
+			results[id] = child
+		}
+	}
+	return results
 }

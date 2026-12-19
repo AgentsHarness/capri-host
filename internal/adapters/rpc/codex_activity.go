@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -208,6 +209,9 @@ func (d *Driver) codexChildren(ctx context.Context, src protocol.HistorySource) 
 	}
 	p.codex.childWatch.read.Lock()
 	defer p.codex.childWatch.read.Unlock()
+	p.mu.Lock()
+	spawns := maps.Clone(p.codex.childSpawns)
+	p.mu.Unlock()
 	threads, err := codexPages(ctx, p.client, "thread/list", object{"parentThreadId": p.id, "sourceKinds": []string{"subAgentThreadSpawn"}, "useStateDbOnly": true})
 	if err != nil {
 		return rows, err
@@ -215,60 +219,104 @@ func (d *Driver) codexChildren(ctx context.Context, src protocol.HistorySource) 
 	if current, _ := d.attachedPeer(src); current != p {
 		return rows, protocol.ErrConflict
 	}
-	live := map[string]capri.ActivitySubagent{}
-	settled := map[string]bool{}
+	verified := make(map[string]bool, len(threads))
 	for _, thread := range threads {
 		id := stdio.Text(thread["id"])
-		if id == "" || id == p.id || thread["parentThreadId"] != p.id {
+		if id == "" || id == p.id || thread["parentThreadId"] != p.id || verified[id] {
 			return rows, protocol.ErrConflict
 		}
-		if stdio.Map(thread["status"])["type"] != "active" {
-			settled[id] = true
-			continue
-		}
-		row := capri.ActivitySubagent{SubagentID: id, ParentSessionID: src.ID, SubagentType: stdio.Text(thread["agentRole"]),
-			Description: cmp.Or(stdio.Text(thread["agentNickname"]), stdio.Text(thread["name"]), stdio.Text(thread["preview"])), StartedAtEpochMs: number(thread["createdAt"]) * 1000,
-			TaskPreview: protocol.BranchPreview(stdio.Text(thread["preview"])),
-			CanMessage:  new(thread["canAcceptDirectInput"] != false)}
-		live[id] = row
-		rows.Items = append(rows.Items, row)
+		verified[id] = true
 	}
+	live := make(map[string]capri.ActivitySubagent)
+	var started []capri.ActivitySubagent
 	p.mu.Lock()
 	previous := p.codex.children
+	if previous == nil {
+		previous = make(map[string]capri.ActivitySubagent)
+	}
+	for _, thread := range threads {
+		id := stdio.Text(thread["id"])
+		active := stdio.Map(thread["status"])["type"] == "active"
+		prompt, spawned := spawns[id]
+		if !active && !spawned {
+			continue
+		}
+		old, known := previous[id]
+		row := capri.ActivitySubagent{
+			SubagentID: id, ParentSessionID: src.ID, SubagentType: stdio.Text(thread["agentRole"]),
+			Description:      cmp.Or(stdio.Text(thread["agentNickname"]), stdio.Text(thread["name"]), stdio.Text(thread["preview"])),
+			StartedAtEpochMs: number(thread["createdAt"]) * 1000,
+			TaskPreview:      cmp.Or(prompt, old.TaskPreview, protocol.BranchPreview(stdio.Text(thread["preview"]))),
+			CanMessage:       new(thread["canAcceptDirectInput"] != false),
+		}
+		if !known {
+			started = append(started, row)
+		}
+		if active {
+			live[id] = row
+			rows.Items = append(rows.Items, row)
+		} else {
+			previous[id] = row
+		}
+	}
+	for id := range spawns {
+		delete(p.codex.childSpawns, id)
+		if !verified[id] {
+			delete(p.codex.childStatus, id)
+		}
+	}
+	finishes := make(map[string]codexChildFinish)
+	for id := range previous {
+		if _, running := live[id]; !running {
+			finishes[id] = p.codex.childStatus[id]
+			delete(p.codex.childStatus, id)
+		}
+	}
 	p.codex.children = live
 	p.mu.Unlock()
 	if len(live) > 0 {
 		p.watchCodexActivity(&p.codex.childWatch, false)
 	}
-	for id, row := range live {
-		if _, ok := previous[id]; !ok && p.sink.Emit != nil {
-			p.sink.Emit(protocol.Event{Type: protocol.SubagentSpawned, Subagent: &row})
-		}
+	if p.sink.Emit == nil {
+		return rows, nil
 	}
-	for id, row := range previous {
-		if _, ok := live[id]; ok {
-			continue
+	for _, row := range started {
+		p.sink.Emit(protocol.Event{Type: protocol.SubagentSpawned, Subagent: &row})
+	}
+	for id, finish := range finishes {
+		row := previous[id]
+		if verified[id] && finish.status == "" {
+			finish = p.latestCodexChildResult(ctx, id, finish.turnID)
 		}
-		p.mu.Lock()
-		finish := p.codex.childStatus[id]
-		delete(p.codex.childStatus, id)
-		p.mu.Unlock()
-		if p.sink.Emit != nil {
-			event := protocol.Event{Type: protocol.SubagentFinished, Subagent: &row, SubagentStatus: cmp.Or(finish.status, "completed")}
-			if settled[id] && finish.turnID != "" {
-				event.Text = p.codexChildOutput(ctx, id, finish.turnID)
-			}
-			p.sink.Emit(event)
+		if finish.status == "completed" && finish.output == "" && finish.turnID != "" {
+			finish.output = p.codexChildOutput(ctx, id, finish.turnID)
 		}
+		p.sink.Emit(protocol.Event{Type: protocol.SubagentFinished, Subagent: &row,
+			SubagentStatus: cmp.Or(finish.status, "failed"), Text: finish.output})
 	}
 	return rows, nil
+}
+
+func (p *peer) latestCodexChildResult(ctx context.Context, id, turnID string) codexChildFinish {
+	page, err := call(p.client, ctx, "thread/turns/list", object{
+		"threadId": id, "sortDirection": "desc", "limit": 1, "itemsView": "summary",
+	})
+	turns := stdio.List(page["data"])
+	if err != nil || len(turns) != 1 {
+		return codexChildFinish{}
+	}
+	finish := codexChildResult(stdio.Map(turns[0]))
+	if finish.turnID == "" || turnID != "" && finish.turnID != turnID {
+		return codexChildFinish{}
+	}
+	return finish
 }
 
 // Return only the final reply from the exact completed turn. Earlier turns,
 // inherited context, commentary and tool output stay in the native thread.
 func (p *peer) codexChildOutput(ctx context.Context, id, turnID string) string {
 	page, err := call(p.client, ctx, "thread/items/list", object{
-		"threadId": id, "turnId": turnID, "sortDirection": "desc", "limit": 1, "deferImages": true,
+		"threadId": id, "turnId": turnID, "sortDirection": "desc", "limit": 20, "deferImages": true,
 	})
 	if err != nil {
 		return ""

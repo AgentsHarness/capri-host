@@ -265,7 +265,7 @@ func (driver *Driver) receive(client *stdio.Client, frame object) {
 	driver.mu.RUnlock()
 	if driver.Kind == "codex" && id != "" && connection == nil {
 		switch frame["method"] {
-		case "turn/started", "turn/completed", "thread/closed":
+		case "turn/started", "turn/completed", "thread/closed", "thread/status/changed":
 			driver.codexChildChanged(client, id, stdio.Map(params["turn"]))
 		}
 	}

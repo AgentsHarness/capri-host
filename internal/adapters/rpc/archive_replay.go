@@ -20,6 +20,7 @@ type archiveReplay struct {
 	lastAssistant object
 	anchor        string
 	permission    string
+	childResults  func() map[string]codexArchivedChild
 }
 
 func (r *archiveReplay) add(stamp int64, update object) object {
@@ -301,4 +302,21 @@ func (r *archiveReplay) codexTool(stamp int64, item object) {
 		tool.RawOutput = out
 	}
 	r.add(cmp.Or(number(item["completedAtMs"]), stamp), tool.Update(protocol.ToolUpdate))
+	if r.childResults == nil || item["type"] != "collabAgentToolCall" || item["tool"] != "spawnAgent" ||
+		item["status"] != "completed" || item["senderThreadId"] != r.source.NativeID {
+		return
+	}
+	results := r.childResults()
+	for _, receiver := range stdio.List(item["receiverThreadIds"]) {
+		id := stdio.Text(receiver)
+		child, ok := results[id]
+		if !ok {
+			continue
+		}
+		delete(results, id)
+		r.add(stamp, object{"sessionUpdate": "subagent_spawned", "parentSessionId": r.source.ID, "subagentId": id,
+			"description": child.name, "taskPreview": protocol.BranchPreview(stdio.Text(item["prompt"]))})
+		r.add(child.ended, object{"sessionUpdate": "subagent_finished", "parentSessionId": r.source.ID, "subagentId": id,
+			"status": child.status, "output": child.output})
+	}
 }

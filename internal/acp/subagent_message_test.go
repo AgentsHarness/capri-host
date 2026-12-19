@@ -205,4 +205,19 @@ promptLoop:
 	case <-ctx.Done():
 		t.Fatal("missing child follow-up", ctx.Err())
 	}
+	for {
+		select {
+		case event := <-events:
+			if event["type"] != "subagent_finished" || event["sessionId"] != id {
+				continue
+			}
+			update := event["update"].(map[string]any)
+			if fieldText(update, "subagent_id", "subagentId") != rows.Items[0].SubagentID || update["status"] != "completed" || update["output"] != "done" {
+				t.Fatal("unexpected child result", update)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal("missing child result", ctx.Err())
+		}
+	}
 }

@@ -1,7 +1,9 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,110 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
+
+type rolloutImages struct {
+	direct map[string]object
+	execID string
+	batch  []object
+}
+
+func missingImageViews(turn object) map[string]object {
+	var views map[string]object
+	for _, raw := range stdio.List(turn["items"]) {
+		item := stdio.Map(raw)
+		if item["type"] != "imageView" || item["result"] != nil {
+			continue
+		}
+		if views == nil {
+			views = make(map[string]object)
+		}
+		views[stdio.Text(item["id"])] = item
+	}
+	return views
+}
+
+func (images *rolloutImages) view(id string, item object) {
+	if id == "" {
+		return
+	}
+	if images.execID != "" && strings.HasPrefix(id, "exec-") {
+		images.batch = append(images.batch, item)
+		return
+	}
+	if images.direct == nil {
+		images.direct = make(map[string]object)
+	}
+	images.direct[id] = item
+}
+
+func (images *rolloutImages) response(payload object) {
+	id := stdio.Text(payload["call_id"])
+	if id == "" {
+		return
+	}
+	var views []object
+	switch payload["type"] {
+	case "custom_tool_call":
+		images.execID, images.batch = "", nil
+		if payload["name"] == "exec" {
+			images.execID = id
+		}
+		return
+	case "custom_tool_call_output":
+		if id != images.execID {
+			return
+		}
+		views = images.batch
+		images.execID, images.batch = "", nil
+	case "function_call_output":
+		if images.direct[id] == nil {
+			return
+		}
+		views = []object{images.direct[id]}
+		delete(images.direct, id)
+	default:
+		return
+	}
+	var blocks []object
+	for _, part := range stdio.List(payload["output"]) {
+		block := stdio.Map(part)
+		if block["type"] == "input_image" {
+			blocks = append(blocks, block)
+		}
+	}
+	if len(blocks) != len(views) {
+		return
+	}
+	for index, view := range views {
+		if view == nil || view["result"] != nil || codexToolStatus(view) != "completed" {
+			continue
+		}
+		image := codexUserBlock(object{"type": "image", "url": blocks[index]["image_url"]})
+		if image["type"] == "image" {
+			view["result"] = image
+		}
+	}
+}
+
+func (images *rolloutImages) projected(line []byte, kind, event string, views map[string]object) {
+	view := kind == "event_msg" && event == "item_completed" && bytes.Contains(line, []byte(`"ImageView"`))
+	response := kind == "response_item" && (event == "custom_tool_call" ||
+		event == "custom_tool_call_output" && len(images.batch) > 0 ||
+		event == "function_call_output" && len(images.direct) > 0)
+	if !view && !response {
+		return
+	}
+	var row struct{ Payload object }
+	if json.Unmarshal(line, &row) != nil {
+		return
+	}
+	if response {
+		images.response(row.Payload)
+	} else if item := stdio.Map(row.Payload["item"]); item["type"] == "ImageView" {
+		id := stdio.Text(item["id"])
+		images.view(id, views[id])
+	}
+}
 
 // Local transcripts can be newer than the archive by a few milliseconds.
 // Older Hosts skipped imageGeneration entirely. Use the output directory

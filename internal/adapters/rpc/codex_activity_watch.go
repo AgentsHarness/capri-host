@@ -26,12 +26,30 @@ func (p *peer) observeCodexItem(item object, completed bool) {
 		}
 	case "collabAgentToolCall":
 		if completed && item["senderThreadId"] == p.id && len(stdio.List(item["receiverThreadIds"])) > 0 {
+			p.noteCodexSpawn(item)
 			p.watchCodexActivity(&p.codex.childWatch, true)
 		}
 	case "commandExecution":
 		if id := stdio.Text(item["processId"]); id != "" {
 			p.observeCodexTerminal(id, item, completed)
 			p.watchCodexActivity(&p.codex.terminalWatch, true)
+		}
+	}
+}
+
+func (p *peer) noteCodexSpawn(item object) {
+	if item["tool"] != "spawnAgent" || item["status"] != "completed" {
+		return
+	}
+	preview := protocol.BranchPreview(stdio.Text(item["prompt"]))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.codex.childSpawns == nil {
+		p.codex.childSpawns = make(map[string]string)
+	}
+	for _, receiver := range stdio.List(item["receiverThreadIds"]) {
+		if id := stdio.Text(receiver); id != "" && id != p.id {
+			p.codex.childSpawns[id] = preview
 		}
 	}
 }
@@ -105,10 +123,30 @@ func (p *peer) codexTerminalDelta(itemID, text string) {
 type codexChildFinish struct {
 	status string
 	turnID string
+	output string
 }
 
-// A child turn can end after the parent has returned. Only use its status
-// and turn ID as hints for the verified direct parent's next registry read.
+func codexChildResult(turn object) codexChildFinish {
+	finish := codexChildFinish{turnID: stdio.Text(turn["id"])}
+	switch turn["status"] {
+	case "interrupted":
+		finish.status = "cancelled"
+	case "failed":
+		finish.status = "failed"
+	case "completed":
+		finish.status = "completed"
+		items := stdio.List(turn["items"])
+		for index := len(items) - 1; index >= 0; index-- {
+			item := stdio.Map(items[index])
+			if item["type"] == "agentMessage" && item["phase"] != "commentary" {
+				finish.output = stdio.Text(item["text"])
+				break
+			}
+		}
+	}
+	return finish
+}
+
 func (d *Driver) codexChildChanged(client *stdio.Client, id string, turn object) {
 	d.mu.RLock()
 	var peers []*peer
@@ -121,25 +159,19 @@ func (d *Driver) codexChildChanged(client *stdio.Client, id string, turn object)
 	for _, p := range peers {
 		p.mu.Lock()
 		_, active := p.codex.children[id]
-		if active {
+		_, spawned := p.codex.childSpawns[id]
+		if (active || spawned) && turn != nil {
 			// A queued follow-up can start before the registry is sampled.
 			// In that case only the latest turn determines the final state.
 			if p.codex.childStatus == nil {
 				p.codex.childStatus = make(map[string]codexChildFinish)
 			}
-			switch turn["status"] {
-			case "interrupted":
-				p.codex.childStatus[id] = codexChildFinish{status: "cancelled"}
-			case "failed":
-				p.codex.childStatus[id] = codexChildFinish{status: "failed"}
-			case "completed":
-				p.codex.childStatus[id] = codexChildFinish{status: "completed", turnID: stdio.Text(turn["id"])}
-			case "inProgress":
-				delete(p.codex.childStatus, id)
+			if finish := codexChildResult(turn); finish.status != "" || turn["status"] == "inProgress" {
+				p.codex.childStatus[id] = finish
 			}
 		}
 		p.mu.Unlock()
-		if active {
+		if active || spawned {
 			p.watchCodexActivity(&p.codex.childWatch, true)
 		}
 	}

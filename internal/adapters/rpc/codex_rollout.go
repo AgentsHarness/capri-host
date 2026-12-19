@@ -25,6 +25,7 @@ func codexRolloutTurns(ctx context.Context, thread object, turns []object) ([]ob
 		file = limited
 	}
 	var turn object
+	var images rolloutImages
 	var header, explicit bool
 	start := func(id, stamp any) {
 		turn = object{"id": id, "startedAt": stamp, "status": "interrupted", "items": []any{}}
@@ -49,19 +50,27 @@ func codexRolloutTurns(ctx context.Context, thread object, turns []object) ([]ob
 		if row.Type == "session_meta" {
 			return protocol.ErrConflict
 		}
+		sameTurn := (p["thread_id"] == nil || p["thread_id"] == thread["id"]) &&
+			(turn == nil || p["turn_id"] == nil || p["turn_id"] == turn["id"])
+		if row.Type == "response_item" && sameTurn {
+			images.response(p)
+		}
 		if row.Type != "event_msg" {
 			return nil
 		}
 		var item object
 		switch p["type"] {
 		case "task_started", "turn_started":
+			images = rolloutImages{}
 			start(p["turn_id"], p["started_at"])
 			explicit = true
 		case "thread_rolled_back":
+			images = rolloutImages{}
 			count := min(len(turns), max(0, int(number(p["num_turns"]))))
 			turns = turns[:len(turns)-count]
 			turn = nil
 		case "task_complete", "turn_complete", "turn_completed", "turn_aborted":
+			images = rolloutImages{}
 			if turn == nil {
 				return nil
 			}
@@ -93,6 +102,9 @@ func codexRolloutTurns(ctx context.Context, thread object, turns []object) ([]ob
 				"cwd": p["cwd"], "aggregated_output": p["aggregated_output"], "status": p["status"]})
 		case "item_completed":
 			item = rolloutItem(stdio.Map(p["item"]))
+			if item["type"] == "imageView" && sameTurn {
+				images.view(stdio.Text(item["id"]), item)
+			}
 			if item != nil {
 				item["startedAtMs"], item["completedAtMs"] = p["started_at_ms"], p["completed_at_ms"]
 			}
@@ -142,6 +154,12 @@ func rolloutItem(item object) object {
 	}
 	item["type"] = strings.ToLower(kind[:1]) + kind[1:]
 	switch kind {
+	case "CollabAgentToolCall":
+		if item["tool"] == "spawn_agent" {
+			item["tool"] = "spawnAgent"
+			item["senderThreadId"] = item["sender_thread_id"]
+			item["receiverThreadIds"] = item["receiver_thread_ids"]
+		}
 	case "Extension":
 		if item["kind"] == "image_gen.generation" {
 			item["type"] = "imageGeneration"
