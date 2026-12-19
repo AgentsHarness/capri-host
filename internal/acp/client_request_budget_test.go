@@ -19,6 +19,8 @@ import (
 // 内容写入 config.toml（"" = 不建文件）。
 func newBridgeWithToolset(t *testing.T, config string) *Bridge {
 	t.Helper()
+	t.Setenv("GROK_ASK_USER_QUESTION_TIMEOUT_ENABLED", "")
+	t.Setenv("GROK_ASK_USER_QUESTION_TIMEOUT_SECS", "")
 	home := t.TempDir()
 	if config != "" {
 		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o644); err != nil {
@@ -64,8 +66,22 @@ timeout_secs = 1800
 	}
 }
 
-// 提问预算必须真的驱动计时器：配置成很短时 host 到点就收口，且错误文案是
-// 「提问超时」（不是审批超时——它会让用户去查错误的设置项）。
+func TestQuestionBudgetUsesAgentEnvironment(t *testing.T) {
+	bridge := newBridgeWithToolset(t, "[toolset.ask_user_question]\ntimeout_secs = 60\n")
+	t.Setenv("GROK_ASK_USER_QUESTION_TIMEOUT_ENABLED", "off")
+	if _, enabled := bridge.askUserQuestionBudget(); enabled {
+		t.Fatal("ignored disabled native timer")
+	}
+	bridge.cfg.SpawnEnv = []string{"GROK_ASK_USER_QUESTION_TIMEOUT_ENABLED=on", "GROK_ASK_USER_QUESTION_TIMEOUT_SECS=90"}
+	if limit, enabled := bridge.askUserQuestionBudget(); !enabled || limit != 90*time.Second {
+		t.Fatal(limit, enabled)
+	}
+	bridge.cfg.SpawnEnv = append(bridge.cfg.SpawnEnv, "GROK_ASK_USER_QUESTION_TIMEOUT_SECS=0")
+	if limit, enabled := bridge.askUserQuestionBudget(); !enabled || limit != time.Minute {
+		t.Fatal(limit, enabled)
+	}
+}
+
 func TestQuestionBudgetDrivesTheTimer(t *testing.T) {
 	b := newBridgeWithToolset(t, "[toolset.ask_user_question]\ntimeout_secs = 1\n")
 	w := &recordingStdin{}
@@ -87,7 +103,6 @@ func TestQuestionBudgetDrivesTheTimer(t *testing.T) {
 		t.Fatal("question did not mark the session awaiting input")
 	}
 
-	// 1 秒预算 + 富余：超时后 host 回错误响应并清掉等待态、摘掉卡片。
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		b.mu.Lock()
@@ -104,34 +119,13 @@ func TestQuestionBudgetDrivesTheTimer(t *testing.T) {
 	if n := len(b.Snapshot().PendingRequests); n != 0 {
 		t.Fatalf("snapshot retains %d requests after expiry", n)
 	}
-	if n := countEvents(ch, "client_request_resolved"); n != 1 {
-		t.Fatalf("resolved events = %d, want 1", n)
+	if event, ok := firstEvent(ch, "client_request_resolved"); !ok || event["timedOut"] != true || event["outcome"] != "cancelled" {
+		t.Fatalf("missing timeout event: %v", event)
 	}
-	res := waitForWireError(t, w, 7)
-	if msg, _ := res["message"].(string); msg != "提问超时" {
-		t.Fatalf("expiry message = %q, want 提问超时 (a permission-only wording sends the user to the wrong setting)", msg)
+	res := waitForWireResponse(t, b, w, 7)
+	if res["outcome"] != "cancelled" {
+		t.Fatalf("expected an unanswered questionnaire, got %v", res)
 	}
-}
-
-// waitForWireError polls the recording stdin until a JSON-RPC error response
-// with the given id appears (waitForWireResponse only reads successful
-// results, so it cannot see an expiry).
-func waitForWireError(t *testing.T, w *recordingStdin, id float64) map[string]any {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if msg := w.last(); msg != nil {
-			if mid, ok := msg["id"].(float64); ok && mid == id {
-				if errObj, ok := msg["error"].(map[string]any); ok {
-					return errObj
-				}
-				t.Fatalf("response for id=%v is not an error: %#v", id, msg)
-			}
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatalf("bridge never wrote an error response (id=%v) to stdin", id)
-	return nil
 }
 
 // 权限请求不受 [toolset.ask_user_question] 影响：配置一个极短的提问预算

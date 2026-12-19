@@ -64,6 +64,9 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 	// 回合观察（Busy 的观察腿）：两个载体（官方 session/update 与
 	// x.ai/session_notification）都经过这里，是唯一收口点。
 	if !replay {
+		if kind == "interaction_resolved" {
+			b.retireInteraction(sessionIdExplicit(params), interactionToolID(update))
+		}
 		if kind == "plugins_changed" || kind == "plugin_updates_installed" {
 			b.mu.Lock()
 			if sessionIdExplicit(params) == "" {

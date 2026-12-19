@@ -249,6 +249,13 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 4. Host 按实际归属和创建时间定位请求，校验选项和载荷后原子认领。多标签、取消、计时器和退出共享结算路径。移除待答项、更新 `awaitingInput`、广播 `client_request_resolved` 后才对原连接写一次。原进程退出时直接撤销待答项。写失败也终止认领，托管回合失败时保留后续普通待发。客户端断线期间仍可由其他标签应答。
 5. 成功返回 HTTP 200 和 `ok:true`。非法载荷或交互类型不符返回 400 并保留原请求，错误归属、旧时间戳、过期或已被认领返回 404，缺能力返回 422，原连接写入失败返回 502。使用相同 URI、请求体与 `Idempotency-Key` 的重试回放首次结果。回执丢失或不完整时先查询 `status`，只有仍待答的同一请求才可手动重试。
 
+#### 超时与撤回
+
+- Host 到期广播 `timedOut:true`。客户端按绝对截止时间收卡、提示超时，不替用户提交。托管驱动收到取消；Grok 权限和提问分别收到原生的取消结果（提问不提供答案），其他 Grok 审阅请求收到 `-32002`。超时不会自动批准。
+- Grok 提问优先读取子进程的 `GROK_ASK_USER_QUESTION_TIMEOUT_ENABLED` 和 `GROK_ASK_USER_QUESTION_TIMEOUT_SECS`，其次读取用户配置。原生 `interaction_resolved` 可以提前撤回同会话、同工具调用的请求，Host 不重复回写。单独的审阅结束不产生新回合，真实回合仍由运行时结束。
+- DSH 的 2 小时执行时限不计入交互等待；多个请求重叠时，最后一个结束后才继续计时。Grok 仍有 30 分钟的 prompt RPC 预算，等待用户期间耗尽该预算不视为回合失败。
+- 需要完成通知的 MCP 链接在接受后另等 15 分钟。到期只关闭本地等待提示，不重复应答，也不代表外部授权已取消。
+
 #### 应答载荷
 
 - 所有卡片走 `POST /api/client-response`，按原请求回传 `sessionId`、`requestId`、`receivedAt`（正整数毫秒）和 `interactionKind`，并且只传 `result` 对象或非空 `error` 字符串之一。Host 拒绝未知的顶层字段。例如 `{"sessionId":"S","requestId":"R","receivedAt":1700000000000,"interactionKind":"permission","result":{"outcome":"accepted","optionId":"once"}}`。

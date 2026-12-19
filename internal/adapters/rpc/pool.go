@@ -55,6 +55,7 @@ type peer struct {
 	options       []any
 	images        bool
 	tools         map[string]*pendingTool
+	dshBudget     *dshTurnBudget
 }
 
 func (driver *Driver) Info() capri.RuntimeInfo {
@@ -291,7 +292,25 @@ func (connection *peer) ask(id any, req protocol.Interaction, reply func(protoco
 		return
 	}
 	req.NativeID = fmt.Sprintf("%T:%v", id, id)
-	connection.sink.Ask(req, reply)
+	connection.mu.Lock()
+	budget := connection.dshBudget
+	if budget != nil {
+		budget.pause(req.NativeID)
+	}
+	connection.mu.Unlock()
+	if budget == nil {
+		connection.sink.Ask(req, reply)
+		return
+	}
+	connection.sink.Ask(req, func(answer protocol.Answer) error {
+		err := reply(answer)
+		connection.mu.Lock()
+		if connection.dshBudget == budget {
+			budget.resume(req.NativeID)
+		}
+		connection.mu.Unlock()
+		return err
+	})
 }
 
 func (connection *peer) Done() <-chan struct{} { return connection.client.Done() }
@@ -308,6 +327,11 @@ func (connection *peer) Close() {
 	}
 	delete(driver.peers, connection.id)
 	driver.mu.Unlock()
+	connection.mu.Lock()
+	if connection.dshBudget != nil {
+		connection.dshBudget.cancel(context.Canceled)
+	}
+	connection.mu.Unlock()
 	if driver.unused() {
 		connection.client.Close()
 		return

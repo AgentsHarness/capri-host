@@ -82,26 +82,26 @@ func (current *session) withdrawInteraction(generation uint64, nativeID string) 
 	}
 	for id, item := range current.pending {
 		if item.request.NativeID == nativeID {
-			current.resolve(id, true)
+			current.resolve(id, true, false)
 			current.touchIdleLocked()
 			return
 		}
 	}
 }
 
-func (current *session) resolve(id string, cancelled bool) {
+func (current *session) resolve(id string, cancelled, timedOut bool) {
 	item := current.pending[id]
 	if item.timer != nil {
 		item.timer.Stop()
 	}
 	delete(current.pending, id)
 	current.publish(capri.Event{"type": "client_request_resolved", "requestId": id,
-		"receivedAt": item.wire.ReceivedAt, "interactionKind": item.wire.InteractionKind, "cancelled": cancelled})
+		"receivedAt": item.wire.ReceivedAt, "interactionKind": item.wire.InteractionKind, "cancelled": cancelled, "timedOut": timedOut})
 }
 
 func (current *session) clearPending() {
 	for id := range current.pending {
-		current.resolve(id, true)
+		current.resolve(id, true, false)
 	}
 }
 
@@ -125,19 +125,18 @@ func (current *session) RespondInteraction(body capri.ClientResponse) error {
 		current.mu.Unlock()
 		return protocol.ErrInvalid
 	}
-	expired := item.wire.DeadlineAt > 0 && time.Now().UnixMilli() >= item.wire.DeadlineAt
+	timedOut := item.wire.DeadlineAt > 0 && time.Now().UnixMilli() >= item.wire.DeadlineAt
+	expired := timedOut || current.cancelSettled || current.settling
 	answer := protocol.Answer{Cancelled: true}
-	if !expired && !current.cancelSettled && !current.settling {
+	if !expired {
 		var err error
 		answer, err = response.Decode(item.request, body)
 		if err != nil {
 			current.mu.Unlock()
 			return err
 		}
-	} else {
-		expired = true
 	}
-	current.resolve(body.RequestID, answer.Cancelled)
+	current.resolve(body.RequestID, answer.Cancelled, timedOut)
 	generation := current.generation
 	current.replying++
 	current.mu.Unlock()

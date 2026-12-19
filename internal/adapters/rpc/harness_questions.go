@@ -34,7 +34,13 @@ func userQuestions(params object) []protocol.QuestionItem {
 
 func (connection *peer) withdrawInteraction(id any) {
 	if id != nil && connection.sink.WithdrawInteraction != nil {
-		connection.sink.WithdrawInteraction(fmt.Sprintf("%T:%v", id, id))
+		nativeID := fmt.Sprintf("%T:%v", id, id)
+		connection.mu.Lock()
+		if connection.dshBudget != nil {
+			connection.dshBudget.resume(nativeID)
+		}
+		connection.mu.Unlock()
+		connection.sink.WithdrawInteraction(nativeID)
 	}
 }
 

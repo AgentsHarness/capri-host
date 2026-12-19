@@ -29,14 +29,19 @@ func requireHunkTrackerMode(value any) (any, error) {
 	}
 }
 
-func (b *Bridge) hunkTrackerMode() string {
-	mode := os.Getenv("GROK_HUNK_TRACKER")
+func (b *Bridge) agentEnvValue(key string) string {
+	value := os.Getenv(key)
 	for _, item := range b.cfg.SpawnEnv {
-		if v, ok := strings.CutPrefix(item, "GROK_HUNK_TRACKER="); ok {
-			mode = v
+		if override, ok := strings.CutPrefix(item, key+"="); ok {
+			value = override
 		}
 	}
-	if strings.TrimSpace(mode) == "" {
+	return strings.TrimSpace(value)
+}
+
+func (b *Bridge) hunkTrackerMode() string {
+	mode := b.agentEnvValue("GROK_HUNK_TRACKER")
+	if mode == "" {
 		path, err := b.ConfigTOMLPath()
 		if err != nil {
 			return "off"

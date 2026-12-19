@@ -249,21 +249,82 @@ func (connection *peer) startDSH(ctx context.Context, prompt protocol.Prompt) er
 	return connection.beginDSH(ctx, prompt.ID, "session/prompt", object{"prompt": prompt.Blocks})
 }
 
+type dshTurnBudget struct {
+	cancel    context.CancelCauseFunc
+	timer     *time.Timer
+	started   time.Time
+	remaining time.Duration
+	dialogs   map[string]bool
+	waiting   int
+}
+
+func newDSHTurnBudget() (context.Context, *dshTurnBudget) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	budget := &dshTurnBudget{cancel: cancel, started: time.Now(), remaining: 2 * time.Hour, dialogs: make(map[string]bool)}
+	budget.timer = time.AfterFunc(budget.remaining, func() { cancel(context.DeadlineExceeded) })
+	return ctx, budget
+}
+
+func (budget *dshTurnBudget) pause(id string) {
+	if _, seen := budget.dialogs[id]; seen {
+		return
+	}
+	if budget.waiting == 0 {
+		if !budget.timer.Stop() {
+			return
+		}
+		budget.remaining -= time.Since(budget.started)
+	}
+	budget.dialogs[id] = true
+	budget.waiting++
+}
+
+func (budget *dshTurnBudget) resume(id string) {
+	if !budget.dialogs[id] {
+		return
+	}
+	budget.dialogs[id] = false
+	budget.waiting--
+	if budget.waiting == 0 {
+		budget.started = time.Now()
+		budget.timer.Reset(budget.remaining)
+	}
+}
+
+func (connection *peer) endDSHBudget(budget *dshTurnBudget) {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	budget.timer.Stop()
+	budget.cancel(nil)
+	if connection.dshBudget == budget {
+		connection.dshBudget = nil
+		connection.tools = nil
+	}
+}
+
 func (connection *peer) beginDSH(ctx context.Context, turn, method string, params object) error {
 	// DSH replies only at turn end. Write first so an immediate cancel
 	// cannot overtake the prompt, then wait independently of Start's context.
 	params["sessionId"] = connection.id
+	connection.mu.Lock()
+	if connection.dshBudget != nil {
+		connection.mu.Unlock()
+		return protocol.ErrBusy
+	}
+	turnCtx, budget := newDSHTurnBudget()
+	connection.dshBudget = budget
+	connection.mu.Unlock()
 	wait, err := connection.client.BeginCall(ctx, object{"jsonrpc": "2.0", "method": method, "params": params})
 	if err != nil {
+		connection.endDSHBudget(budget)
 		return err
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		defer cancel()
-		result, err := wait(ctx)
-		connection.mu.Lock()
-		connection.tools = nil
-		connection.mu.Unlock()
+		result, err := wait(turnCtx)
+		if errors.Is(err, context.Canceled) {
+			err = context.Cause(turnCtx)
+		}
+		connection.endDSHBudget(budget)
 		event := protocol.Event{Type: protocol.Done}
 		if err != nil {
 			event = protocol.Event{Type: protocol.Failed, Text: err.Error()}

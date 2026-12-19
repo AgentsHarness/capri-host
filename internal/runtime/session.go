@@ -772,7 +772,7 @@ func (current *session) CancelWithMeta(_ context.Context, meta map[string]any) e
 	var cancelled []dialog
 	for key, item := range current.pending {
 		cancelled = append(cancelled, item)
-		current.resolve(key, true)
+		current.resolve(key, true, false)
 		current.replying++
 	}
 	generation := current.generation

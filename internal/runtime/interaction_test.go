@@ -296,6 +296,7 @@ func TestQuestionLimitFollowsPromptAndLeavesPermissionsAlone(t *testing.T) {
 		p := driver.get(sid)
 		answers := make(chan protocol.Answer, 2)
 		reply := func(a protocol.Answer) error { answers <- a; return nil }
+		events, unsubscribe := m.Subscribe()
 		p.ask(protocol.Interaction{Kind: protocol.Question, Title: "choose", Options: []protocol.Option{{ID: "opt-1", Label: "one"}}}, reply)
 		card := m.Snapshot().PendingRequests[0]
 		if seconds == 0 {
@@ -316,6 +317,21 @@ func TestQuestionLimitFollowsPromptAndLeavesPermissionsAlone(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("missing question resolution")
 		}
+		for {
+			select {
+			case event := <-events:
+				if event["type"] != "client_request_resolved" {
+					continue
+				}
+				if event["requestId"] != card.RequestID || event["timedOut"] != (seconds > 0) {
+					t.Fatal(event)
+				}
+			default:
+				t.Fatal("missing resolution event")
+			}
+			break
+		}
+		unsubscribe()
 		p.ask(protocol.Interaction{Kind: protocol.Permission, Title: "allow?", Options: []protocol.Option{{ID: "yes", Label: "yes"}}}, reply)
 		permission := m.Snapshot().PendingRequests[0]
 		if permission.DeadlineAt-permission.ReceivedAt != 900000 {

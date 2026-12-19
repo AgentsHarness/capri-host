@@ -3,10 +3,14 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 type blockedClientResponseWriter struct {
@@ -89,8 +93,8 @@ func TestClientRequestTimeoutRejectsLateAnswer(t *testing.T) {
 			if outcome["outcome"] != "cancelled" {
 				t.Fatalf("timeout outcome: %v", outcome)
 			}
-		} else if msg["error"].(map[string]any)["code"] != float64(-32002) {
-			t.Fatalf("timeout error: %v", msg)
+		} else if msg["result"].(map[string]any)["outcome"] != "cancelled" {
+			t.Fatalf("unexpected question timeout: %v", msg)
 		}
 		if err := b.RespondInteraction(cancelCard(row)); err == nil {
 			t.Fatal("late answer accepted")
@@ -102,6 +106,93 @@ func TestClientRequestTimeoutRejectsLateAnswer(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("timeout responded %d times", n)
 		}
+	}
+}
+
+func TestNativeResolutionRetiresOnlyMatchingCard(t *testing.T) {
+	bridge, writer := metaReadyBridge(t)
+	bridge.cfg.GrokHome = t.TempDir()
+	bridge.forwardXaiRequest(1, methodAskUserQuestion, map[string]any{"sessionId": "s1", "toolCallId": "question"})
+	question := bridge.Snapshot().PendingRequests[0]
+	params := permissionParams(allowAlwaysOption())
+	params["toolCall"] = map[string]any{"id": "command"}
+	permission := pushPermission(t, bridge, params, 2)
+	resolve := func(sessionID, field, id string) {
+		bridge.onAgentMessage(map[string]any{"method": "x.ai/session_notification", "params": map[string]any{
+			"sessionId": sessionID, "update": map[string]any{"sessionUpdate": "interaction_resolved", field: id},
+		}})
+	}
+	resolve("s2", "tool_call_id", "question")
+	resolve("", "tool_call_id", "command")
+	resolve("s1", "tool_call_id", "")
+	if len(bridge.Snapshot().PendingRequests) != 2 {
+		t.Fatal("unscoped resolution removed a card")
+	}
+	resolve("s1", "tool_call_id", "question")
+	if !bridge.SessionStateOf("s1").AwaitingInput || len(bridge.Snapshot().PendingRequests) != 1 {
+		t.Fatal("lost the unrelated permission")
+	}
+	resolve("s1", "toolCallId", "command")
+	for _, row := range []PendingReq{question, permission} {
+		if err := bridge.RespondInteraction(cancelCard(row)); !errors.Is(err, protocol.ErrNotFound) {
+			t.Fatal("accepted a late response", err)
+		}
+	}
+	if bridge.SessionStateOf("s1").AwaitingInput || writer.last() != nil {
+		t.Fatal("native resolution left a card or wrote back to the agent")
+	}
+	feedUpdate(t, bridge, "s1", "turn_completed")
+	resolve("s1", "tool_call_id", "question")
+	if bridge.SessionStateOf("s1").Busy {
+		t.Fatal("delayed resolution reopened the turn")
+	}
+}
+
+func TestQuestionWaitOutlivesPromptBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bridge, _ := metaReadyBridge(t)
+		request := &clientRequest{SessionID: "s1", kind: "question"}
+		bridge.setSessionAwaiting(request, true)
+		time.Sleep(promptTimeout + time.Hour)
+		if bridge.reportPromptFailure("s1", errors.New("session/prompt 超时")) {
+			t.Fatal("question wait reported as turn failure")
+		}
+		bridge.setSessionAwaiting(request, false)
+		bridge.mu.Lock()
+		bridge.settleTurnsLocked(time.Now().UnixMilli())
+		bridge.mu.Unlock()
+		if !bridge.turnStillStreaming("s1") {
+			t.Fatal("resumed turn immediately became stale")
+		}
+	})
+}
+
+func TestStandaloneReviewTimeoutPreservesTurn(t *testing.T) {
+	for _, method := range []string{"x.ai/folder_trust/request", "x.ai/exit_plan_mode", "x.ai/diff_review", "x.ai/mcp/elicit"} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				for _, active := range []bool{false, true} {
+					bridge, writer := metaReadyBridge(t)
+					if active {
+						feedUpdate(t, bridge, "s1", "tool_call")
+					}
+					if method == "x.ai/exit_plan_mode" {
+						feedUpdateFields(t, bridge, "s1", "pending_interaction", map[string]any{"kind": "plan_approval"})
+					}
+					bridge.forwardXaiRequest(1, method, map[string]any{"sessionId": "s1"})
+					time.Sleep(15*time.Minute - time.Millisecond)
+					if !bridge.SessionStateOf("s1").AwaitingInput {
+						t.Fatal("request expired early")
+					}
+					time.Sleep(time.Millisecond)
+					synctest.Wait()
+					state := bridge.SessionStateOf("s1")
+					if state.AwaitingInput || state.Busy != active || writer.last()["error"] == nil {
+						t.Fatal("timeout changed turn state", state, writer.last())
+					}
+				}
+			})
+		})
 	}
 }
 

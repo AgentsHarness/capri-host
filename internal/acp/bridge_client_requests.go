@@ -1,7 +1,10 @@
 package acp
 
 import (
+	"cmp"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,20 +103,28 @@ func (b *Bridge) clientRequestBudget(cr *clientRequest) (time.Duration, bool) {
 // pane writes it live); anything unusable — unreadable file, missing key,
 // non-positive value — falls back to the agent's own default.
 func (b *Bridge) askUserQuestionBudget() (time.Duration, bool) {
-	path, err := b.ConfigTOMLPath()
-	if err != nil {
-		return askUserQuestionTimeoutDefault, true
+	var ask map[string]any
+	if path, err := b.ConfigTOMLPath(); err == nil {
+		table, _ := readConfigTable(path)
+		ask, _ = readConfigSection(table, "toolset", "ask_user_question")
 	}
-	table, err := readConfigTable(path)
-	if err != nil {
-		return askUserQuestionTimeoutDefault, true
+	switch strings.ToLower(b.agentEnvValue("GROK_ASK_USER_QUESTION_TIMEOUT_ENABLED")) {
+	case "0", "false", "no", "off", "disabled":
+		return 0, false
+	case "1", "true", "yes", "on", "enabled":
+	default:
+		if ask["timeout_enabled"] == false {
+			return 0, false
+		}
 	}
-	ask, _ := readConfigSection(table, "toolset", "ask_user_question")
-	if enabled, ok := ask["timeout_enabled"].(bool); ok && !enabled {
+	secs, err := strconv.ParseInt(b.agentEnvValue("GROK_ASK_USER_QUESTION_TIMEOUT_SECS"), 10, 64)
+	if err != nil || secs <= 0 {
+		secs, _ = ask["timeout_secs"].(int64)
+	}
+	if secs > math.MaxInt64/int64(time.Second) {
 		return 0, false
 	}
-	secs, ok := asInt(ask["timeout_secs"])
-	if !ok || secs <= 0 {
+	if secs <= 0 {
 		return askUserQuestionTimeoutDefault, true
 	}
 	return time.Duration(secs) * time.Second, true
@@ -133,10 +144,11 @@ func (b *Bridge) expireClientRequest(reqID string, cr *clientRequest) {
 		b.clientReqMu.Unlock()
 		return
 	}
-	cr.errMsg = "审批超时"
-	cr.errCode = -32002
+	cr.timedOut = true
 	if cr.Method == methodAskUserQuestion {
-		cr.errMsg = "提问超时"
+		cr.result = map[string]any{"outcome": "cancelled"}
+	} else {
+		cr.errMsg = "审批超时"
 	}
 	cr.cancel = cr.isPermission
 	b.pinClientReply()
@@ -146,6 +158,40 @@ func (b *Bridge) expireClientRequest(reqID string, cr *clientRequest) {
 	if msg != nil {
 		_ = writeAgentMessage(cr.stdin, msg)
 	}
+}
+
+func interactionToolID(params map[string]any) string {
+	camel, _ := params["toolCallId"].(string)
+	snake, _ := params["tool_call_id"].(string)
+	return cmp.Or(camel, snake)
+}
+
+func (cr *clientRequest) toolID() string {
+	if id := interactionToolID(cr.Params); id != "" {
+		return id
+	}
+	tool, _ := cr.Params["toolCall"].(map[string]any)
+	if tool == nil {
+		tool, _ = cr.Params["tool_call"].(map[string]any)
+	}
+	id, _ := tool["id"].(string)
+	return cmp.Or(interactionToolID(tool), id)
+}
+
+func (b *Bridge) retireInteraction(sid, toolID string) {
+	if sid == "" || toolID == "" {
+		return
+	}
+	b.clientReqMu.Lock()
+	defer b.clientReqMu.Unlock()
+	b.clientReqs.Range(func(key, value any) bool {
+		request := value.(*clientRequest)
+		if request.SessionID == sid && request.toolID() == toolID {
+			request.retired, request.cancel = true, true
+			b.resolveClientRequestLocked(key.(string), request)
+		}
+		return true
+	})
 }
 
 // broadcastClientRequestResolved notifies every SSE subscriber that a
@@ -164,6 +210,9 @@ func (b *Bridge) broadcastClientRequestResolved(reqID string, cr *clientRequest)
 		return
 	}
 	ev["receivedAt"], ev["interactionKind"] = cr.receivedAt, cr.kind
+	if cr.timedOut {
+		ev["timedOut"] = true
+	}
 	if cr.SessionID != "" {
 		ev[kSessionID] = cr.SessionID
 	}
@@ -213,9 +262,9 @@ func (b *Bridge) resolveClientRequestLocked(reqID string, cr *clientRequest) map
 	case cr.cancel:
 		msg[kError] = map[string]any{"code": -32800, "message": "已取消"}
 	case cr.errMsg != "":
-		code := cr.errCode
-		if code == 0 {
-			code = -32001
+		code := -32001
+		if cr.timedOut {
+			code = -32002
 		}
 		msg[kError] = map[string]any{"code": code, "message": cr.errMsg}
 	case cr.isPermission:

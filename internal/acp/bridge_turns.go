@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -223,11 +222,8 @@ func (b *Bridge) observeUpdateKind(sid, kind string, update map[string]any) {
 		if retryStateIsEvidence(update) {
 			b.noteTurnActivity(sid)
 		}
-	case "pending_interaction", "interaction_resolved":
-		// Grok also emits this pair for a direct x.ai/mcp/call. The closing
-		// update carries only the coordinator's synthetic tool_call_id.
-		id, _ := update["tool_call_id"].(string)
-		if update["kind"] != "mcp_elicitation" && !strings.HasPrefix(id, "mcp-elicit-") {
+	case "pending_interaction":
+		if update["kind"] == "question" || update["kind"] == "permission" {
 			b.noteTurnActivity(sid)
 		}
 	default:
@@ -297,8 +293,10 @@ func (b *Bridge) setSessionAwaiting(request *clientRequest, awaiting bool) {
 	now := time.Now().UnixMilli()
 	b.mu.Lock()
 	s := b.sessions[id]
-	if awaiting && request.kind != "mcp_elicit" {
+	if awaiting && (request.kind == "permission" || request.kind == "question" || request.kind == "questions") {
 		b.openTurnLocked(id, now)
+	} else if turn := b.turns[id]; turn != nil && turn.open {
+		turn.seenAt = now
 	}
 	changed := false
 	if s != nil {
@@ -555,6 +553,7 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 						continue
 					}
 					b.mu.Lock()
+					waiting := s.AwaitingInput
 					w := b.turns[sessionID]
 					lastActivity := int64(0)
 					if w != nil {
@@ -563,7 +562,7 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 					b.mu.Unlock()
 
 					// 如果自发出 prompt 以来没有任何活动 update（seenAt 未推进）
-					if lastActivity <= sentAt {
+					if !waiting && lastActivity <= sentAt {
 						log.Printf("[Capri-host] prompt stall detected (session=%s): 持续无活动超过 %v，判定底层可能死锁，提前熔断", sessionID, stallTimeout)
 						stalled.Store(true)
 						cancelPrompt()
@@ -647,6 +646,9 @@ func (b *Bridge) turnStillStreaming(sessionID string) bool {
 	now := time.Now().UnixMilli()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if state := b.sessions[sessionID]; state != nil && state.AwaitingInput {
+		return true
+	}
 	w := b.turns[sessionID]
 	return w != nil && w.open && now-w.seenAt <= turnLivenessWindow.Milliseconds()
 }

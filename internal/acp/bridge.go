@@ -258,7 +258,7 @@ type clientRequest struct {
 	outcome      map[string]any // session/request_permission result
 	result       map[string]any // generic x.ai/* request result
 	errMsg       string
-	errCode      int
+	timedOut     bool
 	// receivedAt: unix ms stamped when the forwarder took the request off
 	// the agent pipe — the single timing origin every client counts the
 	// ask-question / approval budget from (broadcast + snapshot).

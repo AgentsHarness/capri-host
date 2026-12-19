@@ -4,12 +4,45 @@ import (
 	"context"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-host/internal/response"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func TestDSHTurnBudgetExcludesOverlappingDialogs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, budget := newDSHTurnBudget()
+		connection := &peer{dshBudget: budget}
+		defer connection.endDSHBudget(budget)
+		var answer func(protocol.Answer) error
+		connection.sink.Ask = func(req protocol.Interaction, reply func(protocol.Answer) error) {
+			answer = reply
+		}
+		connection.sink.WithdrawInteraction = func(string) {}
+		time.Sleep(time.Hour)
+		connection.ask(1, protocol.Interaction{Kind: protocol.Questions}, func(protocol.Answer) error { return nil })
+		time.Sleep(24 * time.Hour)
+		connection.ask(2, protocol.Interaction{Kind: protocol.Permission}, func(protocol.Answer) error { return nil })
+		connection.withdrawInteraction(1)
+		time.Sleep(2 * time.Hour)
+		if err := answer(protocol.Answer{Cancelled: true}); err != nil {
+			t.Fatal(err)
+		}
+		connection.ask(1, protocol.Interaction{Kind: protocol.Questions}, func(protocol.Answer) error { return nil })
+		time.Sleep(time.Hour - time.Millisecond)
+		if ctx.Err() != nil {
+			t.Fatal("dialog wait consumed the turn budget")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if context.Cause(ctx) != context.DeadlineExceeded {
+			t.Fatal("active execution did not time out")
+		}
+	})
+}
 
 func TestNativeQuestionReplies(t *testing.T) {
 	for _, kind := range []string{"dsh", "codex"} {
