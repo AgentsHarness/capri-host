@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/AgentsHarness/capri-host/internal/acp"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -31,14 +30,12 @@ func TestInitializeCarriesMetaAndCaps(t *testing.T) {
 	req := findRequest(t, readRecordedRequests(t, recordPath), "initialize")
 	params, _ := req["params"].(map[string]any)
 
-	// `_meta`：clientType/clientVersion 恒在；env 种子在。
 	meta, ok := params["_meta"].(map[string]any)
 	if !ok {
 		t.Fatalf("initialize params carry no _meta: %v", params)
 	}
-	if meta["clientType"] != "grok-pager" || meta["clientVersion"] != acp.EffectiveVersion() {
-		t.Errorf("_meta clientType/clientVersion = %v/%v, want grok-pager/%v",
-			meta["clientType"], meta["clientVersion"], acp.EffectiveVersion())
+	if meta["clientType"] != "grok-pager" || meta["clientVersion"] != nil {
+		t.Errorf("unexpected Grok client metadata: %v", meta)
 	}
 	if meta["clientIdentifier"] != "capri-fe" {
 		t.Errorf("_meta clientIdentifier = %v, want capri-fe", meta["clientIdentifier"])
@@ -88,7 +85,10 @@ func TestInitializeOmitsEnvSeedsWhenAbsent(t *testing.T) {
 	req := findRequest(t, readRecordedRequests(t, recordPath), "initialize")
 	params, _ := req["params"].(map[string]any)
 	meta, _ := params["_meta"].(map[string]any)
-	want := map[string]any{"clientType": "grok-pager", "clientVersion": acp.EffectiveVersion()}
+	if _, ok := params["clientInfo"]; ok {
+		t.Errorf("unexpected clientInfo: %v", params["clientInfo"])
+	}
+	want := map[string]any{"clientType": "grok-pager"}
 	if !reflect.DeepEqual(meta, want) {
 		t.Errorf("_meta = %v, want %v (env seeds omitted when absent)", meta, want)
 	}

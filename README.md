@@ -1,227 +1,147 @@
 <p align="center">
-  <img src="docs/brand/banner.png" alt="Capri" />
+  <img src="docs/brand/capri.png" width="72" alt="Capri">
 </p>
-
 <h1 align="center">Capri Host</h1>
-
 <p align="center">
-  <strong>连接这台设备上的编程 Agent</strong><br />
-  <em>Capricorn · AgentsHarness 的第一颗星座</em>
+  <strong>在项目所在的电脑上运行多个 Agent，用一个浏览器管理它们。</strong>
+</p>
+<p align="center">
+  <a href="https://agents.benins.cn/harness/">官网</a> ·
+  <a href="https://github.com/AgentsHarness/capri-host/releases/latest">下载</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="docs/runtimes.md">运行时指南</a> ·
+  <a href="docs/capri-protocol.md">开发协议</a>
 </p>
 
+**Capri 是轻量级的多 Agent 远程协作平台。** Host 是运行在你电脑上的执行端，已支持 **Pi、Grok Build、Codex 和 DeepSeek Harness**。一个 Host 进程、一个端口就能同时提供网页和 API。本机使用无需另装前端、数据库或中继服务。
+
 <p align="center">
-  <a href="https://github.com/AgentsHarness/capri-host/releases"><img src="https://img.shields.io/github/v/release/AgentsHarness/capri-host?style=flat-square&color=002255" alt="release" /></a>
-  <a href="https://github.com/AgentsHarness"><img src="https://img.shields.io/badge/AgentsHarness-vision-002255?style=flat-square" alt="AgentsHarness" /></a>
-  <img src="https://img.shields.io/badge/for-Grok%20Build-0c0c0e?style=flat-square" alt="Grok Build" />
-  <img src="https://img.shields.io/badge/license-MIT-0c0c0e?style=flat-square" alt="MIT" />
+  <img src="docs/screenshot.png" width="76%" alt="Codex 浅色主题：项目会话、并行子 Agent 与搜索防抖代码差异">
+  <img src="docs/grok-tests.png" width="22%" alt="Grok 深色主题：在手机上检查测试输出和完成摘要">
+  <br>
+  <sub>左：Codex 主题 · 查看代码改动　｜　右：Grok 主题 · 跟进回归测试。实际界面，示例数据。</sub>
 </p>
-
----
-
-[AgentsHarness](https://github.com/AgentsHarness) 让你随时随地远程使用 Agents。
-
-**Capri** 支持在同一台设备上同时使用 Pi 和 Grok Build。另有显式启用的 DeepSeek Harness、Codex 实验适配。新建对话时选择运行时，历史会话按原来的运行时恢复。配置和已知限制见 [多运行时指南](docs/runtimes.md)。
-
-接入 Agent 或开发客户端请阅读 [Capri 会话与运行时协议](docs/capri-protocol.md)。
-
-一个进程、一个端口，同时提供 **Web 界面** 和接口。macOS 上还提供一个菜单栏应用，负责 Host 启停、日志和设置入口，配置本身在网页设置页完成。
-
-```
-浏览器  ──本机──▶  Capri-host :8765  ──▶  Pi / Grok / DSH / Codex
-浏览器  ──远程──▶  capri-hub        ──▶  Capri-host × N  ──▶  各自的运行时
-```
-
-## 截图
-
-![Capri Host 界面](docs/screenshot.png)
 
 ## 快速开始
 
-1、安装 Pi 并配置模型，或安装并登录 [Grok Build](https://x.ai/cli)。只使用 Pi 的设备可直接启动 Host。Pi 默认以当前系统用户的权限执行工具，远程使用前请阅读[工具审批](docs/runtimes.md)。
+### 1. 准备至少一款 Agent
 
-2、从 [Releases](https://github.com/AgentsHarness/capri-host/releases) 里选一种装上。
+先在目标电脑上安装 Agent，完成登录或模型配置，确认能在终端中独立运行。Capri 不附带模型，也不代替 Agent 的账号或 API 配置。
 
-### macOS 应用（推荐，13+）
+| 已支持的 Agent | Host 如何找到它 | 可以试试 |
+| --- | --- | --- |
+| **Pi** | 自动查找 `pi`，可用 `PI_BIN` 指定 | 查看原生会话树、从历史提问分叉、调用扩展命令 |
+| **Grok Build** | 自动探测 `grok`，可用 `GROK_BIN` 指定 | 跟进子 Agent、管理后台任务、查看工作流 |
+| **Codex** | 设置 `CAPRI_CODEX_BIN=codex` 或填写绝对路径 | 搜索原生历史、审批命令和文件变更、引导运行中的任务 |
+| **DeepSeek Harness** | 设置 `CAPRI_DSH_BIN=dsh` 或填写绝对路径 | 切换模型及推理强度、查看后台任务和子 Agent |
 
-下载 `Capri-vX.Y.Z-macos.zip`（或 `Capri-vX.Y.Z-macos.dmg`，`X.Y.Z` 为所下载 Release 的版本号），把 `Capri.app` 拖进「应用程序」后打开。应用只提供 Apple Silicon（arm64）版本；Intel Mac 请从 Releases 取命令行二进制。
+不想设置环境变量？启动 Host 后打开「设置 → Agent 运行时」，填入相应的**命令名或可执行文件路径**，保存并重启。Host 会自行添加 `app-server` 或 `--profile acp` 参数。各项能力取决于本机安装的 CLI 版本和配置。
 
-1、菜单栏会出现摩羯图标。
-2、首次使用点击摩羯图标，选择「设置…」，浏览器会打开本机的 `/settings` 页面。
-3、在网页里完成本机、Hub、代理和启动偏好配置，点击保存。
-4、回到托盘菜单启动或重启 Host，再点「打开 Capri FE」即可进入本地 Web UI。
+### 2. 下载并启动 Host
 
-首次打开若被系统拦下，右键点「打开」，或：
+在 [Releases](https://github.com/AgentsHarness/capri-host/releases/latest) 选择对应平台的包：
 
-```bash
-xattr -dr com.apple.quarantine /Applications/Capri.app
-```
+| 平台 | 下载与启动 |
+| --- | --- |
+| macOS 13+ · Apple Silicon | 选择 `Capri-…-macos.dmg` 或应用 ZIP，将 `Capri.app` 拖入「应用程序」，从菜单栏打开设置并启动 Host。 |
+| Windows · amd64 / arm64 | 解压 `Capri-…-windows-….zip`，保留目录结构，运行顶层 `Capri.exe`。托盘应用负责管理 `bin/` 下的 Host。 |
+| Linux / macOS · amd64 / arm64 | 解压对应的 `Capri-host-…-linux-….zip` 或 `Capri-host-…-darwin-….zip`，在终端运行 `./capri-host`。Intel Mac 选 `darwin-amd64`。 |
 
-### Windows 应用（推荐）
-
-下载 `Capri-vX.Y.Z-windows-amd64.zip`（或 `Capri-vX.Y.Z-windows-arm64.zip`，按系统架构选择；`X.Y.Z` 为 Release 版本号），解压后进入 `Capri`
-目录，双击 **`Capri.exe`**。
-
-目录结构：
-
-```
-Capri/
-├── Capri.exe            双击运行的就是它：托盘图标、对话框、Host 进程的启停
-└── bin/
-    └── Capri-host.exe   干活的引擎（HTTP + grok），由 Capri.exe 拉起
-```
-
-**引擎不要单独双击**——它是个控制台程序，双击只会开一个黑窗口。整个目录一起保留，
-`Capri.exe` 按相对位置找 `bin/Capri-host.exe`。
-
-点击托盘菜单的设置进入网页设置界面，配置好即可保存，然后通过托盘菜单启动或重启 Host。
-## 命令行二进制
-
-从 Releases 下对应平台的 `Capri-host-*`：
+例如，已安装 Codex 的 macOS 或 Linux 用户可以在解压目录直接运行：
 
 ```bash
-chmod +x Capri-host   # 按实际文件名
-./Capri-host
+CAPRI_CODEX_BIN=codex ./capri-host
 ```
 
-可以只用环境变量配置，适合脚本、launchd、systemd，以及在服务器上跑。
+### 3. 发出第一条任务
 
-### 从源码构建
+打开 <http://localhost:8765>，选择 Agent 和一个你信任的工作目录，新建对话。可以先让它「阅读这个项目的入口，告诉我如何运行测试，先不要修改文件」。看到实时回复后，关掉网页再打开，仍可回到原会话。
 
-```bash
-git clone https://github.com/AgentsHarness/capri-host.git
-cd capri-host
-go run ./cmd/capri-host
+> **执行权限**：Agent 使用它在这台电脑上的权限。Pi 默认沿用本机工具策略，如需逐次确认，请在运行时设置中选择「填入随包扩展」，保存并重启。详见 [Pi 工具审批](docs/runtimes.md#pi-工具审批)。
+
+## 一台 Host，多个工作区
+
+- **并行跑任务**：不同会话可以选择不同的 Agent，重新打开时仍使用原来的运行时。Host 优先复用 Agent 的原生会话和历史记录。
+- **分开改代码**：仓库首次提交后，可在新对话中开启 Git worktree。每个任务使用独立工作树，按文件、代码块查看差异并暂存、提交。[会话分支、复制与回退](docs/branches.md)
+- **离开网页也能继续**：浏览器断开不等于任务停止。只要 Host 和 Agent 仍在运行，重新连接就能同步输出、待审批请求与[后台活动](docs/activity.md)。退出 Host 会停止子进程。
+- **按需占用资源**：最多保留两个空闲 Pi 进程，空闲满两分钟就回收。下次发送消息时恢复原会话，运行中或等待应答的任务不计入空闲名额。
+- **保留各自的工具**：按当前 Agent 的能力提供模型、推理强度、消息队列、MCP、技能和工作流入口。[扩展与能力边界](docs/private-extensions.md)
+
+## 三端架构与远程连接
+
+```text
+本机   浏览器（Host 内置 FE） ↔ Host :8765 ↔ 本机 Agent / 工作区
+中继   浏览器（独立部署 FE）  ↔ 自建 Hub   ↔ Host × N ↔ 各自的 Agent / 工作区
 ```
 
-浏览器打开 <http://localhost:8765>。
+[Capri FE](https://github.com/AgentsHarness/capri-fe) 负责展示与操作，Host 负责执行，Hub 负责设备配对和转发。**要使用中继，必须在自己的服务器上部署 [Capri Hub](https://github.com/AgentsHarness/capri-hub#部署中继)，并单独部署 FE。**
 
-要出 Windows 那套目录（`Capri/Capri.exe` + `Capri/bin/Capri-host.exe`，清单按架构生成）：
+1. 登录自建的 FE，在左上角点「添加 Host」，获取当前用户的 6 位配对码。
+2. 在每台 Host 的设置中填入 Hub 地址和配对码。为同一账号下的每台设备设置不同的 `HOST_ID`，例如 `studio` 和 `build`。
+3. Host 主动连接 Hub，无需对公网开放 `8765`。配对后回到 FE，选择设备即可。通过 Hub 查看历史时，默认先传对话和工具摘要，详情按需加载。
 
-```bash
-./packaging/windows/make-exes.sh amd64 arm64
-```
+命令行部署可使用 `HUB_URL` 和 `HUB_PAIR_CODE`。首次配对成功后，Host 将配对凭据保存在 `CAPRI_HOME/hub.json`；后续保留 Hub 地址和设备标识即可，不要反复传入旧配对码。
 
-macOS 应用同理：`./packaging/macos/make-app.sh`（arm64，macOS 13+）。
+## 配置与访问范围
 
-打包脚本会用 Keychain 里的签名身份签 app（优先 `Capri Dev`，`CAPRI_CODESIGN_IDENTITY` 可指定；
-没有可用身份时退回 ad-hoc）。这一点对权限有实际影响：ad-hoc 签名的代码身份是 cdhash，
-源码或版本一变，系统里已授权的屏幕录制等权限就失配，表现为反复弹权限提示。用证书签名则身份恒定，
-授权一次即可。首次使用先跑一次 `./packaging/macos/make-cert.sh` 创建本地自签证书。
-
-### 本地出发布包（不依赖 Actions）
-
-在 tag 对应提交上、macOS 本机执行：
-
-```bash
-scripts/release-local.sh v0.5.1 --build-only
-scripts/release-local.sh v0.5.1 --notes-file /tmp/notes.md
-```
-
-脚本会先构建 `../acp-fe` 并嵌入，再出 4 个平台 CLI zip、Windows zip、macOS app/dmg，
-产物在 `dist/release/<tag>/`。`--allow-dirty` 可带未提交改动出包。
-
-## 连接到 capri-hub
-
-在一台能被访问的服务器上先起 [capri-hub](https://github.com/AgentsHarness/capri-hub)，并部署 capri-fe，通过前端左上角添加 Host 获得配对码。
-
-macOS 应用和 Windows 托盘都在网页设置页里填 Hub URL 和配对码，配对成功后地址会留在 `config.json`。
-
-命令行启动则需要提供环境变量：
-
-```bash
-# 自行修改
-HUB_URL=http://<hub>:8787
-HUB_PAIR_CODE=XXXXXX
-HOST_ID=pc
-HOST_NAME="家里的 Mac"
-FE_TOKEN=XXXXXX
-nohup ./Capri-host >> Capri-host.log 2>&1 & echo $! > capri-host.pid
-```
-
-配对成功后 token 写在 `~/.capri-host/hub.json`，之后只需带 `HUB_URL`、`FE_TOKEN` 重启。浏览器打开独立部署的前端地址，选这台 Host 即可。
-
-## 配置
-
-两处可配，**环境变量优先于文件**：
-
-1. `~/.capri-host/config.json`——macOS 应用和 Windows 托盘读写的是同一份，也可以手写；
-2. 环境变量——命令行、launchd、systemd 用这套，会覆盖文件里的同名字段。
-
-所以装了应用之后依然可以临时 `PORT=9000 ./Capri-host`。
+默认配置文件是 `~/.capri-host/config.json`。**环境变量优先于文件**；如网页改动没有生效，请先检查启动环境。以下示例假设 `codex` 和 `dsh` 已在 PATH 中：
 
 ```json
 {
   "bind": "127.0.0.1",
   "port": 8765,
-  "host_id": "mba",
-  "host_name": "MacBook Air",
-  "hub_url": "https://agents.example.com",
-  "fe_token": "",
-  "grok_bin": "",
-  "agent_env": {},
-  "hub_pair_code": "",
-  "proxy": "",
-  "no_proxy": ""
+  "host_id": "studio",
+  "host_name": "Mac Studio",
+  "default_runtime": "codex",
+  "codex_bin": "codex",
+  "dsh_bin": "dsh"
 }
 ```
 
-`agent_env` 用来给本机拉起的 grok agent 子进程追加环境变量，例如 `{"XAI_API_KEY": "...", "GROK_LOG": "debug"}`。它与 `proxy` / `agent_proxy` 生成的代理变量合并，同名时 `agent_env` 优先；未列出的变量继续从 host 进程环境继承。
+| 环境变量 | 用途 |
+| --- | --- |
+| `BIND` / `PORT` | 默认 `127.0.0.1:8765`。监听非回环地址时必须设置访问令牌，否则拒绝启动。 |
+| `FE_TOKEN` | 保护本机接口。与 Hub 的同名令牌相互独立，不必相同。 |
+| `CAPRI_HOME` | 配置与状态目录，默认 `~/.capri-host`。可用于隔离开发实例。 |
+| `CAPRI_DEFAULT_RUNTIME` | 首选 `pi`、`grok`、`codex` 或 `dsh`。浏览器已有的设备偏好优先。 |
+| `HOST_ID` / `HOST_NAME` | 设备标识和显示名称。多台设备不要复用标识。 |
+| `HUB_URL` / `HUB_PAIR_CODE` | 自建 Hub 地址和首次配对码。留空 Hub 地址即可仅使用本机模式。 |
+| `HUB_QUIC_HOST` / `HUB_QUIC_PIN` / `HUB_QUIC_DISABLE` | 指定 QUIC 目的地址、证书公钥指纹，或设 `HUB_QUIC_DISABLE=1` 只用 WebSocket。 |
+| `PROXY` / `NO_PROXY` | 出站代理与排除列表。可用 `AGENT_PROXY`、`HUB_PROXY` 分别控制两条连接。 |
+| `CAPRI_WORKSPACE_READ_ONLY` / `CAPRI_WORKSPACE_OFFLINE` | 设为 `1` 分别限制工作区写入或 Git 同步。这些开关不限制 Agent 自己的工具权限。 |
 
-测试或便携安装可设 `CAPRI_HOME` 换掉配置目录。
+在可信局域网直连时，请同时设置 `FE_TOKEN` 并限制访问来源。不要将 Host 端口直接暴露在公网。经 Hub 中继时浏览器使用 Hub 的用户凭据；切换到本机直连时可能需要另行输入 Host 的令牌。
 
-## 常用变量
+## 从源码构建
 
-| 变量            | 默认        | 说明                                                                                                                                 |
-| --------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `PORT`          | `8765`      | HTTP 端口（界面 + 接口）                                                                                                             |
-| `BIND`          | `127.0.0.1` | 监听地址。默认只听回环，只有本机能够直连；要让手机等同网段设备访问，显式设 `BIND=0.0.0.0`——那**必须**同时设 `FE_TOKEN`，否则拒绝启动 |
-| `GROK_BIN`      | `grok`      | grok 可执行文件；留空则按常见路径探测                                                                                                |
-| `HOST_ID`       | `local`     | 多机时用来区分                                                                                                                       |
-| `HOST_NAME`     | `Local Host`| 界面上的名字                                                                                                                         |
-| `XAI_API_KEY`   | —           | 可选；也可以写进 `agent_env`，否则用 `grok login`                                                                                    |
-| `HUB_URL`       | —           | 设置后连上 Hub                                                                                                                       |
-| `HUB_PAIR_CODE` | —           | 一次性配对码                                                                                                                         |
-| `FE_TOKEN`      | —           | 本机接口的访问密钥（`/api/*`、`/events`）。与 Hub 的 `FE_TOKEN` **是两把独立的钥匙**，见下                                            |
-| `HUB_QUIC_PIN`  | —           | 自签 hub 的 QUIC 证书指纹（见 `docs/DEPLOY.md`）                                                                                     |
-| `PROXY`         | —           | 出网代理，可只写 `host:port`（自动补 `http://`）。留空则 macOS 读取系统网络设置里的代理；系统未开时直连                                 |
-| `NO_PROXY`      | —           | 不走代理的地址列表，逗号分隔。留空则沿用系统网络设置里的排除列表                                                                      |
-| `CAPRI_HOME`    | `~/.capri-host` | 配置目录（`config.json`、`hub.json` 都在这下面）                                                                                 |
-
-## 两把 `FE_TOKEN`
-
-Hub 和每台 Host 各有一把 `FE_TOKEN`，它们保护的对象不同，**不要求同值**：
-
-- 经 Hub 中继的请求由 Host 进程自己注入凭据，浏览器只出示 Hub 那把；
-- 浏览器直连本机端口（`127.0.0.1:8765`，省一跳延迟、Hub 挂了也还能用）时，出示的才是这台 Host 那把。
-
-所以典型配法是：只在 Hub 上设 `FE_TOKEN`，Host 留空——回环 + 无密钥 = 近路是免鉴权的本机请求，
-浏览器全程只问一次。给 Host 也设上一把同样可以：页面会先拿 Hub 那把探一次本机
-（`GET /api/probe`），两把同值就不再多问，不同值才弹一次「这台 Host 的钥匙」。
-Host 的密钥被拒只会让那一台退回 Hub 中继，不影响 Hub 登录。
-
-## 项目生态
-
-|                                 项目                        |          简介                       |
-| ------------------------------------------------------- | ------------------------------- |
-| [AgentsHarness](https://github.com/AgentsHarness)       | 总项目                          |
-| [capri-hub](https://github.com/AgentsHarness/capri-hub) | 中继节点，转发用户和 Agent 消息 |
-| [capri-fe](https://github.com/AgentsHarness/capri-fe)   | WebUI                           |
-
-## 友情链接
-
-[Linux.do](https://linux.do)
-
-MIT
-
-## 跨平台开发（WSL / macOS / Windows）
-
-仓库统一使用 LF 换行，Windows 专用脚本（`.bat` / `.cmd` / `.ps1`）保留 CRLF，规则见 `.gitattributes`。
-
-在 WSL 中开发时建议：
+需要 Go 1.26.2 或更高版本、Node.js 24 和前端 [package.json](https://github.com/AgentsHarness/capri-fe/blob/main/package.json) 指定的 pnpm。以下命令适用于全新工作目录：
 
 ```bash
-git config core.autocrlf input
-git config core.filemode false
+git clone https://github.com/AgentsHarness/capri-hub.git acp-hub
+git clone https://github.com/AgentsHarness/capri-fe.git acp-fe
+git clone https://github.com/AgentsHarness/capri-host.git acp-host
+
+cd acp-fe
+pnpm install --frozen-lockfile
+pnpm run build
+cd ../acp-host
+mkdir -p internal/server/web/dist
+cp -R ../acp-fe/dist/. internal/server/web/dist/
+go build -o capri-host ./cmd/capri-host
+./capri-host
 ```
 
-把仓库放在 WSL 的 Linux 文件系统（例如 `~/projects/capri-host`），不要长期直接在 `/mnt/c` 或 `/mnt/d` 挂载盘里开发；挂载盘的文件权限和换行更容易产生 Git 噪音。修改换行策略时，单独执行 `git add --renormalize .` 并提交，不要混进功能改动。
+[go.mod](go.mod) 使用相邻的 `../acp-hub/wire` 共享协议，**只需要源码，不必启动 Hub**。Host 在编译时嵌入 [web/dist](internal/server/web.go)，前端改动后需重新构建并复制产物。
+
+<details>
+<summary>开发、验证与打包</summary>
+
+- 运行 `go test ./...`。开发新 Agent 时，先看[会话协议](docs/capri-protocol.md)、[驱动接口](internal/protocol/runtime.go)和[注册入口](internal/adapters/builtin.go)。
+- 完整本地出包需要 macOS 和 Xcode 工具，使用 [release-local.sh](scripts/release-local.sh) 的 `--build-only` 模式。[macOS 签名](packaging/macos/README.md) · [Windows 打包](packaging/windows/make-exes.sh)
+- WSL 开发建议把仓库放在 Linux 文件系统中，保留 [.gitattributes](.gitattributes) 的换行规则。
+
+</details>
+
+[提交问题](https://github.com/AgentsHarness/capri-host/issues) 时请附操作系统、Host 与 Agent 版本、连接模式和复现步骤。分享日志前移除令牌、配对码及敏感路径。
+
+[AgentsHarness](https://github.com/AgentsHarness) · [Capri FE](https://github.com/AgentsHarness/capri-fe) · [Capri Hub](https://github.com/AgentsHarness/capri-hub) · [Linux.do](https://linux.do) · [MIT 许可](LICENSE)

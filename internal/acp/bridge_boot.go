@@ -118,8 +118,7 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 	caps := DefaultClientCaps()
 	meta, capabilities := initMetaSeeds(), initCapabilitiesMeta()
 	if b.cfg.WebClient {
-		// Grok lazily starts its local index for web clients only. Preserve
-		// an explicit launcher identity and the Capri clientInfo below.
+		// Grok lazily starts its local index for web clients only.
 		if meta["clientIdentifier"] == nil {
 			meta["clientType"] = "grok_web"
 		}
@@ -135,11 +134,6 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 			},
 			"terminal": caps.Terminal,
 			kMeta:      capabilities,
-		},
-		"clientInfo": map[string]any{
-			"name":    "capri-host",
-			kTitle:    "ACP Host",
-			"version": EffectiveVersion(),
 		},
 		kMeta: meta,
 	}, bootTimeout)
@@ -192,22 +186,16 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 
 // initClientType mirrors the Grok Build TUI's initialize `_meta`
 // (xai-grok-pager/src/client_identity.rs): PAGER_CLIENT_TYPE is the literal
-// "grok-pager"; clientVersion rides buildinfo.Version (build-time injected).
+// "grok-pager".
 const initClientType = "grok-pager"
 
-// initMetaSeeds builds the initialize request `_meta` (the TUI's
-// build_initialize_meta analog): clientType/clientVersion always present,
-// the remaining seeds only when their env var is set (absent env = key
-// omitted, matching the TUI's default). Verified against the agent's reads:
+// initMetaSeeds builds the initialize request `_meta`.
 // clientIdentifier (acp_agent.rs:134), clientSource (mod.rs:2212),
 // systemPromptOverride (mod.rs:1119), rules (mod.rs:1099), mcpApps
 // (acp_agent.rs:167), bufferingSettings (acp_agent.rs:176), startupHints
 // (agent_ops.rs:4108).
 func initMetaSeeds() map[string]any {
-	meta := map[string]any{
-		"clientType":    initClientType,
-		"clientVersion": EffectiveVersion(),
-	}
+	meta := map[string]any{"clientType": initClientType}
 	addStringEnv(meta, "clientIdentifier", "ACP_INIT_CLIENT_IDENTIFIER")
 	addStringEnv(meta, "clientSource", "ACP_INIT_CLIENT_SOURCE")
 	addStringEnv(meta, "systemPromptOverride", "ACP_INIT_SYSTEM_PROMPT_OVERRIDE")

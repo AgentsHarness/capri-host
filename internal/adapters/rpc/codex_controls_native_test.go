@@ -58,6 +58,11 @@ func TestNativeCodexPlanUsageAndCompaction(t *testing.T) {
 	var count atomic.Int32
 	blocked := make(chan struct{})
 	driver := controlDriver(t, "codex", func(w http.ResponseWriter, r *http.Request) {
+		product, _, _ := strings.Cut(r.UserAgent(), " ")
+		version, ok := strings.CutPrefix(product, "codex-tui/")
+		if !ok || version == "" || !strings.HasSuffix(r.UserAgent(), "(codex-tui; "+version+")") {
+			t.Errorf("unexpected Codex User-Agent %q", r.UserAgent())
+		}
 		data, _ := io.ReadAll(r.Body)
 		var body struct {
 			Reasoning struct{ Effort string }

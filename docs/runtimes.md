@@ -34,8 +34,8 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 | `grok_bin` | `GROK_BIN` | 自动探测 Grok Build，也可指定命令名或绝对路径 |
 | `pi_sessions_dir` | `CAPRI_PI_SESSIONS_DIR` | 可选。启动时发现这个绝对路径下的 Pi 原生 JSONL 历史，如 `~/.pi/agent/sessions` 展开后的路径 |
 | `pi_approval_extension` | `CAPRI_PI_APPROVAL_EXTENSION` | 可选。指定随附的 `pi-approval.ts` 绝对路径 |
-| `dsh_bin` | `CAPRI_DSH_BIN` | 实验功能。设置为 `dsh` 或可执行文件绝对路径后启用 |
-| `codex_bin` | `CAPRI_CODEX_BIN` | 实验功能。设置为 `codex` 或可执行文件绝对路径后启用 |
+| `dsh_bin` | `CAPRI_DSH_BIN` | 设置为 `dsh` 或可执行文件绝对路径后启用 |
+| `codex_bin` | `CAPRI_CODEX_BIN` | 设置为 `codex` 或可执行文件绝对路径后启用 |
 
 ```json
 {
@@ -134,7 +134,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 | `/api/session-stats` | `sessionId`、`cwd` | `stats` 含轮数、工具步数、耗时、吞吐和缓存命中率。`context` 为当前窗口快照 |
 | `/api/git-info` | `sessionId`、`cwd` | `branch`、`isWorktree`、`mainRepo` |
 
-统计入口按驱动显式声明的能力开放，包括 `sessionInfo` 和 `sessionStats`。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)和[验证记录](metrics-replay.md)。
+统计入口按驱动显式声明的能力开放，包括 `sessionInfo` 和 `sessionStats`。输入框下方的统计条在连续调用增量到达时就地更新，运行中缺少可用增量 15 秒后补读。会话信息先展示已有名册与设备快照，点击「查看运行时明细」读取更多字段。访客仅在已有授权会话内读取统计。详见[统计字段与合并规则](capri-protocol.md#统计能力与读数边界)。
 
 ### 接入新 Agent
 

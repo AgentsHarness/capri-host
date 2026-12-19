@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
-	"github.com/AgentsHarness/capri-host/internal/buildinfo"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -152,18 +152,34 @@ func (driver *Driver) spawn(ctx context.Context, extra ...string) (*stdio.Client
 	return client, images, err
 }
 
+func (driver *Driver) codexClientInfo(ctx context.Context, home string) object {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	env := stdio.WithBinPath(driver.Bin, driver.Env)
+	output, _ := stdio.RunCommand(ctx, driver.Bin, env, home, "--version")
+	version := ""
+	fields := strings.Fields(stdio.Text(output))
+	if len(fields) >= 2 && (fields[0] == "codex-cli" || fields[0] == "codex") {
+		version = fields[1]
+	}
+	return object{"name": "codex-tui", "version": version}
+}
+
 func (driver *Driver) spawnInitialized(ctx context.Context, extra ...string) (*stdio.Client, object, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, nil, err
+	}
 	args := append([]string{"--profile", "acp"}, extra...)
 	initialize := object{"protocolVersion": 1, "clientCapabilities": object{}}
 	if driver.Kind == "codex" {
 		args = []string{"app-server"}
 		initialize = object{
-			"clientInfo":   object{"name": "capri", "title": "Capri", "version": buildinfo.EffectiveVersion()},
+			"clientInfo":   driver.codexClientInfo(ctx, home),
 			"capabilities": object{"experimentalApi": true},
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	client, err := stdio.Spawn(driver.Bin, home, driver.Env, args, driver.receive)

@@ -23,6 +23,7 @@ import (
 // Only the model is simulated. Grok writes the test file, captures snapshots,
 // forks sessions, creates the worktree and performs each restore itself.
 func TestGrokNativeBranches(t *testing.T) {
+	t.Setenv("ACP_INIT_CLIENT_IDENTIFIER", "")
 	bin := os.Getenv("CAPRI_TEST_GROK_BIN")
 	if bin == "" {
 		t.Skip("set CAPRI_TEST_GROK_BIN to run the isolated native test")
@@ -86,6 +87,11 @@ func testGrokNativeBranch(t *testing.T, mode string, index int) {
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
 			return
+		}
+		origin, rest, _ := strings.Cut(r.UserAgent(), " ")
+		version, ok := strings.CutPrefix(origin, "grok-web/")
+		if !ok || version == "" || !strings.HasPrefix(rest, "grok-shell/"+version+" ") {
+			t.Errorf("unexpected Grok User-Agent %q", r.UserAgent())
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		var req struct {

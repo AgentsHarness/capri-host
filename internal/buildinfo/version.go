@@ -5,9 +5,7 @@ import "runtime/debug"
 // Version is stamped at build time via
 // go build -ldflags "-X github.com/AgentsHarness/capri-host/internal/buildinfo.Version=<tag>".
 // Plain `go build` / `go run` leaves it "dev"; EffectiveVersion reports a
-// git-derived dev-<shortsha> label for those builds. It feeds both the
-// initialize `clientInfo.version` and the `_meta` clientVersion, so the
-// released binary's version always equals its git tag.
+// git-derived dev-<shortsha> label for those builds.
 var Version = "dev"
 
 // EffectiveVersion returns the version this host should report externally.

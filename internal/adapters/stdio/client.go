@@ -63,6 +63,11 @@ type Client struct {
 	closeOnce sync.Once
 }
 
+func WithBinPath(bin string, env []string) []string {
+	path := filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH")
+	return append([]string{"PATH=" + path}, env...)
+}
+
 func Spawn(bin, cwd string, env, args []string, handle func(*Client, Object)) (*Client, error) {
 	if bin == "" {
 		return nil, errors.New("未找到 Agent 可执行文件")
@@ -70,8 +75,7 @@ func Spawn(bin, cwd string, env, args []string, handle func(*Client, Object)) (*
 	cmd := exec.Command(bin, args...)
 	procattr.HideConsole(cmd)
 	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	cmd.Env = append(cmd.Env, env...)
+	cmd.Env = append(os.Environ(), WithBinPath(bin, env)...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

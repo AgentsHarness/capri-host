@@ -283,7 +283,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 `UsageDelta` 表示一次调用消耗。`inputTokens` 包含缓存读和写，`outputTokens` 包含 `reasoningTokens`，总计不重复加分项。命中率按汇总后的缓存读除以汇总输入，限制在 0 到 1。缺模型归 `unknown`。Bridge 将 `turn_completed` 和 `response_completed` 上的 usage 视为每轮累计，同一个会话和 prompt 只取首条有效用量。
 
-托管会话从 `usageSeq:0` 起步，只为带调用增量的实时 `usage` 递增，`modelId` 指示归属。统计快照可带 `stats.usageSeq`，表示已覆盖的最后一次调用。Host 读取期间跨越调用、原生文件或在线 RPC 在运行中可能领先事件流时省略该边界。序号仅在同一 Host 进程和会话内有效。FE 按设备、连接代次、运行时、会话切换代次和工作目录隔离，只把与快照连续的调用加入累计。历史 `msgSeq`、整轮累计 usage 和仅有窗口的通知均不推进累计。重连后重新取基准，缺号时等待校正。完整刷新策略和实验见[阶段 06 请求回放](metrics-replay.md)。
+托管会话从 `usageSeq:0` 起步，只为带调用增量的实时 `usage` 递增，`modelId` 指示归属。统计快照可带 `stats.usageSeq`，表示已覆盖的最后一次调用。Host 读取期间跨越调用、原生文件或在线 RPC 在运行中可能领先事件流时省略该边界。序号仅在同一 Host 进程和会话内有效。FE 按设备、连接代次、运行时、会话切换代次和工作目录隔离，只把与快照连续的调用加入累计。历史 `msgSeq`、整轮累计 usage 和仅有窗口的通知均不推进累计。重连后重新取基准，缺号时等待校正。
 
 ## 接入一个驱动
 

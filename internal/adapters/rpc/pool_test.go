@@ -27,6 +27,10 @@ func TestMain(m *testing.M) {
 }
 
 func serveRPC(kind string, resume bool) {
+	if kind == "codex" && len(os.Args) == 2 && os.Args[1] == "--version" {
+		os.Stdout.WriteString("codex-cli 0.123.0-beta.2\n")
+		return
+	}
 	const native = "same-native-id"
 	// A probe must use temporary session storage even alongside a live peer.
 	preview := false
@@ -62,6 +66,10 @@ func serveRPC(kind string, resume bool) {
 				}
 			}
 		case "initialize":
+			if kind == "codex" && !reflect.DeepEqual(params["clientInfo"], object{"name": "codex-tui", "version": "0.123.0-beta.2"}) {
+				out.Encode(object{"id": frame["id"], "error": object{"code": -32602, "message": "unexpected Codex clientInfo"}})
+				continue
+			}
 			result["protocolVersion"] = 1
 			result["agentCapabilities"] = object{"promptCapabilities": object{"image": true}}
 		case "initialized":
