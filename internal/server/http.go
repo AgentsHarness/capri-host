@@ -51,6 +51,10 @@ type Server struct {
 	// orphaning a child process. nil in tests and in any embedder that does
 	// not care (see SetQuitFunc).
 	quitFn func()
+
+	// The idle check and refusal of new work must happen together.
+	work     sync.RWMutex
+	updating bool
 }
 
 func New(cfg config.Config, bridge coreAPI) *Server {

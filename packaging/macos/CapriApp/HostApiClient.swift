@@ -65,6 +65,22 @@ enum HostApiClient {
         return hub
     }
 
+    static func quitWhenIdle(port: Int, token: String) async throws -> Bool {
+        let url = URL(string: "http://127.0.0.1:\(port)/api/host/quit?whenIdle=1")!
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.httpMethod = "POST"
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, res) = try await URLSession.shared.data(for: req)
+        let status = (res as? HTTPURLResponse)?.statusCode
+        if status == 409 { return false }
+        guard status == 200, try JSONDecoder().decode(ApiResponse<HubSnapshot>.self, from: data).ok else {
+            throw AppError("无法确认 Host 空闲状态")
+        }
+        return true
+    }
+
     static func quit(port: Int, token: String) async {
         guard let url = URL(string: "http://127.0.0.1:\(port)/api/host/quit") else { return }
         var req = URLRequest(url: url, timeoutInterval: 2.0)

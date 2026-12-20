@@ -17,7 +17,7 @@ func (s *Server) routes() http.Handler {
 	// withIdempotency 在 withAuth 内侧：只有认证通过的请求才进入幂等表，
 	// 免得未授权请求用 key 污染 store。直连和中继按实际执行次数统计，
 	// 幂等回放和并发等待不会重复计数。
-	return s.withHostGuard(s.withCORS(withAuth(s.withIdempotency(s.withRequestLog(mux)), s.cfg.AccessToken, s.authLimiter)))
+	return s.withHostGuard(s.withCORS(withAuth(s.withUpdateGuard(s.withIdempotency(s.withRequestLog(mux))), s.cfg.AccessToken, s.authLimiter)))
 }
 
 func (s *Server) routeMux() *http.ServeMux {

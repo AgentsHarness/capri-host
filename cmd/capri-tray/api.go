@@ -58,6 +58,7 @@ func newAPIClient(port int, token string) *apiClient {
 // /api/probe's; it rides along here so one decoder covers the lot.
 type envelope struct {
 	OK      bool            `json:"ok"`
+	Busy    bool            `json:"busy"`
 	Error   string          `json:"error"`
 	Version string          `json:"version"`
 	Hub     *hubstate.State `json:"hub"`

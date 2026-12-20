@@ -34,6 +34,8 @@ struct ConfigFile: Codable, Equatable {
     var startHostOnLaunch: Bool?
     var startAtLogin: Bool?
     var keepAwake: Bool?
+    var updateCheckHours: Int?
+    var autoUpdateWhenIdle: Bool?
 
     enum CodingKeys: String, CodingKey, CaseIterable {
         case bind, port
@@ -60,6 +62,8 @@ struct ConfigFile: Codable, Equatable {
         case startHostOnLaunch = "start_host_on_launch"
         case startAtLogin = "start_at_login"
         case keepAwake = "keep_awake"
+        case updateCheckHours = "update_check_hours"
+        case autoUpdateWhenIdle = "auto_update_when_idle"
     }
 
     var listenPort: Int {

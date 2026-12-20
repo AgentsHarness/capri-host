@@ -75,7 +75,10 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// （524/504）从根上消失。回合执行路径不变：context.Background() 使
 	// 客户端断开不会取消回合——浏览器 crash / 关页后回合照常跑完，进度
 	// 与结果仍走 live 通道，只有显式 /api/cancel 能停它。
+	// Keep the admission covered until the detached turn reaches the runtime.
+	s.work.RLock()
 	run := func() error {
+		defer s.work.RUnlock()
 		if s.promptFn != nil {
 			_, err := s.promptFn(context.Background(), body.SessionID, body.Blocks)
 			return err

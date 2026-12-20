@@ -30,20 +30,22 @@ type hostConfigResponse struct {
 type hostConfigUpdate struct {
 	catalog.RuntimePatch
 	runtimeConfigUpdate
-	Bind              *string            `json:"bind"`
-	Port              *int               `json:"port"`
-	HostID            *string            `json:"host_id"`
-	HostName          *string            `json:"host_name"`
-	HubURL            *string            `json:"hub_url"`
-	FEToken           *string            `json:"fe_token"`
-	AgentEnv          *map[string]string `json:"agent_env"`
-	Proxy             *string            `json:"proxy"`
-	NoProxy           *string            `json:"no_proxy"`
-	AgentProxy        *bool              `json:"agent_proxy"`
-	HubProxy          *bool              `json:"hub_proxy"`
-	StartHostOnLaunch *bool              `json:"start_host_on_launch"`
-	StartAtLogin      *bool              `json:"start_at_login"`
-	KeepAwake         *bool              `json:"keep_awake"`
+	Bind               *string            `json:"bind"`
+	Port               *int               `json:"port"`
+	HostID             *string            `json:"host_id"`
+	HostName           *string            `json:"host_name"`
+	HubURL             *string            `json:"hub_url"`
+	FEToken            *string            `json:"fe_token"`
+	AgentEnv           *map[string]string `json:"agent_env"`
+	Proxy              *string            `json:"proxy"`
+	NoProxy            *string            `json:"no_proxy"`
+	AgentProxy         *bool              `json:"agent_proxy"`
+	HubProxy           *bool              `json:"hub_proxy"`
+	StartHostOnLaunch  *bool              `json:"start_host_on_launch"`
+	StartAtLogin       *bool              `json:"start_at_login"`
+	KeepAwake          *bool              `json:"keep_awake"`
+	UpdateCheckHours   *int               `json:"update_check_hours"`
+	AutoUpdateWhenIdle *bool              `json:"auto_update_when_idle"`
 }
 
 func (s *Server) handleGetHostConfig(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +88,11 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 
 	if body.Port != nil && *body.Port <= 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "端口必须是正整数"})
+		return
+	}
+
+	if hours := body.UpdateCheckHours; hours != nil && (*hours < 0 || *hours > 168) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "更新检查间隔须为 0 至 168 小时"})
 		return
 	}
 
@@ -145,6 +152,12 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.KeepAwake != nil {
 			f.KeepAwake = body.KeepAwake
+		}
+		if body.UpdateCheckHours != nil {
+			f.UpdateCheckHours = body.UpdateCheckHours
+		}
+		if body.AutoUpdateWhenIdle != nil {
+			f.AutoUpdateWhenIdle = *body.AutoUpdateWhenIdle
 		}
 		bind := strings.TrimSpace(f.Bind)
 		if bind != "" && bind != "127.0.0.1" && bind != "localhost" && bind != "::1" && strings.TrimSpace(f.FEToken) == "" {

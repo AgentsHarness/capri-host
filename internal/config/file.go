@@ -67,6 +67,9 @@ type File struct {
 	StartAtLogin *bool `json:"start_at_login,omitempty"`
 	// KeepAwake 由托盘读取：是否阻止系统休眠。
 	KeepAwake *bool `json:"keep_awake,omitempty"`
+	// nil 表示每天检查，0 表示仅手动。自动安装须显式开启。
+	UpdateCheckHours   *int `json:"update_check_hours,omitempty"`
+	AutoUpdateWhenIdle bool `json:"auto_update_when_idle,omitempty"`
 }
 
 // ShouldKeepAwake 缺省为 false。

@@ -16,6 +16,7 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/acp"
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/hubstate"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── host control surface ──────────────────────────────────────────────
@@ -453,5 +454,63 @@ func TestRuntimeBinariesPatchIsAtomic(t *testing.T) {
 	cfg, err := config.LoadFile()
 	if err != nil || cfg.DefaultRuntime != "pi" || cfg.PiBin != bin || cfg.CodexBin != bin || cfg.GrokBin != bin || cfg.DSHBin != "" {
 		t.Fatalf("runtime patch changed unrelated fields: %+v, %v", cfg, err)
+	}
+}
+
+func TestQuitWhenIdleProtectsAcceptedPrompts(t *testing.T) {
+	s, _ := newFakeAgentServer(t)
+	createActiveSession(t, s)
+	quit := make(chan struct{}, 1)
+	s.SetQuitFunc(func() { quit <- struct{}{} })
+	release := make(chan struct{})
+	s.promptFn = func(context.Context, string, []capri.ContentBlock) (string, error) {
+		<-release
+		return "", nil
+	}
+	const prompt = `{"sessionId":"sess-new","blocks":[{"type":"text","text":"run"}]}`
+	const idleQuit = "/api/host/quit?whenIdle=1"
+	first := postControlJSON(t, s, "/api/prompt", prompt)
+	busy := postControlJSON(t, s, idleQuit, "{}")
+	close(release)
+	if first.Code != 200 || busy.Code != 409 || !strings.Contains(busy.Body.String(), `"busy":true`) {
+		t.Fatalf("prompt %s, quit %s", first.Body, busy.Body)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for postControlJSON(t, s, idleQuit, "{}").Code != 200 {
+		if time.Now().After(deadline) {
+			t.Fatal("never became idle")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-quit:
+	case <-time.After(time.Second):
+		t.Fatal("quit not called")
+	}
+	if rec := postControlJSON(t, s, "/api/prompt", prompt); rec.Code != 503 {
+		t.Fatalf("admitted work after quit: %s", rec.Body)
+	}
+}
+
+func TestUpdateSettingsPersistZeroAndRejectInvalidInterval(t *testing.T) {
+	t.Setenv(config.HomeEnv, t.TempDir())
+	s := newControlServer(t)
+	for _, body := range []string{`{"update_check_hours":6,"auto_update_when_idle":true}`, `{"update_check_hours":0,"auto_update_when_idle":false}`} {
+		rec := postControlJSON(t, s, "/api/host/config", body)
+		if rec.Code != 200 {
+			t.Fatal(rec.Body.String())
+		}
+		f, err := config.LoadFile()
+		if err != nil || f.UpdateCheckHours == nil || f.AutoUpdateWhenIdle != strings.Contains(body, "true") {
+			t.Fatal(body, err)
+		}
+	}
+	for _, body := range []string{`{"update_check_hours":-1}`, `{"update_check_hours":169}`} {
+		if rec := postControlJSON(t, s, "/api/host/config", body); rec.Code != 400 {
+			t.Fatal(rec.Body.String())
+		}
+	}
+	if f, err := config.LoadFile(); err != nil || f.UpdateCheckHours == nil || *f.UpdateCheckHours != 0 {
+		t.Fatal("manual-only preference lost", err)
 	}
 }

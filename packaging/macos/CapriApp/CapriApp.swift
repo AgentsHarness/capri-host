@@ -34,6 +34,8 @@ struct CapriApp: App {
                 get: { model.startAtLogin },
                 set: { model.setStartAtLogin($0) }
             ))
+            Button(model.updateTitle) { model.checkUpdate(manual: true) }
+                .disabled(model.checkingUpdate)
             Button("打开日志") { model.openLogs() }
             Divider()
             Button("退出 Capri") {

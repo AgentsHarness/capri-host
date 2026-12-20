@@ -70,6 +70,9 @@ type trayApp struct {
 	mSettings *systray.MenuItem
 	mBoot     *systray.MenuItem
 	mInfo     *systray.MenuItem
+	mUpdate   *systray.MenuItem
+	lifecycle sync.Mutex
+	staged    string
 	mLog      *systray.MenuItem
 	mEdit     *systray.MenuItem
 
@@ -187,6 +190,7 @@ func (t *trayApp) onReady() {
 	if !autostartSupported() {
 		t.mBoot.Disable()
 	}
+	t.mUpdate = systray.AddMenuItem("检查更新…", "检查 GitHub Releases 上的新版 Capri")
 	t.mInfo = systray.AddMenuItem("连接与诊断信息…", "查看本机名称、端口、内网/Hub 地址及详细网络诊断")
 	t.mLog = systray.AddMenuItem("打开日志目录", "打开 Capri 与 Capri-host 的运行日志文件夹")
 	t.mEdit = systray.AddMenuItem("编辑原始配置 (config.json)", "用文本编辑器打开 "+config.Path())
@@ -208,7 +212,7 @@ func (t *trayApp) onReady() {
 	go t.watch(t.mEdit.ClickedCh, t.onEditSettings)
 	go t.watch(t.mQuit.ClickedCh, t.onQuit)
 
-	if t.settingsSnapshot().ShouldStartHostOnLaunch() {
+	if startAfterUpdate(t.settingsSnapshot().ShouldStartHostOnLaunch()) {
 		if err := t.host.start(); err != nil {
 			logf("启动 Capri-host 失败: %v", err)
 		}
@@ -216,6 +220,7 @@ func (t *trayApp) onReady() {
 
 	t.poll()
 	go t.pollLoop()
+	go t.updateLoop()
 	go t.netRefreshLoop()
 
 	logf("托盘已就绪（host=%s 端口=%d 休眠控制=%v 开机自启=%v）",
@@ -224,7 +229,9 @@ func (t *trayApp) onReady() {
 
 func (t *trayApp) watch(ch <-chan struct{}, fn func()) {
 	for range ch {
+		t.lifecycle.Lock()
 		fn()
+		t.lifecycle.Unlock()
 	}
 }
 
@@ -600,6 +607,7 @@ func (t *trayApp) onInfo() {
 func (t *trayApp) onQuit() {
 	t.quitOnce.Do(func() {
 		logf("用户请求退出")
+		t.clearStage()
 		t.stopHost()
 		systray.Quit()
 	})

@@ -16,10 +16,13 @@ final class AppModel: ObservableObject {
     @Published var hubSnapshot: HubSnapshot?
     @Published var lanBound = false
 
-    private let host = HostProcess()
+    let host = HostProcess()
+    @Published var updateTitle = "检查更新…"
+    @Published var checkingUpdate = false
+    var update = TrayUpdate()
     private let sleepInhibitor = SleepInhibitor()
     private var timer: Timer?
-    private var changingHost = false
+    var changingHost = false
     private var hubFetchGen = 0
     private var hubFetchBusy = false
     private var lastStartAtLoginPref: Bool?
@@ -58,7 +61,8 @@ final class AppModel: ObservableObject {
             openSettings()
             return
         }
-        if f.shouldStartHostOnLaunch {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--resume-host") || (f.shouldStartHostOnLaunch && !args.contains("--keep-stopped")) {
             startHost()
         }
     }
@@ -140,6 +144,7 @@ final class AppModel: ObservableObject {
         if keepAwake != awake { keepAwake = awake }
         if lanBound != f.isLAN { lanBound = f.isLAN }
         guard !changingHost else { return }
+        checkUpdate(manual: false, config: f)
         if host.isRunning, let endpoint = host.endpoint() {
             // 状态请求本身即可确认监听，正常运行时无需另做阻塞式端口探测。
             pollHub(port: endpoint.port, token: endpoint.token)
@@ -258,6 +263,7 @@ final class AppModel: ObservableObject {
     }
 
     func stopHostOnTerminate() {
+        update.cleanup()
         changingHost = true
         invalidateHubFetch()
         host.stop()

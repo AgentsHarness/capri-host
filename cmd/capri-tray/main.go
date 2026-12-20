@@ -41,6 +41,9 @@ func main() {
 			_ = trayLog.Close()
 		}
 	}()
+	if finishUpdate() {
+		return
+	}
 	logf("Capri %s 启动", version)
 
 	// One tray per logon session. A second double-click should surface the

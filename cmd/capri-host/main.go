@@ -18,6 +18,7 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-host/internal/runtime"
 	"github.com/AgentsHarness/capri-host/internal/server"
+	"github.com/AgentsHarness/capri-host/internal/update"
 )
 
 // version rides buildinfo.EffectiveVersion: release builds stamp the tag via
@@ -35,6 +36,15 @@ var version = buildinfo.EffectiveVersion()
 // cannot use.
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--tray-update" {
+		result, err := update.Run(version, os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(result)
+		return
+	}
 	log.Printf("[Capri-host] version %s", version)
 	cfg := config.Load()
 

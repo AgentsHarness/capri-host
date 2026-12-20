@@ -9,10 +9,44 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+// IdleForUpdate checks every runtime, including inactive sessions and
+// peers being opened. An unloaded session by itself does not hold up a restart.
+func (manager *Manager) IdleForUpdate() bool {
+	for _, store := range manager.registry.Load().stores {
+		if probe, ok := store.(interface{ IdleForUpdate() bool }); ok {
+			if !probe.IdleForUpdate() {
+				return false
+			}
+			continue
+		}
+		state := store.Snapshot()
+		if state.Busy || state.Booting || len(state.PendingRequests) != 0 {
+			return false
+		}
+	}
+	for _, current := range manager.all() {
+		if !current.op.TryLock() {
+			return false
+		}
+		current.mu.Lock()
+		idle := current.noWorkLocked()
+		current.mu.Unlock()
+		current.op.Unlock()
+		if !idle {
+			return false
+		}
+	}
+	return true
+}
+
 // Called with mu held. A paused follow-up or a reply being written still
 // belongs to the peer. Pi can also hold shell history before its first chat.
 func (current *session) idleLocked() bool {
-	return current.peer != nil && !current.closed && current.active == nil &&
+	return current.peer != nil && !current.closed && current.noWorkLocked()
+}
+
+func (current *session) noWorkLocked() bool {
+	return current.active == nil &&
 		current.compactAt.IsZero() && !current.settling && len(current.queue) == 0 &&
 		len(current.pending) == 0 && current.replying == 0 && current.liveUpdates.Len() == 0 && !current.hasLiveResources()
 }

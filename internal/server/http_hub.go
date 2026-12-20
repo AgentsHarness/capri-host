@@ -9,6 +9,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/hubstate"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // HubController is the slice of the hub client this API needs. Declaring it as
@@ -263,6 +264,35 @@ func (s *Server) SetQuitFunc(fn func()) {
 	s.hubMu.Unlock()
 }
 
+// Track POSTs from both local and relayed clients. Long-lived event
+// subscriptions stay connected until the normal server shutdown.
+func (s *Server) withUpdateGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path != capri.HostQuitPath {
+			s.work.RLock()
+			defer s.work.RUnlock()
+			if s.updating {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Host 正在重启更新"})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) beginIdleUpdate() bool {
+	if !s.work.TryLock() {
+		return false
+	}
+	defer s.work.Unlock()
+	idle, ok := s.bridge.(interface{ IdleForUpdate() bool })
+	if s.updating || !ok || !idle.IdleForUpdate() {
+		return false
+	}
+	s.updating = true
+	return true
+}
+
 // handleHostQuit answers POST /api/host/quit. It answers first and stops
 // afterwards, so the caller sees a response instead of a dropped connection.
 func (s *Server) handleHostQuit(w http.ResponseWriter, r *http.Request) {
@@ -273,6 +303,10 @@ func (s *Server) handleHostQuit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok": false, "error": "本机未启用退出控制",
 		})
+		return
+	}
+	if r.URL.Query().Get("whenIdle") == "1" && !s.beginIdleUpdate() {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "busy": true})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

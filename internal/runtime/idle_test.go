@@ -154,13 +154,13 @@ func TestIdleEvictionProtectsWork(t *testing.T) {
 	peer := driver.get(id)
 	expired := time.Now().Add(time.Hour)
 	sendForTest(t, manager, id, "running")
-	if current.evict(expired) {
-		t.Fatal("evicted a running turn")
+	if manager.IdleForUpdate() || current.evict(expired) {
+		t.Fatal("treated a running turn as idle")
 	}
 	peer.emit(protocol.Event{Type: protocol.Done})
 	peer.emit(protocol.Event{Type: protocol.CompactStarted, Compaction: &protocol.Compaction{}})
-	if current.evict(expired) {
-		t.Fatal("evicted a compacting peer")
+	if manager.IdleForUpdate() || current.evict(expired) {
+		t.Fatal("treated a compacting peer as idle")
 	}
 	peer.emit(protocol.Event{Type: protocol.CompactCompleted, Compaction: &protocol.Compaction{}})
 	peer.ask(protocol.Interaction{Kind: protocol.Permission, Options: []protocol.Option{{ID: "once", Label: "Allow"}}}, func(protocol.Answer) error {
@@ -180,14 +180,14 @@ func TestIdleEvictionProtectsWork(t *testing.T) {
 		}
 		return nil
 	})
-	if current.evict(expired) {
-		t.Fatal("evicted a pending approval")
+	if manager.IdleForUpdate() || current.evict(expired) {
+		t.Fatal("treated a pending approval as idle")
 	}
 	request := manager.Snapshot().PendingRequests[0]
 	if err := manager.RespondInteraction(answerFor(request, map[string]any{"outcome": "cancelled"})); err != nil {
 		t.Fatal(err)
 	}
-	if !current.evict(expired) {
+	if !manager.IdleForUpdate() || !current.evict(expired) {
 		t.Fatal("peer not released after approval")
 	}
 }

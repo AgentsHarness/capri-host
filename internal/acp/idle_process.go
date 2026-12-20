@@ -86,6 +86,16 @@ func (b *Bridge) processBusyLocked() bool {
 	return false
 }
 
+// IdleForUpdate includes work that has no visible turn yet, such as a
+// queued follow-up or a background terminal.
+func (b *Bridge) IdleForUpdate() bool {
+	b.goal.mu.Lock()
+	defer b.goal.mu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.booting && b.stopping == nil && !b.processBusyLocked()
+}
+
 // Caller holds goal.mu and mu. Busy sweeps discard the old interval. Short
 // operations between sweeps also advance idleSince at their completion.
 func (b *Bridge) idleExpiredLocked(now time.Time) bool {
