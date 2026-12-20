@@ -15,6 +15,7 @@ import (
 
 // Accessed under peer.mu, including from the asynchronous notification reader.
 type codexState struct {
+	fast           *bool
 	plan           *bool
 	noLiveReviewer bool
 	planItem       string
@@ -22,6 +23,8 @@ type codexState struct {
 	reviewRoot     string
 	reviewStarting bool
 	completedTurn  string
+	readTurn       string
+	readRevision   string
 	totalTokens    int64
 	window         *capri.ContextUsage
 	compact        *codexCompaction
@@ -65,6 +68,9 @@ func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 		return err
 	}
 	connection.id = stdio.Text(stdio.Map(result["thread"])["id"])
+	if connection.codex.fast == nil && codexFastTier(result["serviceTier"]) {
+		connection.codex.fast = new(true)
+	}
 	// Older indexes may only have the native collaboration mode. A newer
 	// Host selection takes precedence, including an explicit return to Default.
 	if connection.codex.plan == nil && stdio.Map(result["collaborationMode"])["mode"] == "plan" {
@@ -77,6 +83,19 @@ func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 		connection.effort = stdio.Text(result["reasoningEffort"])
 	}
 	return nil
+}
+
+func codexFastTier(tier any) bool {
+	return tier == "priority" || tier == "fast"
+}
+
+func codexSupportsFast(model object) bool {
+	for _, tier := range stdio.List(model["serviceTiers"]) {
+		if codexFastTier(stdio.Map(tier)["id"]) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(stdio.List(model["additionalSpeedTiers"]), codexFastTier)
 }
 
 func (connection *peer) codexModels(ctx context.Context) (capri.ModelCatalog, error) {
@@ -95,7 +114,8 @@ func (connection *peer) codexModels(ctx context.Context) (capri.ModelCatalog, er
 				continue
 			}
 			row := capri.CatalogModel{
-				ModelID: stdio.Text(model["model"]), Name: stdio.Text(model["displayName"]),
+				SupportsFast: codexSupportsFast(model),
+				ModelID:      stdio.Text(model["model"]), Name: stdio.Text(model["displayName"]),
 				Description: stdio.Text(model["description"]), DefaultEffort: stdio.Text(model["defaultReasoningEffort"]),
 			}
 			if row.ModelID == "" {
@@ -137,7 +157,8 @@ func (connection *peer) codexModels(ctx context.Context) (capri.ModelCatalog, er
 	if current == "" {
 		current = defaultModel
 	}
-	return capri.ModelCatalog{CurrentModelID: current, AvailableModels: rows, ReasoningEffort: connection.effort}, nil
+	fast := connection.codex.fast != nil && *connection.codex.fast
+	return capri.ModelCatalog{CurrentModelID: current, AvailableModels: rows, ReasoningEffort: connection.effort, Fast: fast}, nil
 }
 
 func (connection *peer) codexInput(ctx context.Context, prompt protocol.Prompt) ([]object, error) {
@@ -200,6 +221,12 @@ func (connection *peer) codexTurnSettings() (object, error) {
 	}
 	if connection.effort != "" {
 		params["effort"] = connection.effort
+	}
+	if fast := connection.codex.fast; fast != nil {
+		params["serviceTier"] = nil
+		if *fast {
+			params["serviceTier"] = "priority"
+		}
 	}
 	if plan := connection.codex.plan; plan != nil {
 		mode := "default"
@@ -269,6 +296,7 @@ func (connection *peer) startCodexTurn(ctx context.Context, method string, param
 	if turn != connection.codex.completedTurn {
 		connection.turn = turn
 	}
+	connection.trackCodexRead(turn)
 	connection.mu.Unlock()
 	return nil
 }
@@ -279,6 +307,16 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 		return true
 	}
 	switch method {
+	case "thread/readState/changed":
+		state := stdio.Map(params["readState"])
+		connection.mu.Lock()
+		// Receipts are broadcast even for idle threads. A manual unread
+		// mark (threadStart) supersedes any automatic acknowledgement.
+		connection.codex.readRevision = ""
+		if connection.turn != "" && stdio.Map(state["firstUnread"])["type"] == "turn" {
+			connection.codex.readRevision = stdio.Text(state["revision"])
+		}
+		connection.mu.Unlock()
 	case "thread/goal/updated", "thread/goal/cleared":
 		// A goal can settle just after its final turn/completed. Re-read
 		// the authoritative state rather than trusting the notification.

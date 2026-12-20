@@ -21,6 +21,7 @@ type Record struct {
 	Plan         *bool               `json:"plan,omitempty"`
 	Permission   string              `json:"permission,omitempty"`
 	Effort       string              `json:"effort,omitempty"`
+	Fast         *bool               `json:"fast,omitempty"`
 	Context      *capri.ContextUsage `json:"context,omitempty"`
 	API          string              `json:"api,omitempty"`
 	FirstTokenMs int64               `json:"firstTokenMs,omitempty"`
@@ -35,16 +36,18 @@ func (r Record) source(limit int64) protocol.HistorySource {
 func (r *Record) applyNative(title string, updated, size int64) {
 	if r.StatsBytes != size {
 		r.Model, r.Effort, r.API, r.Context = "", "", "", nil
+		r.Fast = nil
 	}
 	r.Title, r.Updated, r.StatsBytes, r.Persisted = title, max(r.Updated, updated), size, true
 }
 
 func (r Record) options() protocol.OpenOptions {
 	return protocol.OpenOptions{ID: r.ID, Cwd: r.Cwd, NativeID: r.NativeID, File: r.File,
-		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort, Permission: r.Permission, Plan: r.Plan}
+		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Permission: r.Permission, Plan: r.Plan}
 }
 
 func (r *Record) attach(result protocol.OpenResult) {
+	r.Fast = result.Fast
 	if result.NativeID != "" {
 		r.NativeID = result.NativeID
 	}

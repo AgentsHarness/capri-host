@@ -52,6 +52,22 @@ func controlResponse(w http.ResponseWriter, n int32, text string) {
 	fmt.Fprintf(w, `data: {"type":"response.completed","response":{"id":"reply%d","usage":{"input_tokens":%d,"output_tokens":10,"total_tokens":%d,"input_tokens_details":{"cached_tokens":12},"output_tokens_details":{"reasoning_tokens":4}}}}`+"\n\n", n, n*100, n*100+10)
 }
 
+func (f *extensionFixture) waitCodexRead() {
+	f.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		info := f.call("context/read", `{"action":"overview"}`).(map[string]any)
+		state, _ := info["readState"].(map[string]any)
+		if unread, ok := state["firstUnread"]; ok && unread == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("completed turn still unread: %v", state)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestNativeCodexReadOnlyApprovals(t *testing.T) {
 	cwd := t.TempDir()
 	var count atomic.Int32
@@ -123,6 +139,7 @@ func TestNativeCodexReadOnlyApprovals(t *testing.T) {
 				if len(decisions) != 0 || count.Load() != 3 || len(host.Snapshot().PendingRequests) != 0 {
 					t.Fatal("missing or unsettled approvals", decisions)
 				}
+				fixture.waitCodexRead()
 				return
 			}
 		case <-ctx.Done():

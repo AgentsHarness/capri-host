@@ -29,6 +29,7 @@ type OpenOptions struct {
 	ID, Cwd, NativeID, File string
 	RequireFile             bool
 	Model, Effort           string
+	Fast                    *bool
 	AgentPreset             string
 	Permission              string
 	Plan                    *bool
@@ -42,6 +43,7 @@ type OpenOptions struct {
 type OpenResult struct {
 	NativeID, File     string
 	Model, Effort, API string
+	Fast               *bool
 	WindowSize         int64
 }
 

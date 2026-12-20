@@ -28,6 +28,7 @@ func (driver *Driver) Preview(ctx context.Context) (capri.ModelCatalog, error) {
 		}
 		config := stdio.Map(reply["config"])
 		probe := peer{client: client, model: stdio.Text(config["model"]), effort: stdio.Text(config["model_reasoning_effort"])}
+		probe.codex.fast = new(codexFastTier(config["service_tier"]))
 		return probe.codexModels(ctx)
 	}
 

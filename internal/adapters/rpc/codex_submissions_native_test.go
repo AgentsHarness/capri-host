@@ -94,6 +94,7 @@ func TestNativeCodexSubmissionQueue(t *testing.T) {
 	if calls.Load() != 2 || f.host.SessionStateOf(f.target.SessionID).Busy {
 		t.Fatal("queue did not settle")
 	}
+	f.waitCodexRead()
 	page, err := f.host.SessionUpdates(f.ctx, f.target.SessionID, f.target.Cwd)
 	if err != nil {
 		t.Fatal(err)

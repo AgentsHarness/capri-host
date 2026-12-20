@@ -79,6 +79,7 @@ func (connection *peer) codexTurnStarted(turn string) {
 	defer connection.mu.Unlock()
 	connection.turn = turn
 	connection.codex.planItem = ""
+	connection.codex.readRevision = ""
 	if goal := connection.codex.goal; goal != nil {
 		goal.signal()
 	}
@@ -167,6 +168,9 @@ func (connection *peer) codexTurnCompleted(turn object) {
 		return
 	}
 	goal := connection.codex.goal
+	if id != "" && (goal != nil || connection.codex.readTurn == id) {
+		connection.markCodexTurnRead()
+	}
 	auto := connection.codex.autoCompact
 	connection.codex.autoCompact = nil
 	connection.mu.Unlock()

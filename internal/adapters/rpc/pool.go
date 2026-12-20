@@ -210,6 +210,7 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 	}
 	connection := &peer{publicID: record.ID, cwd: record.Cwd, driver: driver, client: client, sink: sink, id: record.NativeID, model: record.Model, effort: record.Effort, images: driver.images}
 	if driver.Kind == "codex" {
+		connection.codex.fast = record.Fast
 		connection.permission = defaultCodexPermission
 		if record.Permission != "" || record.Plan != nil {
 			_, err = connection.Modes(ctx, capri.ModePatch{Permission: record.Permission, Plan: record.Plan})
@@ -229,7 +230,7 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 		}
 		return nil, protocol.OpenResult{}, err
 	}
-	result := protocol.OpenResult{NativeID: connection.id, Model: connection.model, Effort: connection.effort}
+	result := protocol.OpenResult{NativeID: connection.id, Model: connection.model, Effort: connection.effort, Fast: connection.codex.fast}
 	driver.mu.Lock()
 	defer driver.mu.Unlock()
 	if driver.peers[connection.id] != nil {
@@ -392,11 +393,22 @@ func (connection *peer) Models(ctx context.Context) (capri.ModelCatalog, error) 
 }
 
 func (connection *peer) SetModel(ctx context.Context, model, effort string) error {
+	_, err := connection.SetModelOptions(ctx, capri.SetModelRequest{ModelID: model, ReasoningEffort: effort})
+	return err
+}
+
+func (connection *peer) SetModelOptions(ctx context.Context, choice capri.SetModelRequest) (string, error) {
+	if choice.ContextWindow != 0 || choice.Fast != nil && connection.driver.Kind != "codex" {
+		return "", protocol.ErrUnsupported
+	}
 	if connection.driver.Kind == "dsh" {
-		return connection.setDSHModel(ctx, model, effort)
+		return "", connection.setDSHModel(ctx, choice.ModelID, choice.ReasoningEffort)
 	}
 	connection.mu.Lock()
-	connection.model, connection.effort = model, effort
+	connection.model, connection.effort = choice.ModelID, choice.ReasoningEffort
+	if choice.Fast != nil {
+		connection.codex.fast = choice.Fast
+	}
 	connection.mu.Unlock()
-	return nil
+	return "", nil
 }

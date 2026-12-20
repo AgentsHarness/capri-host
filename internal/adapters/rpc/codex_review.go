@@ -76,6 +76,7 @@ func (connection *peer) startCodexReview(ctx context.Context, prompt protocol.Pr
 	if connection.turn == "" && turn != connection.codex.completedTurn {
 		connection.turn = turn
 	}
+	connection.trackCodexRead(turn)
 	return true, nil
 }
 

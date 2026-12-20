@@ -90,6 +90,9 @@ func (current *session) previewModels(ctx context.Context, probe protocol.ModelP
 		}
 	}
 	models.CurrentModelID, models.ReasoningEffort = record.Model, record.Effort
+	if record.Fast != nil {
+		models.Fast = *record.Fast
+	}
 	models = normalizeCatalog(models)
 	current.applyCatalogWindow(record.Model, models)
 	return models, true, nil

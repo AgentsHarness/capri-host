@@ -35,6 +35,7 @@ func serveRPC(kind string, resume bool) {
 	// A probe must use temporary session storage even alongside a live peer.
 	preview := false
 	selected := "alpha"
+	readRevision := ""
 	for _, arg := range os.Args {
 		if filepath.Base(arg) == "preview.yml" {
 			patch, err := os.ReadFile(arg)
@@ -160,8 +161,20 @@ func serveRPC(kind string, resume bool) {
 				return
 			}
 			result = object{"turn": object{"id": "turn-native"}}
+			out.Encode(object{"method": "turn/started", "params": object{"threadId": native, "turn": result["turn"]}})
 			out.Encode(object{"method": "item/agentMessage/delta", "params": object{"threadId": native, "delta": "hello"}})
+			// The turn finishes before the start reply. An older unread
+			// position stays put even though the revision advances.
+			receipt := object{"firstUnread": object{"type": "turn", "turnId": "older"}, "revision": "new"}
+			out.Encode(object{"method": "thread/readState/changed", "params": object{"threadId": native, "readState": receipt}})
 			out.Encode(object{"method": "turn/completed", "params": object{"threadId": native, "turn": object{"id": "turn-native", "status": "completed"}}})
+		case "thread/readState/update":
+			if params["threadId"] != native || params["operation"].(object)["type"] != "read" || readRevision != "" {
+				return
+			}
+			readRevision = params["expectedRevision"].(string)
+		case "fixture/readRevision":
+			result["revision"] = readRevision
 		case "session/prompt":
 			if params["sessionId"] != native {
 				return
@@ -270,6 +283,35 @@ func TestNativeRPCInteractions(t *testing.T) {
 	}
 }
 
+func TestCodexFastAndPersistent(t *testing.T) {
+	if !codexSupportsFast(object{"serviceTiers": []any{object{"id": "priority"}}}) ||
+		!codexSupportsFast(object{"additionalSpeedTiers": []any{"fast"}}) ||
+		codexSupportsFast(object{"serviceTiers": []any{object{"id": "flex"}}}) {
+		t.Fatal("incorrect Fast availability")
+	}
+	connection := &peer{driver: &Driver{Kind: "codex"}, permission: defaultCodexPermission}
+	params, err := connection.codexTurnSettings()
+	if _, exists := params["serviceTier"]; err != nil || exists {
+		t.Fatal("unexpected tier override", params, err)
+	}
+	choice := capri.SetModelRequest{ModelID: "alpha", ReasoningEffort: "persistent", Fast: new(true)}
+	if _, err := connection.SetModelOptions(t.Context(), choice); err != nil {
+		t.Fatal(err)
+	}
+	params, err = connection.codexTurnSettings()
+	if err != nil || params["serviceTier"] != "priority" || params["effort"] != "persistent" {
+		t.Fatal(params, err)
+	}
+	choice.Fast = new(false)
+	if _, err := connection.SetModelOptions(t.Context(), choice); err != nil {
+		t.Fatal(err)
+	}
+	params, err = connection.codexTurnSettings()
+	if tier, exists := params["serviceTier"]; err != nil || !exists || tier != nil || params["effort"] != "persistent" {
+		t.Fatal(params, err)
+	}
+}
+
 func TestNativeRPCResumeAndTurn(t *testing.T) {
 	for _, kind := range []string{"codex", "dsh"} {
 		t.Run(kind, func(t *testing.T) {
@@ -331,6 +373,22 @@ func TestNativeRPCResumeAndTurn(t *testing.T) {
 					}
 				}
 			}
+			if kind == "codex" {
+				// An unsolicited turn on the same thread must not consume
+				// the one read update accepted by the fixture.
+				deliver := func(method string, params object) {
+					params["threadId"] = opened.NativeID
+					driver.receive(driver.client, object{"method": method, "params": params})
+				}
+				deliver("turn/started", object{"turn": object{"id": "older"}})
+				deliver("thread/readState/changed", object{"readState": object{
+					"firstUnread": object{"type": "turn", "turnId": "older"}, "revision": "foreign",
+				}})
+				deliver("turn/completed", object{"turn": object{"id": "older", "status": "completed"}})
+				if got := <-events; got.Type != protocol.Done {
+					t.Fatal(got)
+				}
+			}
 			prompt := protocol.Prompt{ID: "capri-turn", Blocks: []capri.ContentBlock{{"type": "text", "text": "hello"}}}
 			if err := second.Start(ctx, prompt); err != nil {
 				t.Fatal(err)
@@ -343,6 +401,21 @@ func TestNativeRPCResumeAndTurn(t *testing.T) {
 					}
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
+				}
+			}
+			if kind == "codex" {
+				for {
+					result, err := call(driver.client, ctx, "fixture/readRevision", object{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if result["revision"] != "" {
+						if result["revision"] != "new" {
+							t.Fatal("wrong read revision", result)
+						}
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
 			}
 		})

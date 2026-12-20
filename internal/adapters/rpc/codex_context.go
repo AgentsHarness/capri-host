@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -161,6 +162,37 @@ func (p *peer) readCodexContext(ctx context.Context, input object) (any, error) 
 	return nil, protocol.ErrInvalid
 }
 
+func (p *peer) updateCodexReadState(ctx context.Context, revision, action string) (object, error) {
+	return p.threadCall(ctx, "thread/readState/update", object{
+		"expectedRevision": revision, "operation": object{"type": action},
+	})
+}
+
+// Called under peer.mu. A short turn can finish before its start reply
+// identifies it as ours. In that case consume the receipt on the reply.
+func (p *peer) trackCodexRead(turn string) {
+	if turn != "" && turn == p.codex.completedTurn {
+		p.markCodexTurnRead()
+		return
+	}
+	p.codex.readTurn = turn
+}
+
+// Called under peer.mu. Never wait on the notification reader or retry
+// with a newer revision that might belong to another client.
+func (p *peer) markCodexTurnRead() {
+	revision := p.codex.readRevision
+	p.codex.readTurn, p.codex.readRevision = "", ""
+	if revision == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, _ = p.updateCodexReadState(ctx, revision, "read")
+	}()
+}
+
 func (p *peer) changeCodexContext(ctx context.Context, input object) (any, error) {
 	switch actionName(input) {
 	case "git":
@@ -178,7 +210,7 @@ func (p *peer) changeCodexContext(ctx context.Context, input object) (any, error
 		if revision == "" {
 			return nil, protocol.ErrUnsupported
 		}
-		return p.threadCall(ctx, "thread/readState/update", object{"expectedRevision": revision, "operation": object{"type": input["action"]}})
+		return p.updateCodexReadState(ctx, revision, actionName(input))
 	case "addAttachment":
 		return p.threadCall(ctx, "thread/attachment/add", fields(input, "attachmentType", "identityKey", "payload"))
 	case "removeAttachment":

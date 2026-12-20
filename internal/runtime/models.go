@@ -35,7 +35,7 @@ func normalizeCatalog(data capri.ModelCatalog) capri.ModelCatalog {
 	return data
 }
 
-func validateChoice(info capri.RuntimeInfo, data capri.ModelCatalog, choice capri.SetModelRequest) error {
+func prepareChoice(info capri.RuntimeInfo, data capri.ModelCatalog, choice *capri.SetModelRequest) error {
 	if !modelAccess(info) || !info.Capabilities[capri.ModelSwitch] || choice.ReasoningEffort != "" && !info.Capabilities[capri.ReasoningEffort] {
 		return unsupported
 	}
@@ -52,6 +52,12 @@ func validateChoice(info capri.RuntimeInfo, data capri.ModelCatalog, choice capr
 		}
 		if choice.ContextWindow != 0 && !slices.Contains(row.ContextWindows, int64(choice.ContextWindow)) {
 			return protocol.ErrInvalid
+		}
+		if choice.Fast != nil && !row.SupportsFast {
+			return fmt.Errorf("%w，模型不支持 Fast", protocol.ErrInvalid)
+		}
+		if data.Fast && !row.SupportsFast {
+			choice.Fast = new(false)
 		}
 		return nil
 	}
@@ -104,7 +110,7 @@ func selectModel(ctx context.Context, peer protocol.Peer, current *session, info
 	var result capri.ModelResult
 	controller, ok := peer.(protocol.Models)
 	options, withOptions := peer.(protocol.ModelOptions)
-	if !ok || choice.ContextWindow != 0 && !withOptions {
+	if !ok || (choice.ContextWindow != 0 || choice.Fast != nil) && !withOptions {
 		return result, unsupported
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -113,7 +119,7 @@ func selectModel(ctx context.Context, peer protocol.Peer, current *session, info
 	if err != nil {
 		return result, err
 	}
-	if err := validateChoice(info, normalizeCatalog(before), choice); err != nil {
+	if err := prepareChoice(info, normalizeCatalog(before), &choice); err != nil {
 		return result, err
 	}
 	if current != nil {
@@ -158,7 +164,7 @@ func selectModel(ctx context.Context, peer protocol.Peer, current *session, info
 	if current != nil && after.CurrentModelID != "" {
 		current.applyModelLocked(after)
 		current.refreshNativeSize()
-		if persist && (before.CurrentModelID != after.CurrentModelID || before.ReasoningEffort != after.ReasoningEffort) {
+		if persist && (before.CurrentModelID != after.CurrentModelID || before.ReasoningEffort != after.ReasoningEffort || before.Fast != after.Fast) {
 			current.publish(capri.Event{"type": "models_update", "params": after})
 		}
 		if persist {
@@ -181,6 +187,8 @@ func selectModel(ctx context.Context, peer protocol.Peer, current *session, info
 		return result, fmt.Errorf("%w，运行时未确认模型", protocol.ErrConflict)
 	} else if choice.ReasoningEffort != "" && choice.ReasoningEffort != after.ReasoningEffort {
 		result.Warning = "运行时未采用所选推理强度"
+	} else if choice.Fast != nil && *choice.Fast != after.Fast {
+		result.Warning = "运行时未采用所选 Fast 设置"
 	}
 	return result, nil
 }
@@ -188,6 +196,9 @@ func selectModel(ctx context.Context, peer protocol.Peer, current *session, info
 func (current *session) applyModelLocked(data capri.ModelCatalog) {
 	changed := current.record.Model != data.CurrentModelID
 	current.record.Model, current.record.Effort = data.CurrentModelID, data.ReasoningEffort
+	if data.Fast || current.record.Fast != nil {
+		current.record.Fast = new(data.Fast)
+	}
 	var size int64
 	for _, row := range data.AvailableModels {
 		if row.ModelID == data.CurrentModelID {

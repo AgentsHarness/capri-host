@@ -235,7 +235,7 @@ func (manager *Manager) CreateSession(ctx context.Context, cfg capri.SessionConf
 
 func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionConfig) (string, capri.ModelResult, error) {
 	var result capri.ModelResult
-	if cfg.RuntimeModel == "" && (cfg.RuntimeContextWindow != 0 || cfg.RuntimeEffort != "") {
+	if cfg.RuntimeModel == "" && (cfg.RuntimeContextWindow != 0 || cfg.RuntimeEffort != "" || cfg.RuntimeFast != nil) {
 		return "", result, protocol.ErrInvalid
 	}
 	manager.mu.RLock()
@@ -264,7 +264,7 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	if cfg.RuntimeModel != "" && (!modelAccess(driver.Info()) || !driver.Info().Capabilities[capri.ModelSwitch]) {
 		return "", result, unsupported
 	}
-	choice := capri.SetModelRequest{RuntimeID: kind, ModelID: cfg.RuntimeModel, ReasoningEffort: cfg.RuntimeEffort, ContextWindow: cfg.RuntimeContextWindow}
+	choice := capri.SetModelRequest{RuntimeID: kind, ModelID: cfg.RuntimeModel, ReasoningEffort: cfg.RuntimeEffort, ContextWindow: cfg.RuntimeContextWindow, Fast: cfg.RuntimeFast}
 	if cfg.RuntimeMode != nil {
 		if cfg.RuntimeMode.Permission == "" && cfg.RuntimeMode.Plan == nil {
 			return "", result, protocol.ErrInvalid

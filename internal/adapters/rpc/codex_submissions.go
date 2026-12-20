@@ -85,6 +85,10 @@ func (p *peer) codexQueuedInput(item object) {
 		}
 	}
 	if len(prompt.Blocks) > 0 {
+		// Codex may start a Capri queue entry without a turn/start RPC.
+		p.mu.Lock()
+		p.codex.readTurn = p.turn
+		p.mu.Unlock()
 		p.sink.Emit(protocol.Event{Type: protocol.NativeInput, Submission: &prompt})
 	}
 }
