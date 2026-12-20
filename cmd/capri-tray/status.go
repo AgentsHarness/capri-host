@@ -12,7 +12,7 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/hubstate"
 )
 
-// statusText is the one-line link summary shown in the tooltip.
+// statusText is the link summary shown in the tooltip and tray menu.
 //
 // The distinction between "未配对" and "连接中…" is the whole reason the host's
 // client grew a State method: previously nothing could tell them apart, so a
@@ -46,27 +46,16 @@ func statusText(hostRunning bool, st hubstate.State, stateErr string) string {
 	}
 }
 
-// menuStatusLine is the disabled first row of the tray menu. It follows the
-// same connected / unpaired / down / dialing split as statusText.
+// menuStatusLine appears below the tray version, even when Host is stopped.
 func menuStatusLine(running bool, port int, st hubstate.State) string {
 	if !running {
-		return "Capri 未运行"
+		return "Host 已停止"
 	}
-	switch {
-	case st.Connected:
-		if st.Transport != "" {
-			return fmt.Sprintf("运行中 · :%d · Hub (%s)", port, strings.ToUpper(st.Transport))
-		}
-		return fmt.Sprintf("运行中 · :%d · Hub", port)
-	case st.Configured && !st.Paired:
-		return fmt.Sprintf("运行中 · :%d · Hub 未配对", port)
-	case st.Configured && st.LastError != "":
-		return fmt.Sprintf("运行中 · :%d · Hub 未连接", port)
-	case st.Configured:
-		return fmt.Sprintf("运行中 · :%d · Hub 连接中…", port)
-	default:
-		return fmt.Sprintf("运行中 · :%d", port)
+	hostStatus := fmt.Sprintf("Host 运行中 :%d", port)
+	if !st.Configured {
+		return hostStatus
 	}
+	return hostStatus + " · Hub " + statusText(running, st, "")
 }
 
 func humanDuration(sec int64) string {

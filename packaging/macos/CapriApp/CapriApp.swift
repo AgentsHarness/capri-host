@@ -8,38 +8,62 @@ struct CapriApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            Button(model.statusText) {}
-                .disabled(true)
+            Text(verbatim: "Capri \(capriVersion)")
+            Text(model.statusText)
+
             Divider()
-            Button("打开 Capri FE") { model.openWeb() }
-            if model.lanBound {
-                Button("复制局域网地址") { model.copyLANAddress() }
+            Button { model.openWeb() } label: {
+                Label("打开 Capri", systemImage: "safari")
             }
-            if let hubURL = model.hubSnapshot?.hubUrl?.nilIfEmpty, model.hubSnapshot?.connected == true {
-                Button("打开 Hub 地址") {
-                    if let u = URL(string: hubURL) { Paths.open(u) }
+            if let hub = model.hubSnapshot, hub.connected,
+               let address = hub.hubUrl?.nilIfEmpty, let url = URL(string: address) {
+                Button { Paths.open(url) } label: {
+                    Label("打开 Hub", systemImage: "network")
                 }
             }
-            Button(model.toggleTitle) { model.toggleHost() }
-                .disabled(model.toggleDisabled)
-            Button("重启 Host") { model.restartHost() }
-                .disabled(model.restartDisabled)
-            Button("设置…") { model.openSettings() }
-                .keyboardShortcut(",", modifiers: .command)
-            Toggle("阻止电脑休眠", isOn: Binding(
-                get: { model.keepAwake },
-                set: { model.setKeepAwake($0) }
-            ))
-            Toggle("登录时启动", isOn: Binding(
-                get: { model.startAtLogin },
-                set: { model.setStartAtLogin($0) }
-            ))
-            Button(model.updateTitle) { model.checkUpdate(manual: true) }
-                .disabled(model.checkingUpdate)
-            Button("打开日志") { model.openLogs() }
+            if model.lanBound {
+                Button { model.copyLANAddress() } label: {
+                    Label("复制局域网地址", systemImage: "doc.on.doc")
+                }
+            }
+
             Divider()
-            Button("退出 Capri") {
-                NSApp.terminate(nil)
+            Menu {
+                Button(model.toggleTitle) { model.toggleHost() }
+                    .disabled(model.toggleDisabled)
+                Button("重启 Host") { model.restartHost() }
+                    .disabled(model.restartDisabled)
+                Divider()
+                Button("打开日志目录") { model.openLogs() }
+            } label: {
+                Label("Host 管理", systemImage: "server.rack")
+            }
+            Menu {
+                Toggle("登录时启动", isOn: Binding(
+                    get: { model.startAtLogin },
+                    set: { model.setStartAtLogin($0) }
+                ))
+                Toggle("阻止电脑休眠", isOn: Binding(
+                    get: { model.keepAwake },
+                    set: { model.setKeepAwake($0) }
+                ))
+            } label: {
+                Label("启动与电源", systemImage: "power")
+            }
+
+            Divider()
+            Button { model.openSettings() } label: {
+                Label("设置…", systemImage: "gearshape")
+            }
+            .keyboardShortcut(",", modifiers: .command)
+            Button { model.checkUpdate(manual: true) } label: {
+                Label(model.updateTitle, systemImage: "arrow.triangle.2.circlepath")
+            }
+            .disabled(model.checkingUpdate)
+
+            Divider()
+            Button { NSApp.terminate(nil) } label: {
+                Label("退出 Capri", systemImage: "rectangle.portrait.and.arrow.right")
             }
         } label: {
             Image(nsImage: menuBarTemplateImage())

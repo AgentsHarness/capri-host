@@ -61,23 +61,24 @@ type trayApp struct {
 	mCopyLAN *systray.MenuItem
 	mHub     *systray.MenuItem
 
-	// 进程管理与休眠控制
+	// Host 管理
 	mToggle  *systray.MenuItem
 	mRestart *systray.MenuItem
-	mPower   *systray.MenuItem
+	mInfo    *systray.MenuItem
+	mLog     *systray.MenuItem
+	mEdit    *systray.MenuItem
 
-	// 设置与系统工具
+	// 启动与电源
+	mBoot  *systray.MenuItem
+	mPower *systray.MenuItem
+
+	// 应用操作
 	mSettings *systray.MenuItem
-	mBoot     *systray.MenuItem
-	mInfo     *systray.MenuItem
 	mUpdate   *systray.MenuItem
+	mQuit     *systray.MenuItem
+
 	lifecycle sync.Mutex
 	staged    string
-	mLog      *systray.MenuItem
-	mEdit     *systray.MenuItem
-
-	// 退出
-	mQuit *systray.MenuItem
 
 	// 设置页保存的偏好。只在值变化时应用一次，避免和系统设置互相覆盖。
 	lastStartAtLogin *bool
@@ -158,22 +159,31 @@ func (t *trayApp) onReady() {
 		logf("开机自启路径已更新为当前程序")
 	}
 
-	// 1. 顶部只读状态指示
-	t.mStatus = systray.AddMenuItem("Capri 正在启动…", "当前服务运行状态")
+	systray.AddMenuItem("Capri "+t.version, "当前版本").Disable()
+	t.mStatus = systray.AddMenuItem("Host 正在启动…", "当前服务运行状态")
 	t.mStatus.Disable()
 
 	systray.AddSeparator()
-	// 2. 界面与连接
-	t.mConsole = systray.AddMenuItem("打开 Capri FE", "在浏览器中打开本机页面，未运行时会自动启动")
-	t.mCopyLAN = systray.AddMenuItem("复制内网访问地址", "复制同一局域网内其他设备可访问的地址到剪贴板")
-	t.mHub = systray.AddMenuItem("打开 Hub 地址", "在浏览器中打开已连接的 Hub 网页")
+	t.mConsole = systray.AddMenuItem("打开 Capri", "在浏览器中打开本机页面，未运行时会自动启动")
+	t.mHub = systray.AddMenuItem("打开 Hub", "在浏览器中打开已配对的 Hub 网页")
 	t.mHub.Hide()
+	t.mCopyLAN = systray.AddMenuItem("复制局域网地址", "复制同一局域网内其他设备可访问的地址到剪贴板")
 
 	systray.AddSeparator()
-	// 3. 进程管理与休眠控制
-	t.mToggle = systray.AddMenuItem("启动 Host", "启动或停止 Capri-host 进程")
-	t.mRestart = systray.AddMenuItem("重启 Host", "改完设置文件后用它生效")
-	t.mPower = systray.AddMenuItemCheckbox("阻止电脑休眠", "按住系统电源请求，屏幕仍可正常息屏", false)
+	hostMenu := systray.AddMenuItem("Host 管理", "管理 Host 进程、诊断和配置")
+	t.mToggle = hostMenu.AddSubMenuItem("启动 Host", "启动或停止 Capri-host 进程")
+	t.mRestart = hostMenu.AddSubMenuItem("重启 Host", "重新加载 Host 配置")
+	hostMenu.AddSeparator()
+	t.mInfo = hostMenu.AddSubMenuItem("连接与诊断信息…", "查看本机名称、端口、局域网和 Hub 地址及网络诊断")
+	t.mLog = hostMenu.AddSubMenuItem("打开日志目录", "打开 Capri 与 Capri-host 的运行日志文件夹")
+	t.mEdit = hostMenu.AddSubMenuItem("编辑 config.json", "用文本编辑器打开 "+config.Path())
+
+	powerMenu := systray.AddMenuItem("启动与电源", "管理登录时启动和休眠设置")
+	t.mBoot = powerMenu.AddSubMenuItemCheckbox("登录时启动", "登录 Windows 时自动启动 Capri", autostartEnabled())
+	if !autostartSupported() {
+		t.mBoot.Disable()
+	}
+	t.mPower = powerMenu.AddSubMenuItemCheckbox("阻止电脑休眠", "屏幕仍可正常息屏", false)
 	if !powerSupported() {
 		t.mPower.Disable()
 	} else if t.settingsSnapshot().ShouldKeepAwake() {
@@ -184,19 +194,10 @@ func (t *trayApp) onReady() {
 	}
 
 	systray.AddSeparator()
-	// 4. 设置与系统工具
-	t.mSettings = systray.AddMenuItem("设置…", "在浏览器中打开 Capri 设置页面 (/settings)")
-	t.mBoot = systray.AddMenuItemCheckbox("开机自启", "登录 Windows 时自动启动（默认关闭）", autostartEnabled())
-	if !autostartSupported() {
-		t.mBoot.Disable()
-	}
+	t.mSettings = systray.AddMenuItem("设置…", "在浏览器中打开 Capri 设置页面")
 	t.mUpdate = systray.AddMenuItem("检查更新…", "检查 GitHub Releases 上的新版 Capri")
-	t.mInfo = systray.AddMenuItem("连接与诊断信息…", "查看本机名称、端口、内网/Hub 地址及详细网络诊断")
-	t.mLog = systray.AddMenuItem("打开日志目录", "打开 Capri 与 Capri-host 的运行日志文件夹")
-	t.mEdit = systray.AddMenuItem("编辑原始配置 (config.json)", "用文本编辑器打开 "+config.Path())
 
 	systray.AddSeparator()
-	// 6. 退出
 	t.mQuit = systray.AddMenuItem("退出 Capri", "停止 Capri-host 并退出托盘")
 
 	go t.watch(t.mConsole.ClickedCh, t.onOpenConsole)
@@ -337,14 +338,14 @@ func (t *trayApp) refresh() {
 		t.mRestart.Disable()
 	}
 
-	// 3. 复制内网地址
-	if u := lanURL(t.netSnapshot(), port); u != "" {
-		ip := netinfo.PreferredIP(t.netSnapshot())
-		t.mCopyLAN.SetTitle(fmt.Sprintf("复制内网地址 (%s)", ip))
+	// 3. 复制局域网地址
+	network := t.netSnapshot()
+	if u := lanURL(network, port); u != "" {
+		t.mCopyLAN.SetTitle("复制局域网地址 · " + netinfo.PreferredIP(network))
 		t.mCopyLAN.SetTooltip(u + "（点击复制到剪贴板）")
 		t.mCopyLAN.Enable()
 	} else {
-		t.mCopyLAN.SetTitle("复制内网访问地址")
+		t.mCopyLAN.SetTitle("复制局域网地址")
 		t.mCopyLAN.SetTooltip("未找到可用的局域网地址")
 		t.mCopyLAN.Disable()
 	}

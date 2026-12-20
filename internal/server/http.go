@@ -139,7 +139,11 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
-	hello := s.deviceSnapshot().Hello()
+	// 与启动探测 /api/hosts 共用进程标识，客户端据此区分重启和普通 SSE 重连。
+	hello := struct {
+		capri.HostHello
+		InstanceID string `json:"instanceId"`
+	}{HostHello: s.deviceSnapshot().Hello(), InstanceID: hostInstanceID}
 	data, err := json.Marshal(hello)
 	if err != nil {
 		http.Error(w, "invalid device snapshot", http.StatusInternalServerError)

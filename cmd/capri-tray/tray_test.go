@@ -35,7 +35,7 @@ func TestLANURLEmptyWhenNoAddress(t *testing.T) {
 func TestMenuStatusLineShowsDialing(t *testing.T) {
 	st := hubstate.State{Configured: true, Paired: true}
 	got := menuStatusLine(true, 8765, st)
-	if got != "运行中 · :8765 · Hub 连接中…" {
+	if got != "Host 运行中 :8765 · Hub 连接中…" {
 		t.Errorf("menuStatusLine = %q", got)
 	}
 }

@@ -86,6 +86,21 @@ func TestHostsEndpointLocalDeployment(t *testing.T) {
 	}
 }
 
+func TestHostInstanceAcrossSSEReconnect(t *testing.T) {
+	s := newCfgServer(t, config.Config{})
+	boot := decodeBody(t, request(t, s, "GET", "/api/hosts", "", ""))
+	instance, _ := boot["instanceId"].(string)
+	if instance == "" || instance != hostInstanceID {
+		t.Fatalf("/api/hosts instanceId = %q, want current process ID", instance)
+	}
+	for range 2 {
+		hello := readSSEHello(t, s)
+		if hello["type"] != "hello" || hello["instanceId"] != instance {
+			t.Fatalf("SSE hello = %v, want instanceId %q", hello, instance)
+		}
+	}
+}
+
 // /api/probe 落在常规门禁里：空手 401，带对钥匙 200 且自报 hostId——这两
 // 个答案就是近路「先探再问」的全部判据。
 func TestProbeEndpointIsGatedAndIdentifies(t *testing.T) {

@@ -70,6 +70,7 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
 		// authRequired: this host requires the access token on its API (the
 		// FE reads it in probeAccess to decide whether to show the gate).
 		"authRequired": s.cfg.AccessToken != "",
+		"instanceId":   hostInstanceID,
 		"mode":         mode,
 		"hostId":       snap.HostID,
 		"port":         s.cfg.Port,

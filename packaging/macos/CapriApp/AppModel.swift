@@ -6,7 +6,7 @@ import Foundation
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
-    @Published var statusText = "已停止"
+    @Published var statusText = "Host 已停止"
     @Published var toggleTitle = "启动 Host"
     @Published var toggleDisabled = false
     @Published var restartDisabled = true
@@ -154,6 +154,23 @@ final class AppModel: ObservableObject {
         renderStatus(ours: false, listen: HostProcess.isListening(port: f.listenPort), portNum: f.listenPort)
     }
 
+    private func runningStatus(port: Int) -> String {
+        let hostStatus = "Host 运行中 :\(port)"
+        guard let hub = hubSnapshot else {
+            return lastConfig?.hubURL?.nilIfEmpty == nil ? hostStatus : hostStatus + " · Hub 状态未知"
+        }
+        guard hub.configured else { return hostStatus }
+        let prefix = hostStatus + " · Hub "
+        if !hub.paired { return prefix + "未配对" }
+        if hub.connected {
+            if let transport = hub.transport?.nilIfEmpty {
+                return prefix + "已连接（\(transport.uppercased())）"
+            }
+            return prefix + "已连接"
+        }
+        return prefix + (hub.lastError?.nilIfEmpty == nil ? "连接中…" : "未连接")
+    }
+
     private func renderStatus(ours: Bool, listen: Bool, portNum: Int) {
         let text: String
         let title: String
@@ -161,39 +178,21 @@ final class AppModel: ObservableObject {
         if ours && listen {
             title = "停止 Host"
             disabled = false
-            if let snap = hubSnapshot {
-                if !snap.configured {
-                    text = "运行中 :\(portNum)"
-                } else if !snap.paired {
-                    text = "运行中 :\(portNum) · 未配对"
-                } else if snap.connected {
-                    if let tr = snap.transport?.nilIfEmpty {
-                        text = "运行中 :\(portNum) · Hub (\(tr.uppercased()))"
-                    } else {
-                        text = "运行中 :\(portNum) · Hub"
-                    }
-                } else if snap.lastError?.nilIfEmpty != nil {
-                    text = "运行中 :\(portNum) · Hub 未连接"
-                } else {
-                    text = "运行中 :\(portNum) · Hub 连接中…"
-                }
-            } else {
-                text = lastConfig?.hubURL?.nilIfEmpty == nil ? "运行中 :\(portNum)" : "运行中 :\(portNum) · Hub"
-            }
+            text = runningStatus(port: portNum)
         } else if ours && !listen {
-            text = "正在启动…"
+            text = "Host 正在启动…"
             title = "停止 Host"
             disabled = false
         } else if !ours && listen {
-            text = "端口 :\(portNum) 已被占用"
+            text = "端口 \(portNum) 已被占用"
             title = "启动 Host"
             disabled = true
         } else if !host.lastError.isEmpty {
-            text = "启动失败"
+            text = "Host 启动失败"
             title = "启动 Host"
             disabled = false
         } else {
-            text = "已停止"
+            text = "Host 已停止"
             title = "启动 Host"
             disabled = false
         }
@@ -218,7 +217,7 @@ final class AppModel: ObservableObject {
         guard !changingHost else { return }
         changingHost = true
         invalidateHubFetch()
-        statusText = "正在启动…"
+        statusText = "Host 正在启动…"
         toggleTitle = "停止 Host"
         toggleDisabled = true
         restartDisabled = true
@@ -249,7 +248,7 @@ final class AppModel: ObservableObject {
         }
         changingHost = true
         invalidateHubFetch()
-        statusText = "正在停止…"
+        statusText = "Host 正在停止…"
         toggleDisabled = true
         restartDisabled = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -277,7 +276,7 @@ final class AppModel: ObservableObject {
         }
         changingHost = true
         invalidateHubFetch()
-        statusText = "正在重启…"
+        statusText = "Host 正在重启…"
         toggleDisabled = true
         restartDisabled = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -334,7 +333,7 @@ final class AppModel: ObservableObject {
         appLog("无法打开设置页：Host 未就绪")
         let alert = NSAlert()
         alert.messageText = "Host 未能启动"
-        alert.informativeText = "设置页由本机 Host 提供。请从托盘菜单打开日志，检查端口占用后重试。"
+        alert.informativeText = "设置页由本机 Host 提供。请从菜单栏的「Host 管理」中打开日志目录，检查端口占用后重试。"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "好")
         NSApp.activate(ignoringOtherApps: true)
