@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -60,7 +61,7 @@ func (b *Bridge) syncBusyLocked(s *SessionState) bool {
 // turn started" (it arms the Waiting-for-response window), and a turn the
 // host did not drive is already rendered from its own chunk/tool updates.
 // Clients learn the new badge from sessions_changed + the next list fetch.
-func (b *Bridge) noteTurnActivity(sid string) {
+func (b *Bridge) noteTurnActivity(sid, kind string) {
 	if sid == "" {
 		return
 	}
@@ -71,6 +72,10 @@ func (b *Bridge) noteTurnActivity(sid string) {
 	if s := b.sessions[sid]; s != nil {
 		if now > s.LastActiveAt {
 			s.LastActiveAt = now
+		}
+		switch kind {
+		case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "retry_state", "user_message_chunk":
+			s.lastAction = kind
 		}
 		flipped = b.syncBusyLocked(s)
 	}
@@ -212,6 +217,16 @@ func retryStateIsEvidence(update map[string]any) bool {
 func (b *Bridge) observeUpdateKind(sid, kind string, update map[string]any) {
 	switch kind {
 	case "turn_completed":
+		b.mu.Lock()
+		if current := b.sessions[sid]; current != nil {
+			current.lastTurnAt = time.Now().UnixMilli()
+			current.lastTurnFailed = update["stop_reason"] == "error" || update["stopReason"] == "error"
+			current.lastPromptID, _ = update["prompt_id"].(string)
+			if current.lastPromptID == "" {
+				current.lastPromptID, _ = update["promptId"].(string)
+			}
+		}
+		b.mu.Unlock()
 		b.noteTurnEnd(sid)
 	case "session_ended":
 		// grok 1.0.89 adds SessionUpdate::SessionEnded. The session is gone,
@@ -220,15 +235,15 @@ func (b *Bridge) observeUpdateKind(sid, kind string, update map[string]any) {
 		b.noteTurnEnd(sid)
 	case "retry_state":
 		if retryStateIsEvidence(update) {
-			b.noteTurnActivity(sid)
+			b.noteTurnActivity(sid, kind)
 		}
 	case "pending_interaction":
 		if update["kind"] == "question" || update["kind"] == "permission" {
-			b.noteTurnActivity(sid)
+			b.noteTurnActivity(sid, kind)
 		}
 	default:
 		if turnEvidenceKinds[kind] {
-			b.noteTurnActivity(sid)
+			b.noteTurnActivity(sid, kind)
 		}
 	}
 }
@@ -468,6 +483,19 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// cannot strand a still-working session in "idle" (the update stream
 	// keeps the turn open until turn_completed).
 	first := s.busyCount == 0
+	if first {
+		s.lastAction = ""
+	}
+	if s.Title == "" && s.promptPreview == "" {
+		for _, block := range blocks {
+			if text, ok := block["text"].(string); ok && block["type"] == "text" {
+				s.promptPreview = protocol.BranchPreview(text)
+				if s.promptPreview != "" {
+					break
+				}
+			}
+		}
+	}
 	s.busyCount++
 	s.LastActiveAt = time.Now().UnixMilli()
 	b.openTurnLocked(sessionID, s.LastActiveAt)
@@ -495,6 +523,12 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// death), where the agent may still be working.
 	turnEnded := false
 	defer func() {
+		if turnEnded && issued && stopReason != StopReasonDuplicate {
+			b.mu.Lock()
+			s.lastTurnAt, s.lastPromptID = time.Now().UnixMilli(), claimedID
+			s.lastTurnFailed = err != nil || stopReason == "error"
+			b.mu.Unlock()
+		}
 		b.releaseBusy(s, sessionID, turnEnded)
 	}()
 
@@ -630,6 +664,12 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// 响应 `_meta`（agent 下发的 prompt-result meta）原样透传：done 事件
 	// 带 `meta`、返回值给 HTTP 层；仅非空才带（absent key ≠ off）。
 	meta, _ = res[kMeta].(map[string]any)
+	if claimedID != "" && meta["promptId"] == nil {
+		if meta == nil {
+			meta = make(map[string]any)
+		}
+		meta["promptId"] = claimedID
+	}
 	ev := Event{kType: "done", "stopReason": sr, kSessionID: sessionID}
 	if len(meta) > 0 {
 		ev[kMetaOut] = meta

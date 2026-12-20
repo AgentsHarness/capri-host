@@ -173,7 +173,7 @@ func TestNativeCodexBackgroundTerminal(t *testing.T) {
 	})
 	before := wait("task_backgrounded")
 	id, _ := before["taskId"].(string)
-	if id == "" || before["sessionId"] != f.target.SessionID || !strings.Contains(fmt.Sprint(before["command"]), "sleep 15") {
+	if id == "" || before["toolCallId"] != "local-call" || before["sessionId"] != f.target.SessionID || !strings.Contains(fmt.Sprint(before["command"]), "sleep 15") {
 		t.Fatal(before)
 	}
 	for f.host.SessionStateOf(f.target.SessionID).Busy {
@@ -206,7 +206,7 @@ func TestNativeCodexBackgroundTerminal(t *testing.T) {
 	if err != nil || result.(capri.TaskKillResult).Outcome != capri.TaskKilled {
 		t.Fatal(result, err)
 	}
-	if after := wait("task_completed"); after["taskId"] != id || after["running"] != false || after["failed"] != true {
+	if after := wait("task_completed"); after["taskId"] != id || after["toolCallId"] != before["toolCallId"] || after["running"] != false || after["failed"] != true {
 		t.Fatal(after)
 	} else if !strings.Contains(fmt.Sprint(after["output"]), "initial\nlive-log") {
 		t.Fatal("missing final output", after)

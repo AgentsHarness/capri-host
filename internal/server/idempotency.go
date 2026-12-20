@@ -44,7 +44,7 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+		if r.Method != http.MethodPost || r.URL.Path == capri.PromptStatusPath {
 			next.ServeHTTP(w, r)
 			return
 		}

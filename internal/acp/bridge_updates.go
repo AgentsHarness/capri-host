@@ -145,6 +145,17 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		b.genRate.reset(sid)
 		if text := contentText(update[kContent]); text != "" {
 			ev := attachStreamMeta(Event{kType: "user_chunk", kText: text}, params)
+			for _, carrier := range []any{update, update[kMeta], kindMeta} {
+				fields, _ := carrier.(map[string]any)
+				id, _ := fields["promptId"].(string)
+				if id == "" {
+					id, _ = fields["prompt_id"].(string)
+				}
+				if id != "" {
+					ev[kMetaOut] = map[string]any{"promptId": id}
+					break
+				}
+			}
 			// Forward the chunk + content-block meta (wire shape:
 			// update._meta = ContentChunk.meta → hideFromScrollback;
 			// update.content._meta = TextContent.meta → displayText /

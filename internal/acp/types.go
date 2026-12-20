@@ -24,11 +24,12 @@ type Status = session.Status
 // Idle) is derived from Busy + AwaitingInput, which the host tracks from
 // in-flight turns and pending client requests.
 type SessionState struct {
-	RuntimeID string `json:"runtimeId,omitempty"`
-	SessionID string `json:"sessionId"`
-	Cwd       string `json:"cwd,omitempty"`
-	Title     string `json:"title,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
+	RuntimeID     string `json:"runtimeId,omitempty"`
+	SessionID     string `json:"sessionId"`
+	Cwd           string `json:"cwd,omitempty"`
+	Title         string `json:"title,omitempty"`
+	promptPreview string
+	UpdatedAt     string `json:"updatedAt,omitempty"`
 	// Busy includes in-flight prompts, observed turns, compaction and pending
 	// interactions. Maintained by Bridge.syncBusyLocked.
 	Busy bool `json:"busy"`
@@ -83,6 +84,10 @@ type SessionState struct {
 	// flight at once; only the last resolver may end the host's claim on
 	// the session. Not serialized.
 	busyCount      int
+	lastTurnAt     int64
+	lastTurnFailed bool
+	lastPromptID   string
+	lastAction     string
 	switchingModel bool
 	historyWrite   bool
 	loading        int
@@ -125,7 +130,11 @@ func (s SessionState) public() session.SessionState {
 			s.Context.Used = &used
 		}
 	}
+	if s.Title == "" {
+		s.Title = s.promptPreview
+	}
 	return session.SessionState{SessionID: s.SessionID, RuntimeID: s.RuntimeID, Cwd: s.Cwd,
+		LastTurnAt: s.lastTurnAt, LastTurnFailed: s.lastTurnFailed, LastPromptID: s.lastPromptID, LastAction: s.lastAction,
 		Title: s.Title, UpdatedAt: s.UpdatedAt, Busy: s.Busy, Compacting: s.compact != nil, AwaitingInput: s.AwaitingInput,
 		LastActiveAt: s.LastActiveAt, CreatedAt: s.CreatedAt, Context: s.Context, CurrentModelID: modelID, ReasoningEffort: effort}
 }

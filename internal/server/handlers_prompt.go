@@ -47,6 +47,8 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	behavior, _ := body.Meta["streamingBehavior"].(string)
+	receipt := promptReceipt{OK: true, SessionID: body.SessionID}
+	receipt.PromptID, _ = body.Meta["promptId"].(string)
 	if behavior != "" && behavior != capri.FollowUp && behavior != capri.Steer {
 		writeProtocolError(w, protocol.ErrInvalid)
 		return
@@ -57,7 +59,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 				writeAgentError(w, "prompt", err)
 				return
 			}
-			writeJSON(w, 200, map[string]any{"ok": true})
+			writeJSON(w, 200, receipt)
 			return
 		}
 		if behavior == "" {
@@ -87,7 +89,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	} else {
 		go run()
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, receipt)
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {

@@ -41,6 +41,11 @@ type session struct {
 	closed          bool
 	lastUse         time.Time
 	active          *protocol.Prompt
+	lastTurnAt      int64
+	lastTurnFailed  bool
+	lastPromptID    string
+	lastAction      string
+	lastActionAt    int64
 	started         int64
 	compactAt       time.Time
 	manual          *manualCompact
@@ -91,9 +96,10 @@ func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool
 	defer current.mu.Unlock()
 	record := current.record
 	state := capri.SessionState{SessionID: record.ID, RuntimeID: record.Runtime, Cwd: record.Cwd, Title: cmp.Or(record.Title, current.preview),
+		LastTurnAt: current.lastTurnAt, LastTurnFailed: current.lastTurnFailed, LastPromptID: current.lastPromptID, LastAction: current.lastAction,
 		RuntimeMode: current.restoredModeLocked(),
 		Context:     record.Context, CurrentModelID: record.Model, ReasoningEffort: record.Effort,
-		CreatedAt: record.Created, LastActiveAt: record.Updated, UpdatedAt: time.UnixMilli(record.Updated).UTC().Format(time.RFC3339Nano),
+		CreatedAt: record.Created, LastActiveAt: max(record.Updated, current.lastActionAt), UpdatedAt: time.UnixMilli(record.Updated).UTC().Format(time.RFC3339Nano),
 		Compacting: current.manual != nil && !current.compactAt.IsZero(), Busy: current.active != nil || !current.compactAt.IsZero(), AwaitingInput: len(current.pending) > 0}
 	var pending []capri.PendingReq
 	for _, item := range current.pending {
@@ -264,6 +270,7 @@ func (current *session) queueChanged() {
 }
 
 func (current *session) begin(prompt protocol.Prompt) {
+	current.lastAction, current.lastActionAt = "user_message_chunk", time.Now().UnixMilli()
 	current.beginReplay()
 	if current.record.NativeReplay {
 		current.record.Persisted = true
@@ -315,7 +322,7 @@ func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
 		} else if text, _ := block["text"].(string); !steer && text != "" {
 			meta, _ := block["_meta"].(map[string]any)
 			_, shell := meta["bash_command"].(string)
-			current.publish(capri.Event{"type": "user_chunk", "text": text, "streamStartMs": current.started, "isShell": shell})
+			current.publish(capri.Event{"type": "user_chunk", "text": text, "streamStartMs": current.started, "isShell": shell, "meta": map[string]any{"promptId": prompt.ID}})
 		}
 	}
 }
@@ -347,6 +354,7 @@ func (current *session) completeTurn(reason, message string) {
 	current.record.Updated = now.UnixMilli()
 	current.refreshNativeSize()
 	id := current.active.ID
+	current.lastTurnAt, current.lastTurnFailed, current.lastPromptID = now.UnixMilli(), reason == "error", id
 	current.markSettled(id)
 	meta := map[string]any{"promptId": id, "agentTimestampMs": now.UnixMilli()}
 	update := map[string]any{"sessionUpdate": "turn_completed", "prompt_id": id, "stop_reason": reason, "elapsed_ms": now.UnixMilli() - current.started}
@@ -491,6 +499,7 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 	case protocol.Usage:
 		current.usageLocked(event)
 	case protocol.Text, protocol.Thought:
+		current.lastAction, current.lastActionAt = string(event.Type), time.Now().UnixMilli()
 		if !current.firstToken && event.Text != "" {
 			current.firstToken = true
 			current.record.FirstTokenMs += max(0, time.Now().UnixMilli()-current.started)
@@ -512,6 +521,7 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 			current.flush()
 		}
 	case protocol.ToolCall, protocol.ToolUpdate:
+		current.lastAction, current.lastActionAt = string(event.Type), time.Now().UnixMilli()
 		current.flush()
 		key := "toolCall"
 		if event.Type == protocol.ToolUpdate {

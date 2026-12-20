@@ -44,6 +44,7 @@ func (s *Server) routeMux() *http.ServeMux {
 func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+capri.EventsPath, s.handleSSE)
 	mux.HandleFunc("GET "+capri.StatusPath, s.handleStatus)
+	mux.HandleFunc("GET "+capri.OverviewPath, s.handleOverview)
 	mux.HandleFunc("POST "+capri.RuntimeModelsPath, s.handleRuntimeModels)
 	mux.HandleFunc("POST "+capri.RuntimeModesPath, s.handleRuntimeModes)
 	mux.HandleFunc("POST "+capri.SetRuntimeModePath, s.handleSetRuntimeMode)
@@ -81,6 +82,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.HostQuitPath, s.handleHostQuit)
 	mux.HandleFunc("GET "+capri.ProbePath, s.handleProbe)
 	mux.HandleFunc("POST "+capri.PromptPath, s.handlePrompt)
+	mux.HandleFunc("POST "+capri.PromptStatusPath, s.handlePromptStatus)
 	mux.HandleFunc("POST "+capri.CancelPath, s.handleCancel)
 	mux.HandleFunc("POST "+capri.RespondPath, s.handleClientResponse)
 	mux.HandleFunc("POST "+capri.CreatePath, s.handleSession)

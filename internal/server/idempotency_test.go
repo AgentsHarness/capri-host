@@ -90,6 +90,38 @@ func TestPromptReceiptIsProvisionalUntilRuntimeReturns(t *testing.T) {
 	if dup := send(s); dup.Code != 200 || dup.Header().Get(idemHeaderReplay) != "true" || strings.Contains(dup.Body.String(), "replayed") || calls.Load() != 1 {
 		t.Fatal("same-process retry must immediately replay the receipt")
 	}
+	query := func(server *Server, scope, sessionID, key string) string {
+		t.Helper()
+		res := httptest.NewRecorder()
+		req := idemRequest("POST", capri.PromptStatusPath, fmt.Sprintf(`{"sessionId":%q,"promptId":"p1"}`, sessionID), key, scope)
+		server.withIdempotency(http.HandlerFunc(server.handlePromptStatus)).ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			return http.StatusText(res.Code)
+		}
+		var result struct{ State string }
+		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.State
+	}
+	for _, test := range []struct{ scope, session, key, want string }{
+		{"root", "sess-new", "p1:status", "accepted"},
+		{"", "sess-new", "p1:status", "accepted"},
+		{"user:other", "sess-new", "p1:status", "unknown"},
+		{"guest:limited", "sess-new", "p1:status", "Forbidden"},
+		{"root", "different", "p1:status", "unknown"},
+		{"root", "sess-new", "p2:status", "Bad Request"},
+	} {
+		if got := query(s, test.scope, test.session, test.key); got != test.want {
+			t.Errorf("query %v returned %q", test, got)
+		}
+	}
+	store.mu.Lock()
+	count := len(store.entries)
+	store.mu.Unlock()
+	if count != 1 || calls.Load() != 1 {
+		t.Error("a receipt query created an operation")
+	}
 	// Load a copy of the journal as it would appear after a crash.
 	copyPath := filepath.Join(t.TempDir(), "interrupted.jsonl")
 	data, err := os.ReadFile(path)
@@ -100,6 +132,9 @@ func TestPromptReceiptIsProvisionalUntilRuntimeReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	interrupted, _ := newIdemTestServer(t, copyPath)
+	if got := query(interrupted, "root", "sess-new", "p1:status"); got != "unknown" {
+		t.Errorf("interrupted lookup = %q", got)
+	}
 	if retry := send(interrupted); retry.Code != 409 || idemCodeOf(t, retry) != idemCodeOutcomeUnknown {
 		t.Fatalf("interrupted prompt replay = %d %s", retry.Code, retry.Body)
 	}
@@ -118,9 +153,17 @@ func TestPromptReceiptIsProvisionalUntilRuntimeReturns(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	store.close()
-	restarted, _ := newIdemTestServer(t, path)
+	restarted, journal := newIdemTestServer(t, path)
+	restarted.bridge = fixture.bridge
+	if got := query(restarted, "root", "sess-new", "p1:status"); got != "accepted" {
+		t.Errorf("restarted lookup = %q", got)
+	}
 	if retry := send(restarted); retry.Code != 200 || retry.Header().Get(idemHeaderReplay) != "true" || !strings.Contains(retry.Body.String(), `"replayed":true`) {
 		t.Fatalf("settled prompt replay = %d %s", retry.Code, retry.Body)
+	}
+	journal.now = func() time.Time { return time.Now().Add(journal.ttl + time.Minute) }
+	if got := query(restarted, "root", "sess-new", "p1:status"); got != "unknown" {
+		t.Errorf("expired lookup = %q", got)
 	}
 }
 

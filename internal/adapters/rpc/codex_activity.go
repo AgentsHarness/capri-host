@@ -55,7 +55,10 @@ func (d *Driver) codexTasks(ctx context.Context, src protocol.HistorySource) (pr
 	}
 	live := make(map[string]capri.ActivityTask, len(items))
 	for _, item := range items {
-		task := capri.ActivityTask{TaskID: stdio.Text(item["processId"]), SessionID: src.ID, Command: stdio.Text(item["command"]), Running: true}
+		task := capri.ActivityTask{
+			TaskID: stdio.Text(item["processId"]), ToolCallID: stdio.Text(item["itemId"]),
+			SessionID: src.ID, Command: stdio.Text(item["command"]), Running: true,
+		}
 		live[task.TaskID] = task
 		rows.Items = append(rows.Items, task)
 	}
