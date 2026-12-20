@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,25 +30,22 @@ func serveRPC(kind string, resume bool) {
 		return
 	}
 	const native = "same-native-id"
-	// A probe must use temporary session storage even alongside a live peer.
-	preview := false
-	selected := "alpha"
+	const selected = "alpha"
 	readRevision := ""
-	for _, arg := range os.Args {
-		if filepath.Base(arg) == "preview.yml" {
-			patch, err := os.ReadFile(arg)
-			if err != nil || !strings.Contains(string(patch), "sessionPersistence: true") {
-				return
-			}
-			preview, resume = true, false
-		}
-	}
 	out := json.NewEncoder(os.Stdout)
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var frame object
 		if json.Unmarshal(scanner.Bytes(), &frame) != nil {
 			return
+		}
+		if trace := os.Getenv("CAPRI_TEST_PREVIEW_TRACE"); trace != "" {
+			file, err := os.OpenFile(trace, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+			if err != nil {
+				return
+			}
+			file.WriteString(frame["method"].(string) + "\n")
+			file.Close()
 		}
 		params, _ := frame["params"].(object)
 		result := object{}
@@ -124,6 +119,10 @@ func serveRPC(kind string, resume bool) {
 				result["contextWindow"] = 65536
 			}
 		case "_capri/modes":
+			if os.Getenv("CAPRI_TEST_REJECT_MODES") == "1" {
+				out.Encode(object{"id": frame["id"], "error": object{"code": -32000, "message": "presets unavailable"}})
+				continue
+			}
 			result = object{"permission": "workspace-write", "options": []any{object{"value": "workspace-write", "name": "workspace-write"}}, "plan": false}
 		case "model/list":
 			if params["cursor"] == nil {
@@ -146,15 +145,6 @@ func serveRPC(kind string, resume bool) {
 			result = object{"sessionId": native, "configOptions": []any{
 				object{"id": "model", "currentValue": "alpha", "options": []any{object{"group": "p", "options": models}}},
 				object{"id": "reasoning_effort", "currentValue": "high", "options": []any{object{"value": "high", "name": "High"}}},
-			}}
-		case "session/set_config_option":
-			if !preview || params["sessionId"] != native || params["configId"] != "model" || params["value"] != "beta" {
-				return
-			}
-			selected = "beta"
-			result = object{"configOptions": []any{
-				object{"id": "model", "currentValue": "beta"},
-				object{"id": "reasoning_effort", "currentValue": "low", "options": []any{object{"value": "low", "name": "Low"}}},
 			}}
 		case "turn/start":
 			if params["threadId"] != native || params["model"] != "alpha" {
@@ -195,6 +185,29 @@ func serveRPC(kind string, resume bool) {
 		}
 		if out.Encode(object{"jsonrpc": "2.0", "id": frame["id"], "result": result}) != nil {
 			return
+		}
+	}
+}
+
+func TestLocalPreviewDoesNotStartAgent(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"codex", "dsh"} {
+		home := t.TempDir()
+		trace := filepath.Join(home, "requests")
+		d := &Driver{Kind: kind, Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=" + kind, "CAPRI_TEST_PREVIEW_TRACE=" + trace, "CODEX_HOME=" + home, "DSH_HOME=" + home}}
+		for range 2 {
+			if catalog, err := d.Preview(t.Context()); err != nil || len(catalog.AvailableModels) != 0 {
+				t.Fatal(catalog, err)
+			}
+			if modes, err := d.PreviewModes(t.Context()); err != nil || modes.Permission != "workspace-write" || len(modes.Options) < 3 {
+				t.Fatal(modes, err)
+			}
+		}
+		if _, err := os.Stat(trace); !os.IsNotExist(err) {
+			t.Fatal("preview sent an RPC")
 		}
 	}
 }
@@ -322,13 +335,7 @@ func TestNativeRPCResumeAndTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			driver := &Driver{Kind: kind, Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=" + kind}}
-			preview, err := driver.Preview(ctx)
-			if err != nil || preview.CurrentModelID != "alpha" || preview.ReasoningEffort != "high" || driver.client != nil || len(driver.peers) != 0 {
-				t.Fatal("preview changed the selection or attached a session", preview, err)
-			}
-			if kind == "dsh" && (len(preview.AvailableModels) != 2 || preview.AvailableModels[1].DefaultEffort != "low") {
-				t.Fatal("missing inactive model's effort", preview)
-			}
+			driver.Env = append(driver.Env, "DSH_HOME="+t.TempDir())
 			events := make(chan protocol.Event, 4)
 			sink := protocol.Sink{Emit: func(event protocol.Event) { events <- event }}
 			opts := protocol.OpenOptions{ID: "capri-id", Cwd: t.TempDir()}
@@ -361,17 +368,10 @@ func TestNativeRPCResumeAndTurn(t *testing.T) {
 			if kind == "codex" && (len(catalog.AvailableModels) != 1 || firstModel.SupportsImages == nil || *firstModel.SupportsImages) {
 				t.Fatal(catalog)
 			}
-			if kind == "dsh" && (catalog.SupportsImages == nil || !*catalog.SupportsImages || len(catalog.AvailableModels) != 2 || !slices.Equal(catalog.AvailableModels[1].ReasoningEfforts, []string{"low"})) {
-				t.Fatal(catalog)
-			}
-			if kind == "dsh" {
-				for _, data := range []capri.ModelCatalog{preview, catalog} {
-					active, inactive := data.AvailableModels[0], data.AvailableModels[1]
-					if active.SupportsImages == nil || !*active.SupportsImages || active.ContextWindow != 8192 ||
-						inactive.SupportsImages == nil || *inactive.SupportsImages || inactive.ContextWindow != 65536 {
-						t.Fatal("model metadata mixed up two identically named models", data)
-					}
-				}
+			if kind == "dsh" && (catalog.SupportsImages == nil || !*catalog.SupportsImages || len(catalog.AvailableModels) != 2 ||
+				firstModel.SupportsImages == nil || !*firstModel.SupportsImages || firstModel.ContextWindow != 8192 ||
+				len(catalog.AvailableModels[1].ReasoningEfforts) != 0) {
+				t.Fatal("inactive model inherited the active model's capabilities", catalog)
 			}
 			if kind == "codex" {
 				// An unsolicited turn on the same thread must not consume

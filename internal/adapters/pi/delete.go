@@ -10,25 +10,28 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
-// SessionsDir governs discovery. Pi can also create records in its own
-// agent directory, even when discovery is disabled or points elsewhere.
-func (driver Driver) sessionRoots() []string {
+func (driver Driver) configPath(key, fallback string) string {
 	home := stdio.EnvValue(driver.Env, "HOME")
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	resolve := func(key string) string {
-		path := stdio.EnvValue(driver.Env, key)
-		if rel, ok := strings.CutPrefix(path, "~/"); ok {
-			return filepath.Join(home, rel)
-		}
-		return path
+	path := stdio.EnvValue(driver.Env, key)
+	if path == "" {
+		path = fallback
 	}
-	agent := resolve("PI_CODING_AGENT_DIR")
-	if agent == "" {
-		agent = filepath.Join(home, ".pi", "agent")
+	if rel, ok := strings.CutPrefix(path, "~/"); ok {
+		return filepath.Join(home, rel)
 	}
-	return []string{driver.SessionsDir, resolve("PI_CODING_AGENT_SESSION_DIR"), filepath.Join(agent, "sessions")}
+	return path
+}
+
+func (driver Driver) agentDir() string {
+	return driver.configPath("PI_CODING_AGENT_DIR", "~/.pi/agent")
+}
+
+// Pi can create records in its own agent directory even with discovery disabled.
+func (driver Driver) sessionRoots() []string {
+	return []string{driver.SessionsDir, driver.configPath("PI_CODING_AGENT_SESSION_DIR", ""), filepath.Join(driver.agentDir(), "sessions")}
 }
 
 func (driver Driver) DeleteNative(ctx context.Context, source protocol.HistorySource) error {

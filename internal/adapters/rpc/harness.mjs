@@ -39,7 +39,7 @@ async function acpModelRoutes(ctx, config) {
   return { session, handshake }
 }
 
-export async function apply(ctx, settings = {}) {
+export async function apply(ctx) {
   const row = [...ctx.loader.entries()].find(entry => entry.options.id === 'acp')
   const require = createRequire(ctx.profileContext.installAnchor)
   const acpPath = require.resolve('@deepseek-ai/dsh-acp')
@@ -70,7 +70,7 @@ export async function apply(ctx, settings = {}) {
   await loadWebPresets(ctx)
   watchPresets(ctx)
   let creating
-  const activate = settings.preview ? null : registerAutomation(ctx, routes.session, send)
+  const activate = registerAutomation(ctx, routes.session, send)
   const attaching = new Map()
   const describeApproval = watchApprovals(ctx)
   let PartialArguments
@@ -96,7 +96,7 @@ export async function apply(ctx, settings = {}) {
       }
       if (method === 'session/new' || method === 'session/resume') {
         Object.assign(bridge, routes.session)
-        if (activate) attaching.set(id, params.sessionId)
+        attaching.set(id, params.sessionId)
       }
       if (method === 'session/cancel' || method === 'session/close') active.get(params.sessionId)?.controller.abort()
       const input = method === 'session/prompt' && commandInput(ctx, params)
@@ -170,7 +170,7 @@ function watchApprovals(ctx) {
 }
 
 async function dispatch(ctx, method, params, input, active, send, steer, activate) {
-  if (method === '_capri/startScheduler' && activate) {
+  if (method === '_capri/startScheduler') {
     await activate()
     return { ready: true }
   }
@@ -246,7 +246,7 @@ async function dispatch(ctx, method, params, input, active, send, steer, activat
       const state = plan?.get(agent)
       return {
         agentPreset: presets.composedPreset(agent.ctx),
-        agentPresets: activate ? undefined : await agentPresetOptions(presets),
+        agentPresets: await agentPresetOptions(presets),
         permission: permissions.current(agent.session),
         options: permissions.catalog().options.map(option => {
           const spec = permissions.resolve(option.value)

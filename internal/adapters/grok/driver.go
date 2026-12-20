@@ -175,3 +175,14 @@ func (p *peer) Close() {
 	defer cancel()
 	_, _ = p.driver.CloseSession(ctx, p.id)
 }
+
+func (d *Driver) PreviewSources() []string {
+	if d.Bridge == nil {
+		return nil
+	}
+	path, err := d.ConfigTOMLPath()
+	if err != nil {
+		return nil
+	}
+	return []string{d.bin, path}
+}

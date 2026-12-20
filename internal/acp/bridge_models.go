@@ -2,7 +2,11 @@ package acp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -24,23 +28,48 @@ func (b *Bridge) ModelCatalog(id string) (session.ModelCatalog, bool) {
 	return grokCatalog(models), true
 }
 
-// Preview asks the machine-wide catalog, never a different session's selection.
+// Preview only projects public model fields. Both sources can contain keys.
 func (b *Bridge) Preview(ctx context.Context) (session.ModelCatalog, error) {
-	raw, err := b.XaiCall(ctx, "x.ai/models/list", map[string]any{})
+	if err := ctx.Err(); err != nil {
+		return session.ModelCatalog{}, err
+	}
+	path, err := b.ConfigTOMLPath()
 	if err != nil {
 		return session.ModelCatalog{}, err
 	}
-	data, _ := raw.(map[string]any)
-	if data["error"] != nil {
-		return session.ModelCatalog{}, errors.New("读取模型目录失败")
+	table, err := readConfigTable(path)
+	if err != nil {
+		return session.ModelCatalog{}, err
 	}
-	if nested, ok := data["result"].(map[string]any); ok {
-		data = nested
+	defaults, _ := readConfigSection(table, "models")
+	custom, _ := readConfigSection(table, "model")
+	var cache struct {
+		Models map[string]struct{ Info map[string]any }
 	}
-	if data["availableModels"] == nil && data["available_models"] == nil {
-		return session.ModelCatalog{}, protocol.ErrUnsupported
+	if raw, err := os.ReadFile(filepath.Join(filepath.Dir(path), "models_cache.json")); err == nil {
+		_ = json.Unmarshal(raw, &cache)
 	}
-	return grokCatalog(data), nil
+	entries := make(map[string]map[string]any)
+	for id, item := range cache.Models {
+		entries[id] = item.Info
+	}
+	for id, raw := range custom {
+		if model, ok := raw.(map[string]any); ok {
+			entries[id] = model
+		}
+	}
+	var rows []any
+	for _, id := range slices.Sorted(maps.Keys(entries)) {
+		m := entries[id]
+		if m == nil || m["hidden"] == true {
+			continue
+		}
+		meta := map[string]any{"totalContextTokens": m["context_window"], "contextWindows": m["context_windows"],
+			"supportsImages": m["supports_images"], "reasoning_effort": m["reasoning_effort"],
+			"supports_reasoning_effort": m["supports_reasoning_effort"], "reasoning_efforts": m["reasoning_efforts"]}
+		rows = append(rows, map[string]any{"modelId": id, "name": m["name"], "meta": meta})
+	}
+	return grokCatalog(map[string]any{"current": defaults["default"], "reasoningEffort": defaults["default_reasoning_effort"], "availableModels": rows}), nil
 }
 
 func modelTokens(value any) int64 {

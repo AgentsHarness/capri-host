@@ -146,19 +146,6 @@ func modelID(model object) string {
 	return provider + "/" + id
 }
 
-func (driver Driver) Preview(ctx context.Context) (capri.ModelCatalog, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return capri.ModelCatalog{}, err
-	}
-	client, err := stdio.Spawn(driver.Bin, home, driver.Env, []string{"--mode", "rpc", "--no-session", "--no-tools", "--offline", "--no-context-files", "--no-extensions"}, func(*stdio.Client, object) {})
-	if err != nil {
-		return capri.ModelCatalog{}, err
-	}
-	defer client.Close()
-	return (&peer{Client: client}).Models(ctx)
-}
-
 func (connection *peer) Models(ctx context.Context) (capri.ModelCatalog, error) {
 	state, err := connection.Call(ctx, object{"type": "get_state"})
 	if err != nil {

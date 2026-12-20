@@ -32,7 +32,7 @@ func (manager *Manager) RuntimeModes(ctx context.Context, req capri.RuntimeModes
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if req.SessionID == "" {
-		return driver.(protocol.ModePreviewer).PreviewModes(ctx)
+		return manager.previewModes(ctx, driver)
 	}
 	owner, err := manager.resolve(req.SessionID)
 	if err != nil {
@@ -41,14 +41,49 @@ func (manager *Manager) RuntimeModes(ctx context.Context, req capri.RuntimeModes
 	if owner.driver.Info().ID != req.RuntimeID {
 		return empty, missing
 	}
+	if patch == nil {
+		peer, release, err := owner.inspect(ctx)
+		if err != nil {
+			return empty, err
+		}
+		defer release()
+		if peer != nil {
+			state, err := readModes(ctx, peer, capri.ModePatch{}, false)
+			if err == nil {
+				manager.rememberPreview(driver, nil, &state)
+			}
+			return state, err
+		}
+		state, err := manager.previewModes(ctx, driver)
+		if err != nil {
+			return empty, err
+		}
+		state.Deferred = true
+		current := owner.current
+		if current == nil {
+			return state, nil
+		}
+		current.mu.Lock()
+		record, saved := current.record, current.restoredModeLocked()
+		current.mu.Unlock()
+		if saved != nil {
+			state.Permission = saved.Permission
+			if saved.Plan != nil && state.Plan != nil {
+				state.Plan = saved.Plan
+			}
+		}
+		if provider, ok := driver.(interface {
+			RestoreModes(context.Context, protocol.HistorySource, *capri.RuntimeModes)
+		}); ok {
+			provider.RestoreModes(ctx, record.source(0), &state)
+		}
+		return state, nil
+	}
 	peer, release, err := owner.acquire(ctx)
 	if err != nil {
 		return empty, err
 	}
 	defer release()
-	if patch == nil {
-		return readModes(ctx, peer, capri.ModePatch{}, false)
-	}
 	if current := owner.current; current != nil {
 		return current.applyModes(ctx, peer, *patch, true)
 	}

@@ -12,13 +12,16 @@ import (
 )
 
 func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (capri.ModelCatalog, error) {
+	return manager.readModels(ctx, kind, id, false)
+}
+
+func (manager *Manager) readModels(ctx context.Context, kind, id string, sending bool) (capri.ModelCatalog, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if id == "" {
 		driver := manager.registry.Load().drivers[kind]
-		if probe, ok := driver.(protocol.ModelPreviewer); ok && driver.Info().Available && driver.Info().Capabilities[capri.ModelPreview] {
-			data, err := probe.Preview(ctx)
-			return normalizeCatalog(data), err
+		if _, ok := driver.(protocol.ModelPreviewer); ok && driver.Info().Available && driver.Info().Capabilities[capri.ModelPreview] {
+			return manager.previewModels(ctx, driver)
 		}
 		return capri.ModelCatalog{}, unsupported
 	}
@@ -33,24 +36,43 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 	if !modelAccess(info) {
 		return capri.ModelCatalog{}, unsupported
 	}
-	if current := owner.current; current != nil && current.nativeHistory != nil && info.Capabilities[capri.ModelPreview] {
-		if probe, ok := owner.driver.(protocol.ModelPreviewer); ok {
-			if models, used, err := current.previewModels(ctx, probe); used {
-				return models, err
-			}
+	acquire := owner.inspect
+	if sending {
+		if err := owner.restoreForWrite(ctx); err != nil {
+			return capri.ModelCatalog{}, err
 		}
+		acquire = owner.acquire
 	}
-	peer, release, err := owner.acquire(ctx)
+	peer, release, err := acquire(ctx)
 	if err != nil {
 		return capri.ModelCatalog{}, err
 	}
 	defer release()
+	if peer == nil {
+		if _, ok := owner.driver.(protocol.ModelPreviewer); !ok || !info.Capabilities[capri.ModelPreview] {
+			return capri.ModelCatalog{}, unsupported
+		}
+		models, err := manager.previewModels(ctx, owner.driver)
+		if err != nil {
+			return capri.ModelCatalog{}, err
+		}
+		models.Deferred = true
+		if current := owner.current; current != nil {
+			current.restoreCatalog(ctx, &models)
+		} else if state := owner.state(); state != nil {
+			models.CurrentModelID, models.ReasoningEffort = state.CurrentModelID, state.ReasoningEffort
+		}
+		return normalizeCatalog(models), nil
+	}
 	controller, ok := peer.(protocol.Models)
 	if !ok {
 		return capri.ModelCatalog{}, unsupported
 	}
 	data, err := controller.Models(ctx)
 	data = normalizeCatalog(data)
+	if err == nil && len(data.AvailableModels) > 0 {
+		manager.rememberPreview(owner.driver, &data, nil)
+	}
 	if err == nil && data.CurrentModelID != "" {
 		select {
 		case <-peer.Done():
@@ -69,33 +91,23 @@ func (manager *Manager) RuntimeModels(ctx context.Context, kind, id string) (cap
 	return data, err
 }
 
-// A preview can fill in a cold catalog without launching an idle session.
-func (current *session) previewModels(ctx context.Context, probe protocol.ModelPreviewer) (capri.ModelCatalog, bool, error) {
-	current.op.Lock()
-	defer current.endOp()
+func (current *session) restoreCatalog(ctx context.Context, models *capri.ModelCatalog) {
 	current.mu.Lock()
-	attached := current.peer != nil || current.closed
 	record := current.record
 	current.mu.Unlock()
-	if attached {
-		return capri.ModelCatalog{}, false, nil
-	}
-	models, err := probe.Preview(ctx)
-	if err != nil {
-		return capri.ModelCatalog{}, true, err
-	}
-	if record.Model == "" || record.Context == nil {
-		if m, _, err := current.metrics(ctx, "", 0, 0, true); err == nil {
+	if current.nativeHistory != nil && (record.Model == "" || record.Context == nil) {
+		if m, _, err := current.metrics(ctx, "", 0, 0, true); err == nil && m.Model != "" {
 			record.Model, record.Effort = m.Model, m.Effort
 		}
 	}
-	models.CurrentModelID, models.ReasoningEffort = record.Model, record.Effort
-	if record.Fast != nil {
-		models.Fast = *record.Fast
+	if provider, ok := current.driver.(protocol.SessionControls); ok && record.NativeID != "" {
+		if restored, _ := provider.RestoreControls(ctx, record.source(0)); restored.CurrentModelID != "" {
+			record.Model, record.Effort = restored.CurrentModelID, restored.ReasoningEffort
+		}
 	}
-	models = normalizeCatalog(models)
-	current.applyCatalogWindow(record.Model, models)
-	return models, true, nil
+	models.CurrentModelID, models.ReasoningEffort = record.Model, record.Effort
+	models.Fast = record.Fast != nil && *record.Fast
+	current.applyCatalogWindow(record.Model, *models)
 }
 
 type sessionInfo interface {
@@ -197,11 +209,14 @@ func (manager *Manager) SessionCommands(ctx context.Context, id string) ([]proto
 	if info := owner.driver.Info(); !info.Available || !info.Capabilities[capri.Commands] {
 		return nil, unsupported
 	}
-	peer, release, err := owner.acquire(ctx)
+	peer, release, err := owner.inspect(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if peer == nil {
+		return []protocol.Command{}, nil
+	}
 	return readCommands(ctx, peer)
 }
 

@@ -21,6 +21,7 @@ func (s *Server) handleRuntimeModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	models, err := manager.RuntimeModels(r.Context(), body.RuntimeID, body.SessionID)
+	recordRuntimeRead(w, body.RuntimeID, err)
 	if err != nil {
 		writeAgentError(w, "runtime/models", err)
 		return

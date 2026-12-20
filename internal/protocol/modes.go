@@ -6,7 +6,7 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// A draft may inspect presets without creating a persistent session. An
+// Drafts inspect presets without starting an Agent. An
 // empty patch on a live peer reads the actual native state.
 type ModePreviewer interface {
 	PreviewModes(context.Context) (capri.RuntimeModes, error)

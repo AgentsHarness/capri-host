@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/buildinfo"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 type routeResult struct {
@@ -25,7 +27,36 @@ type requestCounts struct {
 // handlers working when they are reached through this wrapper.
 type requestLogWriter struct {
 	http.ResponseWriter
-	status int
+	status    int
+	runtimeID string
+	readErr   error
+}
+
+func recordRuntimeRead(w http.ResponseWriter, runtimeID string, err error) {
+	if rw, ok := w.(*requestLogWriter); ok {
+		rw.runtimeID, rw.readErr = runtimeID, err
+	}
+}
+
+func (w *requestLogWriter) logRuntimeRead(logger *log.Logger, r *http.Request, duration time.Duration) {
+	outcome := "slow"
+	switch {
+	case errors.Is(w.readErr, context.DeadlineExceeded), errors.Is(r.Context().Err(), context.DeadlineExceeded):
+		outcome = "timeout"
+	case errors.Is(w.readErr, context.Canceled), r.Context().Err() != nil:
+		outcome = "canceled"
+	case w.readErr != nil || w.status >= 400:
+		outcome = "error"
+	case duration < 3*time.Second:
+		return
+	}
+	reqID := r.Header.Get("X-Capri-Request-ID")
+	via := "direct"
+	if reqID != "" {
+		via = "relay"
+	}
+	logger.Printf("[runtime-read] route=%q via=%s req=%q runtime=%.64q status=%d duration_ms=%d outcome=%s",
+		r.Pattern, via, reqID, w.runtimeID, w.status, duration.Milliseconds(), outcome)
 }
 
 func (w *requestLogWriter) WriteHeader(code int) {
@@ -67,6 +98,10 @@ func (s *Server) withRequestLog(next http.Handler) http.Handler {
 		next.ServeHTTP(rw, r)
 		if rw.status == 0 {
 			rw.status = http.StatusOK
+		}
+		switch r.Pattern {
+		case "POST " + capri.RuntimeModesPath, "POST " + capri.RuntimeModelsPath:
+			rw.logRuntimeRead(log.Default(), r, time.Since(start))
 		}
 		if reqID != "" {
 			log.Printf("[relay] req=%s server %s %s status=%d duration_ms=%d", reqID, r.Method, r.URL.Path, rw.status, time.Since(start).Milliseconds())

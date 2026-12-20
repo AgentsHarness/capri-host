@@ -33,6 +33,7 @@ type Manager struct {
 	dir            string
 	registry       atomic.Pointer[driverRegistry]
 	refreshMu      sync.Mutex
+	previewMu      sync.Mutex
 	discover       func(string) protocol.Driver
 	preferred      string
 	driverCtx      context.Context
@@ -283,12 +284,15 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 		return "", result, err
 	}
 	if store, ok := driver.(protocol.SessionStore); ok {
-		_, opened, err := store.Open(ctx, protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}, protocol.Sink{})
+		peer, opened, err := store.Open(ctx, protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}, protocol.Sink{})
 		if err == nil {
 			owner, resolveErr := manager.resolve(opened.NativeID)
 			if opened.NativeID == "" || resolveErr != nil || owner.driver.Info().ID != kind {
 				return "", result, protocol.ErrConflict
 			}
+		}
+		if err == nil {
+			manager.capturePreview(ctx, driver, peer, nil)
 		}
 		if err != nil || cfg.RuntimeModel == "" {
 			return opened.NativeID, result, err
@@ -341,6 +345,10 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 			return "", result, err
 		}
 	}
+	current.mu.Lock()
+	attached := current.peer
+	current.mu.Unlock()
+	manager.capturePreview(ctx, driver, attached, result.Models)
 	manager.mu.Lock()
 	if manager.closed || manager.sessions[record.ID] != nil || manager.storeClaims(record.ID) {
 		manager.mu.Unlock()

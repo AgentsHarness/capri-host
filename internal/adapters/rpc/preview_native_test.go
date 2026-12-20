@@ -107,6 +107,23 @@ func TestNativeModelPreviewAndCreation(t *testing.T) {
 			if sessions, err := os.ReadDir(filepath.Join(dir, "sessions")); len(sessions) > 0 || err != nil && !os.IsNotExist(err) {
 				t.Fatal("preview wrote a session", sessions, err)
 			}
+			if kind == "codex" {
+				if len(catalog.AvailableModels) != 0 {
+					t.Fatal("unexpected fresh cache")
+				}
+				// The embedded catalog is only accessible after the first real session.
+				first, err := host.CreateSession(ctx, capri.SessionConfig{RuntimeID: kind, Cwd: t.TempDir()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := host.RuntimeModels(ctx, kind, first); err != nil {
+					t.Fatal(err)
+				}
+				catalog, err = host.RuntimeModels(ctx, kind, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			idx := slices.IndexFunc(catalog.AvailableModels, func(row capri.CatalogModel) bool {
 				return row.ModelID != initial && slices.Contains(row.ReasoningEfforts, "high") && slices.Contains(row.ReasoningEfforts, "low")
 			})

@@ -24,32 +24,33 @@ func (driver *Driver) RestoredMode(saved capri.ModePatch) capri.ModePatch {
 }
 
 func (driver *Driver) PreviewModes(ctx context.Context) (capri.RuntimeModes, error) {
-	if driver.Kind == "codex" {
-		client, _, err := driver.spawn(ctx)
+	if err := ctx.Err(); err != nil {
+		return capri.RuntimeModes{}, err
+	}
+	modes := permissionOptions()
+	modes.Plan = new(false)
+	if driver.Kind == "dsh" {
+		home, err := driver.archiveHome()
 		if err != nil {
 			return capri.RuntimeModes{}, err
 		}
-		defer client.Close()
-		return codexModes(ctx, client)
+		return driver.dshModes(home, modes)
 	}
-	if _, err := driver.Preview(ctx); err != nil {
-		return capri.RuntimeModes{}, err
-	}
-	driver.previewMu.Lock()
-	defer driver.previewMu.Unlock()
-	if len(driver.previewModes.Options) == 0 {
-		return capri.RuntimeModes{}, protocol.ErrUnsupported
-	}
-	return driver.previewModes, nil
+	return modes, nil
 }
 
-func codexModes(ctx context.Context, client *stdio.Client) (capri.RuntimeModes, error) {
+func permissionOptions() capri.RuntimeModes {
 	modes := capri.RuntimeModes{Permission: defaultCodexPermission, Options: []capri.ModeOption{
 		{Value: "read-only", Name: "Read Only", Description: "只读工作区，变更需要审批"},
 		{Value: "workspace-write", Name: "Workspace Write", Description: "可写入工作区，额外权限按需审批"},
 		{Value: "auto", Name: "帮我审批", Description: "可写入工作区，由 Codex 自动审核额外权限请求"},
 		{Value: "danger-full-access", Name: "Full Access", Unrestricted: true, Description: "不限制文件和网络访问，不再询问审批"},
 	}}
+	return modes
+}
+
+func codexModes(ctx context.Context, client *stdio.Client) (capri.RuntimeModes, error) {
+	modes := permissionOptions()
 	// Older app-servers reject the experimental method. Permission presets
 	// remain usable even when the native Plan toggle is unavailable.
 	result, err := call(client, ctx, "collaborationMode/list", object{})

@@ -44,6 +44,7 @@ func TestCodexPermissionSurvivesReopenAndRestart(t *testing.T) {
 	check("workspace-write", &capri.ModePatch{Permission: "workspace-write"})
 	check("auto", &capri.ModePatch{Permission: "auto"})
 	host.Shutdown()
+	driver = &Driver{Kind: "codex", Bin: bin, Env: driver.Env}
 	host = runtime.New(cfg, driver)
 	check("auto", nil)
 	if _, err := host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: "unrecognized"}); err == nil {

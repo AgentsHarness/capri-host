@@ -540,7 +540,13 @@ func TestNativeHarnessPresets(t *testing.T) {
 	preview := func(want string) {
 		t.Helper()
 		modes, err := f.host.RuntimeModes(f.ctx, capri.RuntimeModesRequest{RuntimeID: "dsh"}, nil)
-		if err != nil || modes.AgentPreset != want {
+		found := false
+		for _, preset := range modes.AgentPresets {
+			if preset.ID == want {
+				found = true
+			}
+		}
+		if err != nil || modes.AgentPreset != want || !found {
 			t.Fatalf("draft default: want %q, got %+v, %v", want, modes, err)
 		}
 	}

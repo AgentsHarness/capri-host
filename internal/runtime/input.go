@@ -69,7 +69,7 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 	if !modelAccess(info) && !caps[capri.ImageHandshake] {
 		return nil
 	}
-	data, err := m.RuntimeModels(ctx, info.ID, id)
+	data, err := m.readModels(ctx, info.ID, id, true)
 	if err != nil {
 		return err
 	}

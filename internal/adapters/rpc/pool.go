@@ -30,10 +30,6 @@ type Driver struct {
 	scheduler dshScheduler
 
 	archiveClosed atomic.Bool
-	previewMu     sync.Mutex
-	previewAt     time.Time
-	preview       capri.ModelCatalog
-	previewModes  capri.RuntimeModes
 }
 
 type peer struct {

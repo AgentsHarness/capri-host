@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -60,14 +59,7 @@ func (p *peer) writeCodexConfig(ctx context.Context, version string, edits []obj
 	if result["status"] != "ok" {
 		return nil, errors.New("已写入用户配置，但更高优先级的配置覆盖了该项")
 	}
-	p.invalidatePreview()
 	return fields(result, "version", "status"), nil
-}
-
-func (p *peer) invalidatePreview() {
-	p.driver.previewMu.Lock()
-	p.driver.previewAt = time.Time{}
-	p.driver.previewMu.Unlock()
 }
 
 func (p *peer) readCodexConfig(ctx context.Context, input object) (any, error) {
@@ -210,6 +202,5 @@ func (p *peer) changeCodexProviders(ctx context.Context, input object) (any, err
 	if err != nil {
 		return nil, err
 	}
-	p.invalidatePreview()
 	return stdio.RedactConfig(result), nil
 }

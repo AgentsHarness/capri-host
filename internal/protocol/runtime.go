@@ -117,7 +117,7 @@ type ModelOptions interface {
 	SetModelOptions(context.Context, capri.SetModelRequest) (string, error)
 }
 
-// ModelPreviewer belongs to the driver. Models belongs to a live peer.
+// ModelPreviewer reads local metadata without starting an Agent. Models belongs to a live peer.
 type ModelPreviewer interface {
 	Preview(context.Context) (capri.ModelCatalog, error)
 }

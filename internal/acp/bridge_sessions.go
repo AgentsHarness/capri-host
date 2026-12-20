@@ -217,6 +217,13 @@ func (b *Bridge) HasSession(sessionID string) bool {
 	return ok
 }
 
+func (b *Bridge) SessionUnloaded(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[id]
+	return s != nil && s.unloaded
+}
+
 // SessionDone identifies one attachment even when the next process resumes
 // the same ID. Idle unload preserves the attachment and its roster entry.
 func (b *Bridge) SessionDone(id string) <-chan struct{} {
@@ -491,6 +498,9 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 		return nil, err
 	}
 	defer b.unpinProcess()
+	if result, err := b.resumeLocal(sessionID, cwd, meta); err != nil || result != nil {
+		return result, err
+	}
 	b.mu.Lock()
 	if _, reserved := b.branchTargets.Load(sessionID); reserved {
 		b.mu.Unlock()
@@ -699,4 +709,63 @@ func (b *Bridge) forgetSessionLocked(sessionID string) {
 		b.lastSessionID = ""
 		b.lastSessionCwd = ""
 	}
+}
+
+// The timeline endpoint can replay Grok's own history. Reserve the roster
+// entry now and let the ordinary unloaded-session path attach on first use.
+func (b *Bridge) resumeLocal(id, cwd string, meta []map[string]any) (map[string]any, error) {
+	b.mu.Lock()
+	s := b.sessions[id]
+	cold := s == nil || s.unloaded
+	b.mu.Unlock()
+	if !cold || cwd == "" {
+		return nil, nil
+	}
+	file, err := b.openHistoryUpdates(id, cwd)
+	if errors.Is(err, errLocalHistoryUnavailable) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	file.Close()
+	b.mu.Lock()
+	if _, reserved := b.branchTargets.Load(id); reserved {
+		b.mu.Unlock()
+		return nil, &HTTPError{Code: 409, Msg: "正在生成子会话"}
+	}
+	s = b.sessions[id]
+	if s == nil {
+		s = &SessionState{SessionID: id, Cwd: cwd, CreatedAt: time.Now().UnixMilli(), unloaded: true, restorePermission: b.permMode}
+		b.sessions[id] = s
+	}
+	if !s.unloaded || s.Cwd != cwd || s.historyWrite || s.loading != 0 || s.closing || s.restoring != nil {
+		b.mu.Unlock()
+		return nil, nil
+	}
+	if len(meta) > 0 {
+		switch {
+		case meta[0]["yoloMode"] == true:
+			s.restorePermission = "always-approve"
+		case meta[0]["autoMode"] == true:
+			s.restorePermission = "auto"
+		case meta[0]["yoloMode"] == false && meta[0]["autoMode"] == false:
+			s.restorePermission = "ask"
+		}
+	}
+	if s.restorePermission == "" {
+		s.restorePermission = "ask"
+	}
+	b.activeSessionID = id
+	b.rememberSessionLocked(id, cwd)
+	ready := b.readySnapshotLocked(s)
+	b.mu.Unlock()
+	b.Broadcast(ready.Event())
+	b.broadcastRosterChange()
+	return map[string]any{"deferred": true, "models": ready.Models, "modes": ready.Modes, "configOptions": ready.ConfigOptions}, nil
+}
+
+// A model write needs the real catalog before validating a staged choice.
+func (b *Bridge) RestoreForWrite(ctx context.Context, id string) error {
+	return b.ensureResident(ctx, id)
 }

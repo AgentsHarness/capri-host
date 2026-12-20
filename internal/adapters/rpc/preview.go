@@ -2,119 +2,83 @@ package rpc
 
 import (
 	"context"
-	"errors"
-	"fmt"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
+	"github.com/BurntSushi/toml"
 )
 
-// Preview runs outside the session pool. Closing a probe must never detach a
-// live peer, and its temporary model selections must never reach that peer.
+// Preview is also used to fill inactive DSH rows on an attached session.
+// It must never start a process or change the active model.
 func (driver *Driver) Preview(ctx context.Context) (capri.ModelCatalog, error) {
-	if driver.Kind == "codex" {
-		client, _, err := driver.spawn(ctx)
-		if err != nil {
-			return capri.ModelCatalog{}, err
-		}
-		defer client.Close()
-		reply, err := call(client, ctx, "config/read", object{})
-		if err != nil {
-			return capri.ModelCatalog{}, err
-		}
-		config := stdio.Map(reply["config"])
-		probe := peer{client: client, model: stdio.Text(config["model"]), effort: stdio.Text(config["model_reasoning_effort"])}
-		probe.codex.fast = new(codexFastTier(config["service_tier"]))
-		return probe.codexModels(ctx)
-	}
-
-	// Reuse the discovery pass for creation, validation and confirmation, even
-	// when several sessions request the same ACP profile concurrently.
-	driver.previewMu.Lock()
-	defer driver.previewMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return capri.ModelCatalog{}, err
 	}
-	if time.Since(driver.previewAt) < time.Minute {
-		return driver.preview, nil
+	home, err := driver.archiveHome()
+	if err != nil {
+		return capri.ModelCatalog{}, err
 	}
-	catalog, err := driver.previewDSH(ctx)
-	if err == nil {
-		driver.preview, driver.previewAt = catalog, time.Now()
+	if driver.Kind == "dsh" {
+		return dshPreview(home)
 	}
-	return catalog, err
+	return codexPreview(home)
 }
 
-func (driver *Driver) previewDSH(ctx context.Context) (capri.ModelCatalog, error) {
-	dir, err := os.MkdirTemp("", "capri-dsh-preview-*")
+func codexPreview(home string) (capri.ModelCatalog, error) {
+	var config struct {
+		Model   string
+		Effort  string `toml:"model_reasoning_effort"`
+		Tier    string `toml:"service_tier"`
+		Catalog string `toml:"model_catalog_json"`
+	}
+	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); err != nil && !os.IsNotExist(err) {
+		return capri.ModelCatalog{}, err
+	}
+	catalog := capri.ModelCatalog{CurrentModelID: config.Model, ReasoningEffort: config.Effort, Fast: codexFastTier(config.Tier)}
+	path := config.Catalog
+	if path == "" {
+		path = "models_cache.json"
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(home, path)
+	}
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return catalog, nil
+	}
 	if err != nil {
-		return capri.ModelCatalog{}, err
+		return catalog, err
 	}
-	defer os.RemoveAll(dir)
-	// ACP flushes session/new immediately. Hide persistence from the agent
-	// loop, disable projection writes and place the required backing store
-	// under the probe's temporary directory as a fallback.
-	patch := filepath.Join(dir, "preview.yml")
-	overlay := fmt.Sprintf(`- id: agent-loop
-  isolate: {sessionPersistence: true}
-- id: capri-acp
-  config: {preview: true}
-- id: session-projection-cache
-  disabled: true
-- id: session-persistence-jsonl
-  config: {root: %q}
-- id: session-telemetry-otel
-  disabled: true
-`, filepath.Join(dir, "sessions"))
-	if err := os.WriteFile(patch, []byte(overlay), 0600); err != nil {
-		return capri.ModelCatalog{}, err
+	var data struct{ Models []object }
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return catalog, err
 	}
-	harness, cleanup, err := harnessPatch()
-	if err != nil {
-		return capri.ModelCatalog{}, err
-	}
-	defer cleanup()
-	client, images, err := driver.spawn(ctx, "--patch", harness, "--patch", patch)
-	if err != nil {
-		return capri.ModelCatalog{}, err
-	}
-	defer client.Close()
-	probe := peer{driver: driver, client: client, images: images}
-	if err := probe.openDSH(ctx, dir, ""); err != nil {
-		return capri.ModelCatalog{}, err
-	}
-	catalog, err := probe.currentDSHModels(ctx)
-	if err != nil {
-		return capri.ModelCatalog{}, err
-	}
-	for i := range catalog.AvailableModels {
-		row := &catalog.AvailableModels[i]
-		if row.ModelID == catalog.CurrentModelID {
-			row.DefaultEffort = catalog.ReasoningEffort
+	catalog.AvailableModels = make([]capri.CatalogModel, 0, len(data.Models))
+	for _, model := range data.Models {
+		if visibility := stdio.Text(model["visibility"]); visibility != "" && visibility != "list" || model["hidden"] == true {
 			continue
 		}
-		if err := probe.setDSHModel(ctx, row.ModelID, ""); err != nil {
-			var rejected *stdio.Rejection
-			if errors.As(err, &rejected) {
-				continue
-			}
-			return capri.ModelCatalog{}, err
+		row := capri.CatalogModel{ModelID: stdio.Text(model["slug"]), Name: stdio.Text(model["display_name"]),
+			Description: stdio.Text(model["description"]), DefaultEffort: stdio.Text(model["default_reasoning_level"]),
+			ContextWindow: number(model["context_window"]), SupportsFast: codexSupportsFast(object{
+				"serviceTiers": model["service_tiers"], "additionalSpeedTiers": model["additional_speed_tiers"],
+			})}
+		if inputs, ok := model["input_modalities"].([]any); ok {
+			row.SupportsImages = new(slices.Contains(inputs, any("image")))
 		}
-		if probe.model == row.ModelID {
-			if err := probe.describeDSHModel(ctx, row); err != nil {
-				return capri.ModelCatalog{}, err
+		for _, entry := range stdio.List(model["supported_reasoning_levels"]) {
+			if level := stdio.Text(stdio.Map(entry)["effort"]); level != "" {
+				row.ReasoningEfforts = append(row.ReasoningEfforts, level)
 			}
-			readDSHEfforts(row, probe.options)
-			row.DefaultEffort = probe.effort
 		}
-	}
-	driver.previewModes = capri.RuntimeModes{}
-	if modes, err := probe.Modes(ctx, capri.ModePatch{}); err == nil {
-		driver.previewModes = modes
+		row.SupportsReasoning = new(len(row.ReasoningEfforts) > 0)
+		if row.ModelID != "" {
+			catalog.AvailableModels = append(catalog.AvailableModels, row)
+		}
 	}
 	return catalog, nil
 }
@@ -154,4 +118,19 @@ func (connection *peer) dshCatalog(ctx context.Context) (capri.ModelCatalog, err
 		row.EffortOptions = info.EffortOptions
 	}
 	return live, nil
+}
+
+// An explicit Codex catalog replaces the full list, including visibility
+// filters. DSH patches can describe just one of several installed providers.
+func (driver *Driver) CompleteModelPreview() bool { return driver.Kind == "codex" }
+
+func (driver *Driver) PreviewSources() []string {
+	home, err := driver.archiveHome()
+	if err != nil {
+		return nil
+	}
+	if driver.Kind == "dsh" {
+		return append([]string{driver.Bin, filepath.Join(home, ".agent-presets")}, dshPatchPaths(home)...)
+	}
+	return []string{driver.Bin, filepath.Join(home, "config.toml")}
 }

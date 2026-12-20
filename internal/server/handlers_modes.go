@@ -35,6 +35,9 @@ func (s *Server) serveModes(w http.ResponseWriter, r *http.Request, req capri.Ru
 		return
 	}
 	state, err := driver.RuntimeModes(r.Context(), req, patch)
+	if patch == nil {
+		recordRuntimeRead(w, req.RuntimeID, err)
+	}
 	if err != nil {
 		writeAgentError(w, "session/modes", err)
 		return

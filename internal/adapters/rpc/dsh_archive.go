@@ -21,9 +21,9 @@ import (
 )
 
 type dshHeader struct {
-	Type, ID, Cwd, Origin string
-	CreatedAt             int64
-	Version               int
+	Type, ID, Cwd, Origin, AgentPreset string
+	CreatedAt                          int64
+	Version                            int
 }
 
 func (h dshHeader) visible() bool {
@@ -344,6 +344,28 @@ func (driver *Driver) dshCatalogSessions(ctx context.Context, home, id string, a
 }
 
 func (driver *Driver) RestoreControls(ctx context.Context, source protocol.HistorySource) (capri.ModelCatalog, capri.ModePatch) {
+	return driver.restoreControls(ctx, source, nil)
+}
+
+func (driver *Driver) RestoreModes(ctx context.Context, source protocol.HistorySource, state *capri.RuntimeModes) {
+	_, mode := driver.restoreControls(ctx, source, state)
+	if mode.Permission != "" {
+		state.Permission = mode.Permission
+	}
+	for _, preset := range state.AgentPresets {
+		if preset.ID == state.AgentPreset {
+			state.Plan = nil
+			if preset.SupportsPlan {
+				state.Plan = new(false)
+			}
+		}
+	}
+	if mode.Plan != nil && state.Plan != nil {
+		state.Plan = mode.Plan
+	}
+}
+
+func (driver *Driver) restoreControls(ctx context.Context, source protocol.HistorySource, state *capri.RuntimeModes) (capri.ModelCatalog, capri.ModePatch) {
 	var models capri.ModelCatalog
 	var mode capri.ModePatch
 	if driver.Kind != "dsh" || source.NativeID == "" {
@@ -363,6 +385,9 @@ func (driver *Driver) RestoreControls(ctx context.Context, source protocol.Histo
 	err = visitDSH(ctx, home, source.NativeID, func(root *os.Root, log dshLog) error {
 		if log.ID != source.NativeID || !protocol.SameWorkspace(log.Cwd, source.Cwd) {
 			return protocol.ErrConflict
+		}
+		if state != nil && log.AgentPreset != "" {
+			state.AgentPreset = log.AgentPreset
 		}
 		return log.events(ctx, root, func(event dshEvent) error {
 			switch event.Type {

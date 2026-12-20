@@ -139,6 +139,26 @@ func TestIdleProcessRestoreDuringStop(t *testing.T) {
 	}
 }
 
+func TestIdleResumeWaitsForPrompt(t *testing.T) {
+	b, dir := idleAgent(t)
+	allowIdleExit(t, dir)
+	const id = "sess-1"
+	ctx := t.Context()
+	writeSessionFile(t, dir, "/ws", id, []string{histEnvelope(id, 1, 1000000, msgUserChunk("before"))})
+	b.sweepIdleProcess(ctx, time.Now().Add(15*time.Minute))
+	waitForFile(t, filepath.Join(dir, "eof"))
+	for range 2 {
+		res, err := b.ResumeSession(ctx, id, "/ws", map[string]any{"autoMode": true})
+		if err != nil || res["deferred"] != true || !b.SessionUnloaded(id) || len(b.AgentProcesses()) != 0 {
+			t.Fatalf("history resumed the process: %v, %v", res, err)
+		}
+	}
+	_, meta, err := b.PromptWithOpts(ctx, id, []ContentBlock{{kType: "text", kText: "next"}}, PromptOpts{})
+	if err != nil || meta["loaded"] != true || meta["mode"] != "auto" || toInt64(meta["loads"]) != 1 {
+		t.Fatal(meta, err)
+	}
+}
+
 func TestIdleProcessRemainsStoppedUntilLoad(t *testing.T) {
 	b, dir := idleAgent(t)
 	allowIdleExit(t, dir)

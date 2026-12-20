@@ -151,3 +151,35 @@ func checkSeeds(driver protocol.Driver, servers []map[string]any, meta ...map[st
 	}
 	return nil
 }
+
+// Hold the operation lock through the read so eviction cannot turn a menu
+// request into a session resume. A nil peer means use the local catalog.
+func (owner sessionOwner) inspect(ctx context.Context) (protocol.Peer, func(), error) {
+	if _, local := owner.driver.(protocol.ModelPreviewer); !local {
+		return owner.acquire(ctx)
+	}
+	if current := owner.current; current != nil {
+		current.op.Lock()
+		current.mu.Lock()
+		peer, closed := current.peer, current.closed
+		current.mu.Unlock()
+		if closed {
+			current.endOp()
+			return nil, nil, protocol.ErrConflict
+		}
+		return peer, current.endOp, nil
+	}
+	if store, ok := owner.store.(interface{ SessionUnloaded(string) bool }); ok && store.SessionUnloaded(owner.id) {
+		return nil, func() {}, nil
+	}
+	return owner.acquire(ctx)
+}
+
+func (owner sessionOwner) restoreForWrite(ctx context.Context) error {
+	if store, ok := owner.store.(interface {
+		RestoreForWrite(context.Context, string) error
+	}); ok {
+		return store.RestoreForWrite(ctx, owner.id)
+	}
+	return nil
+}

@@ -96,6 +96,9 @@ func (manager *Manager) SelectModel(ctx context.Context, choice capri.SetModelRe
 			return result, protocol.ErrBusy
 		}
 	}
+	if err := owner.restoreForWrite(ctx); err != nil {
+		return result, err
+	}
 	peer, release, err := owner.acquire(ctx)
 	if err != nil {
 		return result, err

@@ -3,7 +3,6 @@ package rpc
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -177,11 +176,6 @@ func harnessOperation(name string) catalogHandler {
 			}
 		case "settings/read", "settings/manage", "plugins/inspect", "plugins/manage", "agents/inspect", "agents/manage", "hosts/read", "hosts/manage":
 			value = stdio.RedactConfig(value)
-		}
-		if name == "settings/manage" || name == "agents/manage" && actionName(input) != "select" {
-			p.driver.previewMu.Lock()
-			p.driver.previewAt = time.Time{}
-			p.driver.previewMu.Unlock()
 		}
 		return value, nil
 	}

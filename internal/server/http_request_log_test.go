@@ -2,11 +2,37 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestRuntimeReadLog(t *testing.T) {
+	var output bytes.Buffer
+	logger := log.New(&output, "", 0)
+	req := httptest.NewRequest("POST", "/api/runtime-modes?private-query", nil)
+	req.Pattern = "POST /api/runtime-modes"
+	w := &requestLogWriter{status: 200}
+	recordRuntimeRead(w, "dsh", nil)
+	w.logRuntimeRead(logger, req, time.Second)
+	if output.Len() > 0 {
+		t.Fatal(output.String())
+	}
+	w.logRuntimeRead(logger, req, 3*time.Second)
+	req.Header.Set("X-Capri-Request-ID", "42")
+	w.status = 502
+	recordRuntimeRead(w, "dsh", context.DeadlineExceeded)
+	w.logRuntimeRead(logger, req, time.Second)
+	lines := output.String()
+	if !strings.Contains(lines, `via=direct req="" runtime="dsh" status=200 duration_ms=3000 outcome=slow`) ||
+		!strings.Contains(lines, `via=relay req="42" runtime="dsh" status=502 duration_ms=1000 outcome=timeout`) ||
+		strings.Contains(lines, "private-query") {
+		t.Fatal(lines)
+	}
+}
 
 func TestRequestCountsGroupHandlerExecutions(t *testing.T) {
 	s := newTokenServer(t, testToken)
