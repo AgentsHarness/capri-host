@@ -66,7 +66,7 @@ func (r *archiveReplay) shellInput(stamp int64, command string) {
 	r.content(stamp, "user_message_chunk", block, "", false)
 }
 
-func (r *archiveReplay) finish(stamp int64, status string, message string) {
+func (r *archiveReplay) finish(stamp, durationMs int64, status string, message string) {
 	if r.lastAssistant != nil && r.anchor != "" && status != "inProgress" {
 		r.lastAssistant["branchEntryId"] = r.anchor
 	}
@@ -83,7 +83,7 @@ func (r *archiveReplay) finish(stamp int64, status string, message string) {
 	case "inProgress":
 		return
 	}
-	update := object{"sessionUpdate": "turn_completed", "stop_reason": reason, "prompt_id": r.prompt, "elapsed_ms": max(0, stamp-r.start)}
+	update := object{"sessionUpdate": "turn_completed", "stop_reason": reason, "prompt_id": r.prompt, "elapsed_ms": durationMs}
 	if message != "" {
 		update["agent_result"] = message
 	}
@@ -148,7 +148,7 @@ func (r *archiveReplay) dshEvents(events []any) {
 			setDSHToolOutput(&tool, out)
 			r.add(stamp, tool.Update(protocol.ToolUpdate))
 		case "turn/end":
-			r.finish(stamp, stdio.Text(e["reason"]), "")
+			r.finish(stamp, max(0, stamp-r.start), stdio.Text(e["reason"]), "")
 		case "command/run":
 			if r.start != 0 && hasUser {
 				continue
@@ -179,7 +179,7 @@ func (r *archiveReplay) dshEvents(events []any) {
 			} else {
 				r.content(stamp, "agent_message_chunk", archiveText(stdio.Text(e["text"])), "", false)
 			}
-			r.finish(stamp, stdio.Text(e["reason"]), "")
+			r.finish(stamp, max(0, stamp-r.start), stdio.Text(e["reason"]), "")
 			command = ""
 		}
 		if e["type"] == "turn/end" {
@@ -218,8 +218,15 @@ func (r *archiveReplay) codexEvents(turns []object, created int64) {
 	for i, turn := range turns {
 		r.prompt = stdio.Text(turn["id"])
 		r.permission = stdio.Text(turn["archivePermission"])
-		r.start = cmp.Or(number(turn["startedAt"])*1000, created)
-		end := cmp.Or(number(turn["completedAt"])*1000, r.start+number(turn["durationMs"]))
+		start := number(turn["startedAt"]) * 1000
+		r.start = cmp.Or(start, created)
+		// The native duration keeps millisecond precision. A thread's creation
+		// time is useful for ordering legacy rows, but cannot time a turn.
+		duration := number(turn["durationMs"])
+		end := cmp.Or(number(turn["completedAt"])*1000, r.start+duration)
+		if duration <= 0 && start > 0 {
+			duration = max(0, end-start)
+		}
 		hasUser := false
 		var review string
 		var answered bool
@@ -282,7 +289,7 @@ func (r *archiveReplay) codexEvents(turns []object, created int64) {
 			r.add(end, object{"sessionUpdate": "turn_completed", "stop_reason": "incomplete", "prompt_id": r.prompt})
 			return
 		}
-		r.finish(end, stdio.Text(turn["status"]), stdio.Text(stdio.Map(turn["error"])["message"]))
+		r.finish(end, duration, stdio.Text(turn["status"]), stdio.Text(stdio.Map(turn["error"])["message"]))
 	}
 }
 

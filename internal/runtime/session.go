@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/genrate"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -66,6 +67,7 @@ type session struct {
 	streamType      protocol.Kind
 	streamThought   protocol.ThoughtSpan
 	streamAt        int64
+	genRate         *genrate.Segment
 	firstToken      bool
 	usageSeq        uint64 // per session, reset with the Host process
 	statsMu         sync.Mutex
@@ -79,8 +81,9 @@ func (manager *Manager) newSession(record Record) *session {
 func (manager *Manager) sessionFor(driver protocol.Driver, record Record) *session {
 	native, _ := driver.(protocol.NativeHistory)
 	current := &session{manager: manager, driver: driver, record: record, nativeHistory: native,
-		hosted: queueCapabilities(driver)[capri.HostQueue],
-		seen:   map[string]bool{}, pending: map[string]dialog{}}
+		hosted:  queueCapabilities(driver)[capri.HostQueue],
+		genRate: genrate.New(),
+		seen:    map[string]bool{}, pending: map[string]dialog{}}
 	if _, ok := driver.(protocol.SessionArchive); ok && !record.NativeReplay {
 		_, err := os.Lstat(current.path(".jsonl"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -303,6 +306,7 @@ func (current *session) begin(prompt protocol.Prompt) {
 }
 
 func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
+	current.resetGenRate()
 	steer := prompt.Behavior == capri.Steer
 	// The interjection ID identifies the whole message. Keep the original
 	// block boundaries in history, but publish one live text event per ID.
@@ -349,6 +353,7 @@ func (current *session) finish(reason, message string) {
 // A follow-up closes the previous turn without discarding the remaining queue.
 func (current *session) completeTurn(reason, message string) {
 	current.flush()
+	current.resetGenRate()
 	current.clearPending()
 	now := time.Now()
 	current.record.Updated = now.UnixMilli()
@@ -368,6 +373,12 @@ func (current *session) completeTurn(reason, message string) {
 	current.active = nil
 	current.drainedInputs = nil
 	current.endReplay()
+}
+
+func (current *session) resetGenRate() {
+	if current.genRate.Reset() {
+		current.publish(capri.Event{"type": "gen_rate", "active": false})
+	}
 }
 
 func (current *session) usageLocked(event protocol.Event) {
@@ -517,6 +528,11 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		live := capri.Event{"type": string(event.Type), "text": event.Text, "streamStartMs": current.started}
 		event.Thought.Attach(live)
 		current.publish(live)
+		// started is the turn start, including tool waits. Only the gaps
+		// between received chunks measure streaming for these drivers.
+		if rate, ok := current.genRate.Observe(event.Text, current.lastActionAt, false, 0); ok {
+			current.publish(capri.Event{"type": "gen_rate", "active": true, "rate": rate})
+		}
 		if event.Thought.EndMs > 0 {
 			current.flush()
 		}
@@ -529,6 +545,9 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		}
 		if event.Tool == nil {
 			return
+		}
+		if event.Type == protocol.ToolCall {
+			current.resetGenRate()
 		}
 		update := event.Tool.Update(event.Type)
 		// Only explicitly transient snapshots are disposable; other drivers may stream deltas.

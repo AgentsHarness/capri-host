@@ -1,11 +1,13 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -61,6 +63,23 @@ func (current *session) storedMetrics(ctx context.Context, record Record, from, 
 	return m, err
 }
 
+type toolInterval struct{ start, end int64 }
+
+// A turn can run several tools concurrently. Subtract the union of their
+// intervals once, even when the archive lists them in completion order.
+func nonToolDuration(start, end int64, tools []toolInterval) int64 {
+	if start <= 0 || end <= start {
+		return 0
+	}
+	slices.SortFunc(tools, func(a, b toolInterval) int { return cmp.Compare(a.start, b.start) })
+	remaining := end - start
+	for _, tool := range tools {
+		remaining -= max(0, min(end, tool.end)-max(start, tool.start))
+		start = max(start, tool.end)
+	}
+	return remaining
+}
+
 // Basic counts and timings work for every adapter. A usage_update may
 // additionally contain a normalized per-call usage, independent of context.
 func (current *session) historyMetrics(ctx context.Context, from, to int64) (protocol.Metrics, error) {
@@ -70,6 +89,9 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 		return m, err
 	}
 	starts := make(map[string]int64)
+	var tools []toolInterval
+	var turnOutput, timedOutput, durationMs int64
+	var partial bool
 	lastPrompt := ""
 	hasUser := false
 	counted := false
@@ -82,14 +104,26 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 		id, _ := update["toolCallId"].(string)
 		switch update["sessionUpdate"] {
 		case "user_message_chunk":
-			hasUser = true
 			pid, _ := meta["promptId"].(string)
-			if pid == "" || pid != lastPrompt {
+			if !hasUser || pid == "" || pid != lastPrompt {
+				clear(starts)
+				turnOutput, partial = 0, false
+				tools = tools[:0]
 				m.Stats.Turns++
 				counted = false
 			}
+			hasUser = true
 			lastPrompt = pid
 		case "turn_completed":
+			// Codex reports output (including reasoning) for model calls,
+			// but only reports elapsed time for the whole turn.
+			if hasUser && !partial && turnOutput > 0 && update["stop_reason"] != "incomplete" && len(starts) == 0 {
+				elapsed, _ := update["elapsed_ms"].(float64)
+				if dt := nonToolDuration(ms-int64(elapsed), ms, tools); dt > 0 {
+					timedOutput += turnOutput
+					durationMs += dt
+				}
+			}
 			hasUser = false
 		case "tool_call":
 			m.Stats.Steps++
@@ -98,28 +132,39 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 			if update["status"] == "completed" || update["status"] == "failed" {
 				if start := starts[id]; start > 0 && ms > start {
 					m.Stats.ToolDurationMs += ms - start
+					tools = append(tools, toolInterval{start, ms})
 				}
 				delete(starts, id)
 			}
 		case "usage_update":
 			if update["incomplete"] == true {
 				m.Incomplete = true
+				partial = true
 			}
-			if update["usage"] == nil || ms/1000 < m.Report.From || ms/1000 > m.Report.To {
+			if update["usage"] == nil {
+				continue
+			}
+			if ms/1000 < m.Report.From || ms/1000 > m.Report.To {
+				partial = true
 				continue
 			}
 			var usage protocol.UsageDelta
 			raw, _ := json.Marshal(update["usage"])
 			if json.Unmarshal(raw, &usage) != nil {
 				m.Incomplete = true
+				partial = true
 				continue
 			}
+			turnOutput += usage.OutputTokens
 			model, _ := update["modelId"].(string)
 			m.Add(model, usage, ms/1000, !counted && hasUser)
 			counted = true
 		}
 	}
 	m.SetTotals(m.Report.Total)
+	if durationMs > 0 {
+		m.Stats.TokensPerSec = float64(timedOutput) * 1000 / float64(durationMs)
+	}
 	return m, nil
 }
 

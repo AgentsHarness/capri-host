@@ -2,10 +2,66 @@ package runtime
 
 import (
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func TestCodexGenerationRates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		driver := &testDriver{kind: "codex"}
+		m := newTestManager(dir, driver)
+		defer m.Shutdown()
+		id := createForTest(t, m, driver.kind, dir)
+		sendForTest(t, m, id, "first")
+		events, unsubscribe := m.Subscribe()
+		defer unsubscribe()
+		emit := driver.get(id).emit
+		usage := func(output int64) {
+			emit(protocol.Event{Type: protocol.Usage, Usage: &protocol.UsageDelta{Tokens: capri.Tokens{OutputTokens: output, TotalTokens: output}}})
+		}
+		emit(protocol.Event{Type: protocol.Thought, Text: "first"})
+		time.Sleep(500 * time.Millisecond)
+		emit(protocol.Event{Type: protocol.Text, Text: "测试"})
+		usage(30)
+		emit(protocol.Event{Type: protocol.ToolCall, Tool: &protocol.Tool{ID: "a"}})
+		time.Sleep(time.Second)
+		emit(protocol.Event{Type: protocol.ToolCall, Tool: &protocol.Tool{ID: "b"}})
+		time.Sleep(time.Second)
+		emit(protocol.Event{Type: protocol.ToolUpdate, Tool: &protocol.Tool{ID: "b", Status: "completed"}})
+		emit(protocol.Event{Type: protocol.ToolUpdate, Tool: &protocol.Tool{ID: "a", Status: "completed"}})
+		emit(protocol.Event{Type: protocol.Text, Text: "next"})
+		time.Sleep(500 * time.Millisecond)
+		emit(protocol.Event{Type: protocol.Text, Text: "ok!"})
+		usage(10)
+		emit(protocol.Event{Type: protocol.Done})
+		var rates []any
+		for event := range events {
+			if event["type"] == "done" {
+				break
+			}
+			if event["type"] == "gen_rate" {
+				if event["sessionId"] != id || event["active"] != (event["rate"] != nil) {
+					t.Fatal(event)
+				}
+				rates = append(rates, event["rate"])
+			}
+		}
+		if len(rates) != 4 || rates[0] != 4.0 || rates[1] != nil || rates[2] != 6.0 || rates[3] != nil {
+			t.Fatalf("stream rates and resets: %v", rates)
+		}
+		// The second turn has usage, but no completed time window yet.
+		sendForTest(t, m, id, "second")
+		usage(100)
+		stats, err := m.SessionStats(t.Context(), dir, id)
+		if err != nil || stats.OutputTokens != 140 || stats.TokensPerSec != 40 || stats.ToolDurationMs != 3000 {
+			t.Fatal(stats, err)
+		}
+	})
+}
 
 func TestCapriMetricsWithoutNativeStats(t *testing.T) {
 	dir := t.TempDir()
