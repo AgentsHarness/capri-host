@@ -61,23 +61,10 @@ func (Driver) Describe(source protocol.HistorySource) (protocol.DiscoveredSessio
 		return row, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
+	row, scanner, err := readHeader(file, source)
 	if err != nil {
 		return row, err
 	}
-	scanner := bufio.NewScanner(io.LimitReader(file, info.Size()))
-	scanner.Buffer(make([]byte, 4096), 64<<20)
-	var header object
-	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &header) != nil || header["type"] != "session" {
-		return row, protocol.ErrInvalid
-	}
-	cwd, id := stdio.Text(header["cwd"]), stdio.Text(header["id"])
-	if !filepath.IsAbs(cwd) || id == "" || source.NativeID != "" && (id != source.NativeID || !sameWorkspace(cwd, source.Cwd)) {
-		return row, protocol.ErrConflict
-	}
-	created, _ := time.Parse(time.RFC3339Nano, stdio.Text(header["timestamp"]))
-	row.HistorySource = protocol.HistorySource{ID: sessionID(cwd, id), NativeID: id, File: source.File, Cwd: cwd, Limit: info.Size()}
-	row.Created, row.Updated = created.UnixMilli(), info.ModTime().UnixMilli()
 	var name string
 	for scanner.Scan() {
 		// A rename may be the last entry of a large session. Skip decoding
@@ -111,6 +98,28 @@ func (Driver) Describe(source protocol.HistorySource) (protocol.DiscoveredSessio
 		row.Title = name
 	}
 	return row, scanner.Err()
+}
+
+func readHeader(file *os.File, source protocol.HistorySource) (protocol.DiscoveredSession, *bufio.Scanner, error) {
+	var row protocol.DiscoveredSession
+	info, err := file.Stat()
+	if err != nil {
+		return row, nil, err
+	}
+	scanner := bufio.NewScanner(io.LimitReader(file, info.Size()))
+	scanner.Buffer(make([]byte, 4096), 64<<20)
+	var header object
+	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &header) != nil || header["type"] != "session" {
+		return row, nil, protocol.ErrInvalid
+	}
+	cwd, id := stdio.Text(header["cwd"]), stdio.Text(header["id"])
+	if !filepath.IsAbs(cwd) || id == "" || source.NativeID != "" && (id != source.NativeID || !sameWorkspace(cwd, source.Cwd)) {
+		return row, nil, protocol.ErrConflict
+	}
+	created, _ := time.Parse(time.RFC3339Nano, stdio.Text(header["timestamp"]))
+	row.HistorySource = protocol.HistorySource{ID: sessionID(cwd, id), NativeID: id, File: source.File, Cwd: cwd, Limit: info.Size()}
+	row.Created, row.Updated = created.UnixMilli(), info.ModTime().UnixMilli()
+	return row, scanner, nil
 }
 
 func readNative(ctx context.Context, record protocol.HistorySource, visit func(object, bool)) error {

@@ -209,6 +209,9 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 		capabilities[capri.SessionArchive] = true
 	}
 	_, library := driver.(protocol.SessionLibrary)
+	if capabilities[capri.NativeDirectDelete] {
+		_, capabilities[capri.NativeDirectDelete] = driver.(protocol.NativeDeleter)
+	}
 	for _, key := range []string{capri.NativeHistorySearch, capri.NativeArchive, capri.NativeDelete} {
 		if capabilities[key] {
 			capabilities[key] = info.Available && library

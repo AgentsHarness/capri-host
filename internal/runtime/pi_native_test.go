@@ -158,6 +158,60 @@ func TestPiUsesNativeTranscriptOnly(t *testing.T) {
 	}
 }
 
+func TestPiPermanentDeletion(t *testing.T) {
+	dir, native := t.TempDir(), t.TempDir()
+	driver := &piHistoryDriver{Driver: pi.Driver{Bin: "fixture", SessionsDir: native}, path: filepath.Join(native, "chat.jsonl")}
+	host := newTestManager(dir, driver)
+	t.Cleanup(host.Shutdown)
+	id := createForTest(t, host, "pi", dir)
+	request := capri.ArchiveChange{Target: capri.Target{SessionID: id, Cwd: dir}, RuntimeID: "pi", Action: capri.DeleteVisibleSession}
+	remove := func() error {
+		_, err := host.ChangeArchive(t.Context(), request)
+		return err
+	}
+	sendForTest(t, host, id, "busy")
+	if err := remove(); !errors.Is(err, protocol.ErrBusy) {
+		t.Fatal(err)
+	}
+	write := func(sessionID string) {
+		t.Helper()
+		header, _ := json.Marshal(map[string]string{"type": "session", "id": sessionID, "cwd": dir})
+		if err := os.WriteFile(driver.path, append(header, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(id)
+	driver.peer.emit(protocol.Event{Type: protocol.Done})
+	index := filepath.Join(host.dir, id+".json")
+	legacy := filepath.Join(host.dir, id+".jsonl")
+	if err := os.WriteFile(legacy, []byte("old transcript"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write("different-session")
+	if err := remove(); !errors.Is(err, protocol.ErrConflict) || !host.HasSession(id) {
+		t.Fatal("replaced file accepted", err)
+	}
+	for _, path := range []string{index, legacy, driver.path} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(id)
+	if err := remove(); err != nil || host.HasSession(id) {
+		t.Fatal(err)
+	}
+	for _, path := range []string{index, legacy, driver.path, filepath.Join(host.dir, id+".hidden")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("unexpected file after permanent deletion", path, err)
+		}
+	}
+	restarted := newTestManager(dir, driver)
+	defer restarted.Shutdown()
+	if restarted.HasSession(id) {
+		t.Fatal("deleted Pi session reappeared")
+	}
+}
+
 // stdio.Spawn normally inherits host credentials. Give these offline tests
 // an explicit environment, including when the live peer reopens a child.
 func isolatedPi(t *testing.T, bin, dir, agent, native string) pi.Driver {

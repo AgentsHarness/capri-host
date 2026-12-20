@@ -122,6 +122,9 @@ func (d *Driver) ChangeArchive(ctx context.Context, source protocol.HistorySourc
 	case capri.RestoreSession:
 		method = "unarchive"
 	case capri.DeleteArchivedSession:
+		if d.Kind == "dsh" {
+			return d.deleteArchivedDSH(ctx, source)
+		}
 		if d.Kind != "codex" {
 			return protocol.ErrUnsupported
 		}

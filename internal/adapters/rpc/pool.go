@@ -75,6 +75,7 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 	name := "Codex"
 	if driver.Kind == "dsh" {
 		name = "DeepSeek Harness"
+		caps[capri.NativeDelete] = driver.supportsDSHDelete()
 		for _, key := range []string{
 			capri.ImageHandshake, capri.Commands, capri.NativeGoalCommand, capri.AgentPresets,
 			capri.TaskList, capri.TaskOutput, capri.TaskKill, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage,

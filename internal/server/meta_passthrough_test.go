@@ -159,13 +159,17 @@ func TestStatusAndHelloSharePublicSnapshot(t *testing.T) {
 		delete(status, key)
 	}
 	delete(hello, "type")
+	catalog := decodeBody(t, getJSON(t, s, "/api/runtimes"))
+	if hello["instanceId"] != hostInstanceID || catalog["instanceId"] != hostInstanceID {
+		t.Fatal("hello and runtime catalog must identify the current Host process")
+	}
+	delete(hello, "instanceId")
 	if !reflect.DeepEqual(status, hello) {
 		t.Fatalf("status=%v hello=%v", status, hello)
 	}
 	if !reflect.DeepEqual(status["agentDisplay"], map[string]any{"showResolvedModel": false}) {
 		t.Fatal(status["agentDisplay"])
 	}
-	catalog := decodeBody(t, getJSON(t, s, "/api/runtimes"))
 	for _, key := range []string{"capabilityVersion", "workspace", "runtimes", "defaultRuntimeId"} {
 		if !reflect.DeepEqual(catalog[key], status[key]) {
 			t.Fatalf("catalog differs on %s: %v", key, catalog)

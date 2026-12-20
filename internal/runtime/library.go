@@ -120,13 +120,16 @@ func (m *Manager) ChangeArchive(ctx context.Context, req capri.ArchiveChange) (c
 	if req.RuntimeID == "" || req.SessionID == "" || !filepath.IsAbs(req.Cwd) {
 		return empty, protocol.ErrInvalid
 	}
-	library, err := m.library(req.RuntimeID, capri.NativeArchive)
-	if err != nil {
-		return empty, err
-	}
 	m.libraryMu.Lock()
 	defer m.libraryMu.Unlock()
 	if err := ctx.Err(); err != nil {
+		return empty, err
+	}
+	if req.Action == capri.DeleteVisibleSession {
+		return m.deleteVisible(ctx, req)
+	}
+	library, err := m.library(req.RuntimeID, capri.NativeArchive)
+	if err != nil {
 		return empty, err
 	}
 	switch req.Action {
@@ -149,13 +152,20 @@ func (m *Manager) ChangeArchive(ctx context.Context, req capri.ArchiveChange) (c
 		if s.ID != req.SessionID || !protocol.SameWorkspace(s.Cwd, req.Cwd) || !m.reserved(s.ID) || s.NativeID == "" || library.ArchiveID(s.NativeID) != s.ID {
 			continue
 		}
+		if req.Action == capri.DeleteArchivedSession {
+			err := m.deleteArchived(req.RuntimeID, s, func() error {
+				return library.ChangeArchive(ctx, s.HistorySource, req.Action)
+			})
+			if err != nil {
+				return empty, err
+			}
+			m.bus.Publish(capri.Event{"type": "sessions_changed"})
+			return nativeHit(req.RuntimeID, s), nil
+		}
 		if err := library.ChangeArchive(ctx, s.HistorySource, req.Action); err != nil {
 			return empty, err
 		}
 		defer m.bus.Publish(capri.Event{"type": "sessions_changed"})
-		if req.Action == capri.DeleteArchivedSession {
-			return nativeHit(req.RuntimeID, s), m.removeArchivedIndex(s)
-		}
 		if err := os.Remove(filepath.Join(m.dir, s.ID+".hidden")); err != nil && !os.IsNotExist(err) {
 			return empty, err
 		}
@@ -249,20 +259,17 @@ func (m *Manager) restoreRecord(kind string, s protocol.DiscoveredSession) (Reco
 	return r, nil
 }
 
-func (m *Manager) removeArchivedIndex(s protocol.DiscoveredSession) error {
+func (m *Manager) deleteArchived(kind string, s protocol.DiscoveredSession, remove func() error) error {
 	path := filepath.Join(m.dir, s.ID+".archived")
 	r, err := readRecord(path)
 	if os.IsNotExist(err) {
-		return nil
+		return remove()
 	}
 	if err != nil {
 		return err
 	}
-	if !m.reserved(r.ID) || r.NativeID != s.NativeID || !protocol.SameWorkspace(r.Cwd, s.Cwd) {
+	if !m.reserved(r.ID) || r.Runtime != kind || !strings.HasPrefix(r.ID, kind+"_") || r.NativeID != s.NativeID || !protocol.SameWorkspace(r.Cwd, s.Cwd) {
 		return protocol.ErrConflict
 	}
-	if err := os.Remove(filepath.Join(m.dir, r.ID+".jsonl")); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return os.Remove(path)
+	return m.removeNativeFiles(remove, path, filepath.Join(m.dir, r.ID+".jsonl"))
 }

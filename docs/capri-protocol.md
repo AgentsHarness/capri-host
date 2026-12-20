@@ -45,7 +45,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `prompt` | `sessionId`、非空 `blocks`、可选 `messageId`、`meta` | 受理确认。文本块为 `type/text`，图片块为 `type/data/mimeType`，`data` 为 Base64 |
 | `cancel` | `sessionId` | 取消请求已提交。以回合终态为准 |
 | `session/search`、`session/archived` | `runtimeId`，搜索时传 `query`、可选 `limit` | Codex 与 DSH 的全文命中或归档条目。支持流式传输的连接可通过 `Accept: text/event-stream` 获取中间结果 |
-| `session/archive` | `runtimeId`、`sessionId`、`cwd` 和 `action` | `archive` 归档，`restore` 恢复。仅支持 `nativeDelete` 的驱动可用 `delete` 永久删除归档会话 |
+| `session/archive` | `runtimeId`、`sessionId`、`cwd` 和 `action` | `archive` 归档，`restore` 恢复。`nativeDelete` 授权 `delete` 永久删除已归档会话，`nativeDirectDelete` 独立授权 `deleteDirect` 永久删除普通会话 |
 | `session/activity` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 包含任务、子代理、存活探测和条件性的游离提示。见[活动协议与验证记录](activity.md) |
 | `task-output` | `sessionId`、`cwd`、`taskId` | `task` 为该会话的任务输出和终态 |
 | `task-kill`、`subagent-cancel`、`terminal/background` | `sessionId` 和对应的 `taskId`、`subagentId` 或 `terminalId`。终止任务可传 `source` | 任务终止返回 `result.taskId` 和 `result.outcome`，结果为 `killed`、`already_exited` 或 `not_found`。其余操作通过 `result` 返回回执 |

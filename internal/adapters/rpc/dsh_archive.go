@@ -221,7 +221,7 @@ func (log dshLog) summary(ctx context.Context, root *os.Root) (string, string, i
 	}
 	var title, preview string
 	updated := log.updated
-	path := filepath.Join("storages", "session_projcache", "sessions", dshSegment(log.ID)+".json")
+	path := dshCachePath(log.ID)
 	if data, err := root.ReadFile(path); err == nil && json.Unmarshal(data, &cache) == nil {
 		identity := cache.Record.Identity
 		if identity.CreatedAt == log.CreatedAt && identity.Cwd == log.Cwd && identity.FormatVersion == log.Version {
@@ -303,6 +303,10 @@ func (driver *Driver) ArchiveSession(ctx context.Context, id string) (protocol.D
 		return empty, protocol.ErrNotFound
 	}
 	return rows[0], nil
+}
+
+func dshCachePath(id string) string {
+	return filepath.Join("storages", "session_projcache", "sessions", dshSegment(id)+".json")
 }
 
 func (driver *Driver) dshCatalogSessions(ctx context.Context, home, id string, archived bool) ([]protocol.DiscoveredSession, error) {

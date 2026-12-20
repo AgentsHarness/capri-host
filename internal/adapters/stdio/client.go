@@ -49,6 +49,16 @@ func WithBinPath(bin string, env []string) []string {
 	return append([]string{"PATH=" + path}, env...)
 }
 
+// EnvValue follows Spawn's precedence, including explicit empty overrides.
+func EnvValue(env []string, key string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if value, ok := strings.CutPrefix(env[i], key+"="); ok {
+			return value
+		}
+	}
+	return os.Getenv(key)
+}
+
 func Spawn(bin, cwd string, env, args []string, handle func(*Client, Object)) (*Client, error) {
 	if bin == "" {
 		return nil, errors.New("未找到 Agent 可执行文件")

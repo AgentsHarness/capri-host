@@ -26,12 +26,7 @@ func (driver *Driver) ArchiveID(nativeID string) string {
 func (driver *Driver) CloseArchive() { driver.archiveClosed.Store(true) }
 
 func (driver *Driver) env(key string) string {
-	for i := len(driver.Env) - 1; i >= 0; i-- {
-		if value, ok := strings.CutPrefix(driver.Env[i], key+"="); ok {
-			return value
-		}
-	}
-	return os.Getenv(key)
+	return stdio.EnvValue(driver.Env, key)
 }
 
 // Match the child process environment, including explicit per-agent overrides.

@@ -43,6 +43,11 @@ type SessionLibrary interface {
 	ChangeArchive(context.Context, HistorySource, string) error
 }
 
+// Direct deletion is independent of archive support and legacy index hiding.
+type NativeDeleter interface {
+	DeleteNative(context.Context, HistorySource) error
+}
+
 // SameWorkspace compares a native working directory to the path the Host
 // opened. CLIs can resolve symlinks such as /var on macOS. Keep the public
 // spelling, and only accept aliases that identify the same directory.

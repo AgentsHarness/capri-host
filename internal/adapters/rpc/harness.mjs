@@ -193,6 +193,23 @@ async function dispatch(ctx, method, params, input, active, send, steer, activat
     } while (cursor && items.length < params.limit)
     return { items }
   }
+  if (method === '_capri/checkDelete' || method === '_capri/finishDelete') {
+    const { sessionId } = params
+    const registry = ctx.get('workspaceRegistry')
+    if (!registry.archivedSessionIds.includes(sessionId)) throw new Error('会话已移出归档，请刷新列表')
+    const activity = await ctx.waterfall('workspace/session-activity', { sessionId }, () => Promise.resolve([]))
+    if (activity.length || active.has(sessionId) || ctx.agents.get(sessionId)) throw new Error('会话仍在使用中')
+    const stored = await ctx.sessionPersistence.stat(sessionId)
+    if (method === '_capri/checkDelete') {
+      if (stored?.header.id !== sessionId || stored.location?.kind !== 'jsonl') throw new Error('仅支持删除独立文件存储的会话')
+      return { sessionId, path: stored.location.path }
+    }
+    if (stored) throw new Error('原生会话仍存在，请刷新列表')
+    // Native search reconciles deleted logs when it observes the next query.
+    await ctx.get('sessionQuery')?.searchSessions({ query: sessionId, limit: 1 }, { signal: AbortSignal.timeout(12000) })
+    await registry.unarchiveSession(sessionId)
+    return { sessionId, archived: registry.archivedSessionIds.includes(sessionId) }
+  }
   if (method === '_capri/archive' || method === '_capri/unarchive') {
     const { sessionId } = params
     const live = ctx.agents.get(sessionId)
