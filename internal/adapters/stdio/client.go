@@ -37,7 +37,9 @@ func List(value any) []any  { list, _ := value.([]any); return list }
 type Client struct {
 	cmd       *exec.Cmd
 	in        io.WriteCloser
+	out       io.ReadCloser
 	done      chan struct{}
+	finish    func()
 	writeSlot chan struct{}
 	waiters   sync.Map
 	sequence  atomic.Uint64
@@ -81,12 +83,19 @@ func Spawn(bin, cwd string, env, args []string, handle func(*Client, Object)) (*
 		out.Close()
 		return nil, err
 	}
-	client := &Client{cmd: cmd, in: in, done: make(chan struct{}), writeSlot: make(chan struct{}, 1)}
+	client := &Client{cmd: cmd, in: in, out: out, done: make(chan struct{}), writeSlot: make(chan struct{}, 1)}
+	client.finish = sync.OnceFunc(func() { close(client.done) })
 	go func() {
-		defer close(client.done)
+		defer client.finish()
 		scanner := bufio.NewScanner(out)
 		scanner.Buffer(make([]byte, 65536), 64<<20)
+	readFrames:
 		for scanner.Scan() {
+			select {
+			case <-client.done:
+				break readFrames
+			default:
+			}
 			var frame Object
 			if json.Unmarshal(scanner.Bytes(), &frame) != nil {
 				continue
@@ -125,8 +134,11 @@ func (client *Client) Close() {
 		select {
 		case <-client.done:
 		case <-time.After(2 * time.Second):
+			// Descendants may still hold stdout after the launcher dies. Stop
+			// the reader and release callers even if a callback is still busy.
 			client.cmd.Process.Kill()
-			<-client.done
+			client.out.Close()
+			client.finish()
 		}
 	})
 }

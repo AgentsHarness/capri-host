@@ -97,7 +97,9 @@ func (owner sessionOwner) state() *capri.SessionState {
 // connections whose attachment lifetime it manages itself.
 func (owner sessionOwner) acquire(ctx context.Context) (protocol.Peer, func(), error) {
 	if current := owner.current; current != nil {
-		current.op.Lock()
+		if err := current.op.LockContext(ctx); err != nil {
+			return nil, nil, err
+		}
 		if err := current.open(ctx); err != nil {
 			current.endOp()
 			return nil, nil, err
@@ -159,7 +161,9 @@ func (owner sessionOwner) inspect(ctx context.Context) (protocol.Peer, func(), e
 		return owner.acquire(ctx)
 	}
 	if current := owner.current; current != nil {
-		current.op.Lock()
+		if err := current.op.LockContext(ctx); err != nil {
+			return nil, nil, err
+		}
 		current.mu.Lock()
 		peer, closed := current.peer, current.closed
 		current.mu.Unlock()

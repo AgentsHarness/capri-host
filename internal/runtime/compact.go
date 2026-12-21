@@ -57,16 +57,18 @@ func (current *session) compact(deadline context.Context, cancel context.CancelF
 	}
 	current.manual = job
 	current.mu.Unlock()
-	current.op.Lock()
+	if err := current.op.LockContext(deadline); err != nil {
+		current.mu.Lock()
+		current.manual = nil
+		current.mu.Unlock()
+		return nil, err
+	}
 	defer current.endOp()
 	defer func() {
 		current.mu.Lock()
 		current.manual = nil
 		current.mu.Unlock()
 	}()
-	if err := deadline.Err(); err != nil {
-		return nil, err
-	}
 	if err := current.open(deadline); err != nil {
 		return nil, err
 	}

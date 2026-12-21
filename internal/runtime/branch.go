@@ -40,7 +40,7 @@ func setBranchCapabilities(driver protocol.Driver, available bool, caps map[stri
 
 // Resolve via the roster before interpreting capabilities. Managed operations
 // hold op against prompt dispatch, compaction, deletion and peer replacement.
-func (manager *Manager) historyOwner(id, runtimeID, cwd string, write bool) (protocol.Driver, protocol.HistorySource, func(), error) {
+func (manager *Manager) historyOwner(ctx context.Context, id, runtimeID, cwd string, write bool) (protocol.Driver, protocol.HistorySource, func(), error) {
 	var source protocol.HistorySource
 	owner, err := manager.resolve(id)
 	if err != nil {
@@ -68,7 +68,9 @@ func (manager *Manager) historyOwner(id, runtimeID, cwd string, write bool) (pro
 	} else {
 		// Catalog reads often race the model and mode probes on session switch.
 		// Serialize those reads instead of reporting a running turn to the user.
-		current.op.Lock()
+		if err := current.op.LockContext(ctx); err != nil {
+			return nil, source, nil, err
+		}
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
@@ -123,7 +125,7 @@ func (manager *Manager) Branch(ctx context.Context, req capri.BranchRequest) (ca
 		return empty, protocol.ErrInvalid
 	}
 	write := fork || req.Action == capri.BranchActionClone
-	driver, source, release, err := manager.historyOwner(req.SessionID, req.RuntimeID, req.Cwd, write)
+	driver, source, release, err := manager.historyOwner(ctx, req.SessionID, req.RuntimeID, req.Cwd, write)
 	if err != nil {
 		return empty, err
 	}
@@ -300,7 +302,7 @@ func (manager *Manager) registerBranch(branch *session, data capri.BranchResult)
 
 func (manager *Manager) Rewind(ctx context.Context, req capri.RewindRequest) (capri.RewindResult, error) {
 	var empty capri.RewindResult
-	driver, source, release, err := manager.historyOwner(req.SessionID, req.RuntimeID, req.Cwd, true)
+	driver, source, release, err := manager.historyOwner(ctx, req.SessionID, req.RuntimeID, req.Cwd, true)
 	if err != nil {
 		return empty, err
 	}
@@ -354,7 +356,7 @@ func (manager *Manager) Rewind(ctx context.Context, req capri.RewindRequest) (ca
 }
 
 func (manager *Manager) ResumeWorktree(ctx context.Context, req capri.WorktreeResumeRequest) (map[string]any, error) {
-	driver, _, release, err := manager.historyOwner(req.SessionID, req.RuntimeID, req.SourceCwd, true)
+	driver, _, release, err := manager.historyOwner(ctx, req.SessionID, req.RuntimeID, req.SourceCwd, true)
 	if err != nil {
 		return nil, err
 	}

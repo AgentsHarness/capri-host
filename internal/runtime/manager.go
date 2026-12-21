@@ -527,11 +527,13 @@ func (manager *Manager) CloseSession(ctx context.Context, id string) (map[string
 	return owner.records.CloseSession(ctx, id)
 }
 
-func (current *session) CloseSession(_ context.Context, _ string) (map[string]any, error) {
+func (current *session) CloseSession(ctx context.Context, _ string) (map[string]any, error) {
 	if state, _, _ := current.snapshot(); state.Compacting {
 		return nil, protocol.ErrBusy
 	}
-	current.op.Lock()
+	if err := current.op.LockContext(ctx); err != nil {
+		return nil, err
+	}
 	defer current.op.Unlock()
 	if state, _, _ := current.snapshot(); state.Busy || state.AwaitingInput {
 		return nil, protocol.ErrBusy

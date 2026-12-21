@@ -15,12 +15,38 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/rpc"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func TestDSHReadDeadlinesIncludeSessionLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		driver := &rpc.Driver{Kind: "dsh", Bin: filepath.Join(dir, "missing"), Env: []string{"DSH_HOME=" + dir}}
+		manager := newTestManager(dir, driver)
+		defer manager.Shutdown()
+		const id = "saved"
+		current := manager.newSession(Record{ID: id, Runtime: "dsh", Cwd: dir})
+		manager.sessions[id] = current
+		current.op.Lock()
+		defer current.op.Unlock()
+
+		if _, err := manager.RuntimeModels(t.Context(), "dsh", id); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("model read: %v", err)
+		}
+		action := protocol.Extension{Name: "terminal/read", Capability: capri.DSHTerminal}
+		if _, err := manager.RunSessionExtension(t.Context(), capri.Target{SessionID: id}, "dsh", action, nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("terminal read: %v", err)
+		}
+		if manager.QueueStatus(id) == nil || current.op.TryLock() {
+			t.Fatal("timed out reads disturbed the active operation")
+		}
+	})
+}
 
 func TestResumeModeWithoutOpeningPeer(t *testing.T) {
 	for _, tt := range []struct{ runtime, permission, want string }{

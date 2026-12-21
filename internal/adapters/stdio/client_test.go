@@ -5,9 +5,60 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
 	"testing"
 	"testing/synctest"
+	"time"
 )
+
+func TestCloseWithInheritedStdout(t *testing.T) {
+	const testArg = "-test.run=^TestCloseWithInheritedStdout$"
+	switch os.Getenv("CAPRI_STDOUT_FIXTURE") {
+	case "launcher":
+		child := exec.Command(os.Args[0], testArg)
+		child.Env = append(os.Environ(), "CAPRI_STDOUT_FIXTURE=writer")
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	case "writer":
+		// Keep the launcher's pipe alive until the Host closes its read end.
+		os.Stdout.WriteString("{\"method\":\"ready\"}\n")
+		for range 80 {
+			time.Sleep(100 * time.Millisecond)
+			if _, err := os.Stdout.WriteString("\n"); err != nil {
+				return
+			}
+		}
+		return
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	client, err := Spawn(bin, t.TempDir(), []string{"CAPRI_STDOUT_FIXTURE=launcher"}, []string{testArg}, func(_ *Client, frame Object) {
+		if frame["method"] == "ready" {
+			close(ready)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child did not inherit stdout")
+	}
+	start := time.Now()
+	client.Close()
+	if elapsed := time.Since(start); elapsed > 5*time.Second || client.AgentPID() != 0 {
+		t.Fatalf("client still waited for the inherited pipe: %v", elapsed)
+	}
+}
 
 func TestCancelledPollKeepsSharedInputOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -300,11 +300,10 @@ func (manager *Manager) ControlQueue(ctx context.Context, id string, command pro
 }
 
 func (current *session) ControlQueue(ctx context.Context, _ string, command protocol.QueueCommand) error {
-	current.op.Lock()
-	defer current.endOp()
-	if err := ctx.Err(); err != nil {
+	if err := current.op.LockContext(ctx); err != nil {
 		return err
 	}
+	defer current.endOp()
 	if command.Action == "interject" {
 		if err := current.lockReplay(ctx); err != nil {
 			return err

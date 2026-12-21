@@ -16,7 +16,11 @@ type catalogHandler func(*peer, context.Context, object) (any, error)
 // A live extension is always bound to the native session selected by the Host.
 // The client cannot specify an app-server thread ID or an ACP method.
 func (driver *Driver) catalogAction(name, grant string, idle bool, handler catalogHandler) protocol.Extension {
-	return protocol.Extension{Name: name, Capability: grant, Live: true, Idle: idle, Run: func(ctx context.Context, source protocol.HistorySource, raw json.RawMessage) (any, error) {
+	timeout := 25 * time.Second
+	if idle {
+		timeout = 115 * time.Second
+	}
+	return protocol.Extension{Name: name, Capability: grant, Live: true, Idle: idle, Timeout: timeout, Run: func(ctx context.Context, source protocol.HistorySource, raw json.RawMessage) (any, error) {
 		connection, err := driver.attachedPeer(source)
 		if err != nil {
 			return nil, err
@@ -25,12 +29,6 @@ func (driver *Driver) catalogAction(name, grant string, idle bool, handler catal
 		if len(raw) > 0 && json.Unmarshal(raw, &body) != nil {
 			return nil, protocol.ErrInvalid
 		}
-		timeout := 25 * time.Second
-		if idle {
-			timeout = 115 * time.Second
-		}
-		ctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
 		result, err := handler(connection, ctx, body)
 		if rejection, ok := err.(*stdio.Rejection); ok {
 			err = &stdio.Rejection{Code: rejection.Code, Message: stdio.RedactText(rejection.Message)}

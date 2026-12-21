@@ -209,7 +209,11 @@ func (event dshEvent) project(root *os.Root) object {
 	case "turn/start":
 		e["turn"] = d["turn"]
 	case "turn/end":
-		e["reason"] = stdio.Map(d["reason"])["kind"]
+		reason := stdio.Map(d["reason"])
+		e["reason"] = reason["kind"]
+		if reason["kind"] == "error" {
+			e["message"] = stdio.RedactText(stdio.Text(stdio.Map(reason["error"])["message"]))
+		}
 	case "user/message":
 		if !event.visibleInput() {
 			return nil

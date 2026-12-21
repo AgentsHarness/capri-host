@@ -20,7 +20,7 @@ import (
 )
 
 type session struct {
-	op              sync.Mutex
+	op              operationLock
 	mu              sync.Mutex
 	manager         *Manager
 	driver          protocol.Driver
@@ -81,6 +81,7 @@ func (manager *Manager) newSession(record Record) *session {
 func (manager *Manager) sessionFor(driver protocol.Driver, record Record) *session {
 	native, _ := driver.(protocol.NativeHistory)
 	current := &session{manager: manager, driver: driver, record: record, nativeHistory: native,
+		op:      make(operationLock, 1),
 		hosted:  queueCapabilities(driver)[capri.HostQueue],
 		genRate: genrate.New(),
 		seen:    map[string]bool{}, pending: map[string]dialog{}}
@@ -581,7 +582,9 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 }
 
 func (current *session) Start(ctx context.Context, prompt protocol.Prompt) error {
-	current.op.Lock()
+	if err := current.op.LockContext(ctx); err != nil {
+		return err
+	}
 	defer current.endOp()
 	return current.startLocked(ctx, prompt)
 }

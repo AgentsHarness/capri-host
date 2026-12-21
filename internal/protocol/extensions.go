@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -18,7 +19,8 @@ type Extension struct {
 	Name           string // Relative action, e.g. "memory/list".
 	Capability     string // Qualified key, e.g. "example.notes".
 	Idle           bool
-	Live           bool // Resolve a cold session before accessing attached native services.
+	Live           bool          // Resolve a cold session before accessing attached native services.
+	Timeout        time.Duration // Includes waiting for the session operation lock.
 	WorkspaceWrite bool
 	GitSyncActions []string // The subset of write operations that modify remote repositories.
 	Run            func(context.Context, HistorySource, json.RawMessage) (any, error)

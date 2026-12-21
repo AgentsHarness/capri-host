@@ -211,7 +211,12 @@ func (m *Manager) RunSessionExtension(ctx context.Context, target capri.Target, 
 		return nil, protocol.ErrUnsupported
 	}
 	action = actions[index]
-	driver, source, release, err := m.historyOwner(target.SessionID, runtimeID, target.Cwd, action.Idle)
+	if action.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, action.Timeout)
+		defer cancel()
+	}
+	driver, source, release, err := m.historyOwner(ctx, target.SessionID, runtimeID, target.Cwd, action.Idle)
 	if err != nil {
 		return nil, err
 	}

@@ -166,6 +166,30 @@ func TestDSHNativeStorage(t *testing.T) {
 	readFixture(t, d, "cached")
 }
 
+func TestDSHReplayFailure(t *testing.T) {
+	home := t.TempDir()
+	driver := &Driver{Kind: "dsh", Env: []string{"DSH_HOME=" + home}}
+	log := fmt.Sprintf(`{"type":"session","id":"main","version":4,"cwd":%q,"createdAt":10}
+{"type":"turn/start","time":1000,"data":{"turn":1}}
+{"type":"turn/end","time":1365000,"data":{"reason":{"kind":"error","error":{"message":"request failed: token=secret","stack":"private"}}}}
+{"type":"turn/start","time":1365100,"data":{"turn":2}}
+{"type":"turn/end","time":1365200,"data":{"reason":{"kind":"error"}}}
+`, home)
+	archiveFile(t, filepath.Join(home, "sessions", "project", "main", "session.jsonl"), []byte(log))
+	rows, err := driver.Replay(t.Context(), protocol.HistorySource{ID: driver.ArchiveID("main"), NativeID: "main", Cwd: home})
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	first := rows[0]["params"].(object)["update"].(object)
+	if first["stop_reason"] != "error" || first["elapsed_ms"] != int64(1364000) || first["agent_result"] != "request failed: token=***" {
+		t.Fatal(first)
+	}
+	second := rows[1]["params"].(object)["update"].(object)
+	if second["stop_reason"] != "error" || second["agent_result"] != nil {
+		t.Fatal(second)
+	}
+}
+
 func TestDSHViewerDelivery(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

@@ -13,7 +13,7 @@ import (
 
 func (m *Manager) deleteVisible(ctx context.Context, req capri.ArchiveChange) (capri.NativeSessionHit, error) {
 	var empty capri.NativeSessionHit
-	driver, source, release, err := m.historyOwner(req.SessionID, req.RuntimeID, req.Cwd, true)
+	driver, source, release, err := m.historyOwner(ctx, req.SessionID, req.RuntimeID, req.Cwd, true)
 	if err != nil {
 		return empty, err
 	}

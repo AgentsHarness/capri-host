@@ -189,7 +189,7 @@ func (m *Manager) ChangeArchive(ctx context.Context, req capri.ArchiveChange) (c
 
 func (m *Manager) archiveVisible(ctx context.Context, library protocol.SessionLibrary, req capri.ArchiveChange) (capri.NativeSessionHit, error) {
 	var empty capri.NativeSessionHit
-	_, src, release, err := m.historyOwner(req.SessionID, req.RuntimeID, req.Cwd, true)
+	_, src, release, err := m.historyOwner(ctx, req.SessionID, req.RuntimeID, req.Cwd, true)
 	if err != nil {
 		return empty, err
 	}

@@ -148,7 +148,7 @@ func (r *archiveReplay) dshEvents(events []any) {
 			setDSHToolOutput(&tool, out)
 			r.add(stamp, tool.Update(protocol.ToolUpdate))
 		case "turn/end":
-			r.finish(stamp, max(0, stamp-r.start), stdio.Text(e["reason"]), "")
+			r.finish(stamp, max(0, stamp-r.start), stdio.Text(e["reason"]), stdio.Text(e["message"]))
 		case "command/run":
 			if r.start != 0 && hasUser {
 				continue

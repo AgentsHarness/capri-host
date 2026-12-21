@@ -10,7 +10,7 @@ import (
 
 var (
 	configURL    = regexp.MustCompile(`(?i)(?:https?|wss?|ssh)://[^\s<>"']+`)
-	inlineSecret = regexp.MustCompile(`(?i)(\b(?:bearer|basic|api[-_]?key|(?:access[-_]?|refresh[-_]?|auth[-_]?)token|client[-_]?secret|password|cookie)\b["']?\s*(?:[:=]\s*|\s+))["']?[^"'\s,;]+["']?`)
+	inlineSecret = regexp.MustCompile(`(?i)(\btoken\b["']?\s*[:=]\s*|\b(?:bearer|basic|api[-_]?key|(?:access[-_]?|refresh[-_]?|auth[-_]?)token|client[-_]?secret|password|cookie)\b["']?\s*(?:[:=]\s*|\s+))["']?[^"'\s,;]+["']?`)
 	secretKey    = regexp.MustCompile(`(?:apikey|token|secret|password|privatekey|credentials?|authorization|cookies?|headers?)$`)
 	normalizeKey = strings.NewReplacer("_", "", "-", "", ".", "")
 )

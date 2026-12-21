@@ -387,7 +387,9 @@ func (manager *Manager) RenameSession(ctx context.Context, id, title string) (ma
 }
 
 func (current *session) RenameSession(ctx context.Context, _, title string) (map[string]any, error) {
-	current.op.Lock()
+	if err := current.op.LockContext(ctx); err != nil {
+		return nil, err
+	}
 	defer current.endOp()
 	renamer, native := current.driver.(protocol.NativeRenamer)
 	if native {
@@ -432,12 +434,14 @@ func (manager *Manager) SessionDelete(ctx context.Context, id string) (map[strin
 	return owner.records.SessionDelete(ctx, id)
 }
 
-func (current *session) SessionDelete(_ context.Context, id string) (map[string]any, error) {
+func (current *session) SessionDelete(ctx context.Context, id string) (map[string]any, error) {
 	manager := current.manager
 	if state, _, _ := current.snapshot(); state.Compacting {
 		return nil, protocol.ErrBusy
 	}
-	current.op.Lock()
+	if err := current.op.LockContext(ctx); err != nil {
+		return nil, err
+	}
 	defer current.op.Unlock()
 	current.mu.Lock()
 	if current.active != nil || !current.compactAt.IsZero() || len(current.pending) > 0 {
