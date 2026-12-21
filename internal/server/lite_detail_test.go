@@ -1,12 +1,38 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func TestBatchedUpdatesResponseMatchesEncoder(t *testing.T) {
+	for _, count := range []int{0, 1, 32, 33, 64, 65} {
+		out := capri.UpdatesResponse{
+			OK: true, SessionID: "quoted \"updates\":[]",
+			Goal:      map[string]any{"updates": []any{}},
+			Projected: capri.DetailLite, OmittedBytes: new(int64(90)),
+		}
+		out.TotalCount = count + 10
+		out.PromptPreviews = []string{"<preview>"}
+		out.Updates = make([]any, count)
+		for i := range out.Updates {
+			out.Updates[i] = map[string]any{"msgSeq": i, "output": []uint16{0, 128, 255}}
+		}
+		var expected, got bytes.Buffer
+		if err := json.NewEncoder(&expected).Encode(out); err != nil {
+			t.Fatal(err)
+		}
+		if err := encodeUpdates(&got, out); err != nil || !bytes.Equal(expected.Bytes(), got.Bytes()) {
+			t.Fatalf("response changed for %d rows: %v", count, err)
+		}
+	}
+}
 
 // lite_detail_test.go — POST /api/session-updates 的 detail 契约（[A][B]）
 // 在 HTTP 层的形状：缺省 / full / 未知值与今天的响应逐字节相等（旧 FE 零风

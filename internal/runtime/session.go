@@ -36,6 +36,7 @@ type session struct {
 	archiveStale    bool
 	liveBase        int64
 	liveUpdates     bytes.Buffer
+	liveIndex       replayIndex
 	peer            protocol.Peer
 	detach          chan struct{}
 	generation      uint64
@@ -317,7 +318,7 @@ func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
 		}})
 	}
 	for _, block := range prompt.Blocks {
-		update := map[string]any{"sessionUpdate": "user_message_chunk", "content": block}
+		update := map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any(block)}
 		if steer {
 			update["_meta"] = map[string]any{"isInterjection": true}
 		}

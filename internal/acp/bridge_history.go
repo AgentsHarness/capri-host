@@ -364,7 +364,6 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 	} else {
 		page, err := b.localUpdatesPage(sessionID, cwd, o)
 		if err == nil {
-			timeline.ApplyUpdatesDetail(&page, o)
 			log.Printf("[Capri-host] session updates served locally (msgSeq total=%d promptStarts=%d)", page.TotalCount, len(page.PromptStarts))
 			return page, nil
 		}

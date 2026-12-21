@@ -191,30 +191,27 @@ func (a *liteAcc) note(_ string, removed int) {
 func ApplyUpdatesDetail(page *session.UpdatesPage, o session.SessionUpdatesOpts) {
 	switch o.Detail {
 	case session.DetailLite:
-		page.Projected = session.DetailLite
-		page.OmittedBytes = liteProjectPage(&page.Updates)
+		page.OmittedBytes = 0
+		for _, raw := range page.Updates {
+			page.OmittedBytes += int64(ProjectLiteEnvelope(raw))
+		}
+		FinishLitePage(page)
 	case session.DetailMeta:
 		page.Projected = session.DetailMeta
 		page.Updates = nil
 	}
 }
 
-// liteProjectPage 就地投影并可能缩短切片（合成信封）。调用方给的是本次
-// 请求现读的副本，不会污染归一化缓存。
-func liteProjectPage(updates *[]any) int64 {
-	if updates == nil || *updates == nil {
-		return 0
-	}
-	var total int64
-	for _, raw := range *updates {
-		total += int64(liteProjectEnvelope(raw))
-	}
-	return total + liteCoalesce(updates)
+// FinishLitePage folds projected envelopes in msgSeq order. A reader may
+// trim each envelope in file order before assembling the ordered window.
+func FinishLitePage(page *session.UpdatesPage) {
+	page.Projected = session.DetailLite
+	page.OmittedBytes += liteCoalesce(&page.Updates)
 }
 
-// liteProjectEnvelope 投影单条信封。工具 / thought 裁正文，所有信封都
+// ProjectLiteEnvelope 投影单条信封，返回省略字节数。工具 / thought 裁正文，所有信封都
 // 收 params._meta。已打 lite 标记的视为投影过（幂等）。
-func liteProjectEnvelope(raw any) int {
+func ProjectLiteEnvelope(raw any) int {
 	env, ok := raw.(map[string]any)
 	if !ok {
 		return 0

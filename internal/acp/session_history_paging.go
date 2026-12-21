@@ -1,13 +1,13 @@
 package acp
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/timeline"
 )
 
 // btwHistoryRecord 是 btw_history.jsonl 的一行（BtwEntry，camelCase）。
@@ -181,155 +182,110 @@ func (b *Bridge) localUpdatesPage(sessionID, cwd string, opts SessionUpdatesOpts
 		return UpdatesPage{}, errLocalHistoryUnavailable
 	}
 	total := len(view.order)
-	start, end := 0, total
-	switch {
-	case opts.TurnIndex != nil:
-		n := *opts.TurnIndex
-		ps := view.promptStarts
-		// 最后 0 轮 / 无用户回合 → 空页（与「按回合数取尾」的数学一致）。
-		if n <= 0 || len(ps) == 0 {
-			start, end = total, total
-		} else {
-			if n > len(ps) {
-				n = len(ps)
-			}
-			start = ps[len(ps)-n]
-		}
-	case opts.Offset != nil || opts.Limit != nil:
-		if opts.Offset != nil {
-			// agent 的 wire 语义：负 offset = 尾部窗口起点（offset=-N 表示
-			// 「从倒数第 N 条开始」），正 offset = 从头数。FE 的子代理时间线
-			// 分页只认这一套（先 -100 取最新一页，再 -(已加载+100) 往前翻）；
-			// 把负值当 0 会让每一页都返回同一份最早的内容 → 时间线重复显示。
-			if *opts.Offset < 0 {
-				start = total + int(*opts.Offset)
-				if start < 0 {
-					start = 0
-				}
-			} else {
-				start = int(*opts.Offset) // wire offset 是 int64，msgSeq 空间为 int
-				if start > total {
-					start = total
-				}
-			}
-		}
-		end = total
-		if opts.Limit != nil {
-			end = start
-			if *opts.Limit > 0 {
-				end = start + *opts.Limit
-			}
-			if end > total {
-				end = total
-			}
-		}
-	}
-
-	// 只从文件现读窗口内的信封行（缓存只存元数据）：msgSeq → 行名次。
-	// meta 档（契约 [A]）只要锚点，窗口与计数已在 msgSeq 空间算出，一行
-	// 信封都不必读盘。
-	var updates []any
-	if opts.Detail != DetailMeta {
-		want := make(map[int]bool, end-start)
-		for seq := start; seq < end; seq++ {
-			want[view.lines[view.order[seq]].line] = true
-		}
-		envs, err := readEnvelopesByRank(f, want)
-		if err != nil {
-			return UpdatesPage{}, fmt.Errorf("%w: %v", errLocalHistoryRead, err)
-		}
-		updates = make([]any, 0, end-start)
-		canAnchor := !view.unsafeBranchOrder && f.Name() == sessionUpdatesFile(b.grokHome(), cwd, sessionID)
-		turn := sort.SearchInts(view.promptStarts, start) - 1
-		entryID := ""
-		if canAnchor && turn >= 0 {
-			entryID = view.branchEntryID(sessionID, cwd, turn)
-		}
-		for seq := start; seq < end; seq++ {
-			env := envs[view.lines[view.order[seq]].line]
-			obj, ok := env.(map[string]any)
-			if !ok {
-				// 窗口内有行读不出来（文件在 stat 与读取之间被截断等）。
-				// 已经在 msgSeq 空间：报错，绝不透传换空间。
-				return UpdatesPage{}, fmt.Errorf("%w: missing envelope at msgSeq %d", errLocalHistoryRead, seq)
-			}
-			obj["msgSeq"] = seq
-			delete(obj, "branchEntryId")
-			if canAnchor && turn+1 < len(view.promptStarts) && view.promptStarts[turn+1] == seq {
-				turn++
-				entryID = view.branchEntryID(sessionID, cwd, turn)
-			}
-			if entryID != "" {
-				obj["branchEntryId"] = entryID
-			}
-			if synthID, ok := view.synthToolCallIDs[seq]; ok {
-				injectSynthToolCallID(obj, synthID)
-			}
-			updates = append(updates, obj)
-		}
-	}
-	return UpdatesPage{
-		Updates:        updates,
+	start, end := timeline.Window(total, view.promptStarts, opts)
+	page := UpdatesPage{
 		TotalCount:     total,
 		HasMore:        end < total,
 		PromptStarts:   view.promptStarts,
 		PromptPreviews: view.promptPreviews,
 		Btw:            btwWindowRecords(filepath.Dir(f.Name()), view, start, end),
-	}, nil
+	}
+	if opts.Detail == DetailMeta {
+		page.Projected = DetailMeta
+		return page, nil
+	}
+	if err := view.readEnvelopesByRank(f, start, end, opts.Detail, &page); err != nil {
+		return UpdatesPage{}, fmt.Errorf("%w: %v", errLocalHistoryRead, err)
+	}
+	if !view.unsafeBranchOrder && f.Name() == sessionUpdatesFile(b.grokHome(), cwd, sessionID) {
+		turn := sort.SearchInts(view.promptStarts, start) - 1
+		entryID := ""
+		if turn >= 0 {
+			entryID = view.branchEntryID(sessionID, cwd, turn)
+		}
+		for i, row := range page.Updates {
+			if turn+1 < len(view.promptStarts) && view.promptStarts[turn+1] == start+i {
+				turn++
+				entryID = view.branchEntryID(sessionID, cwd, turn)
+			}
+			if entryID != "" {
+				row.(map[string]any)["branchEntryId"] = entryID
+			}
+		}
+	}
+	if opts.Detail == DetailLite {
+		timeline.FinishLitePage(&page)
+	}
+	return page, nil
 }
 
-// readEnvelopesByRank 读出文件里行名次命中 want 的存储信封（JSON 对象），
-// 以 行名次 → 信封 返回；缺行时调用方据 nil 判断回退。流式扫描 + 超长
-// 行整文件兜底，与 scanUpdateLineMeta 同款。
-func readEnvelopesByRank(f *os.File, want map[int]bool) (map[int]any, error) {
-	out := make(map[int]any, len(want))
-	collect := func(line []byte, rank int) {
-		if !want[rank] {
-			return
-		}
-		var env any
-		if json.Unmarshal(line, &env) == nil {
-			out[rank] = env
-		}
+// File order can differ from msgSeq order. Resolve IDs before trimming each
+// row, then merge tools and thoughts only after the ordered window is complete.
+func (view *normalizedHistory) readEnvelopesByRank(f *os.File, start, end int, detail string, page *UpdatesPage) error {
+	page.Updates = make([]any, end-start)
+	want := make(map[int]int, end-start)
+	for seq := start; seq < end; seq++ {
+		want[view.lines[view.order[seq]].line] = seq
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
+		return err
 	}
+	sc := historyScanner(f)
 	rank := 0
-	tooLong := false
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), maxUsageLineBytes)
-	for sc.Scan() {
+	for len(want) > 0 && sc.Scan() {
 		line := sc.Bytes()
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		collect(line, rank)
+		seq, needed := want[rank]
 		rank++
+		if !needed {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal(line, &obj) != nil || obj == nil {
+			return fmt.Errorf("missing envelope at msgSeq %d", seq)
+		}
+		obj["msgSeq"] = seq
+		delete(obj, "branchEntryId")
+		if id := view.synthToolCallIDs[seq]; id != "" {
+			injectSynthToolCallID(obj, id)
+		}
+		if detail == DetailLite {
+			page.OmittedBytes += int64(timeline.ProjectLiteEnvelope(obj))
+		} else {
+			compactToolOutput(obj)
+		}
+		page.Updates[seq-start] = obj
+		delete(want, rank-1)
 	}
 	if err := sc.Err(); err != nil {
-		if !errors.Is(err, bufio.ErrTooLong) {
-			return nil, err
-		}
-		tooLong = true
+		return err
 	}
-	if tooLong {
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		raw, err := io.ReadAll(f)
-		if err != nil {
-			return nil, err
-		}
-		out = make(map[int]any, len(want))
-		rank = 0
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			collect([]byte(line), rank)
-			rank++
-		}
+	for _, seq := range want {
+		return fmt.Errorf("missing envelope at msgSeq %d", seq)
 	}
-	return out, nil
+	return nil
+}
+
+// Grok stores terminal output as JSON byte arrays. []byte would marshal as
+// base64, whereas []uint16 preserves the numeric wire format. Leave arbitrary
+// tool payloads untouched when they contain anything other than bytes.
+func compactToolOutput(obj map[string]any) {
+	params, _ := obj[kParams].(map[string]any)
+	update, _ := params[kUpdate].(map[string]any)
+	raw, _ := update["rawOutput"].(map[string]any)
+	output, _ := raw["output"].([]any)
+	if len(output) < 128 {
+		return
+	}
+	values := make([]uint16, len(output))
+	for i, value := range output {
+		n, ok := value.(float64)
+		if !ok || math.Signbit(n) || n > 255 || float64(uint16(n)) != n {
+			return
+		}
+		values[i] = uint16(n)
+	}
+	raw["output"] = values
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 type archiveFixture struct {
@@ -84,6 +85,52 @@ func TestArchiveHostCreatedSession(t *testing.T) {
 			page, err = restored.SessionUpdates(t.Context(), id, dir)
 			if err != nil || !slices.Equal(page.PromptPreviews, []string{"older"}) || driver.reads.Load() != 1 {
 				t.Fatal("restart did not replay native history", page, err)
+			}
+		})
+	}
+}
+
+func TestArchivePagingAcrossLiveAndSettledTurns(t *testing.T) {
+	for _, kind := range []string{"codex", "dsh"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			driver := &archiveFixture{testDriver: testDriver{kind: kind}}
+			item := driver.row("thread", dir, "title")
+			driver.items = []protocol.DiscoveredSession{item}
+			host := newTestManager(dir, driver)
+			defer host.Shutdown()
+			host.mergeArchive(kind, driver, driver.items, 0)
+			sendForTest(t, host, item.ID, "next")
+			peer := driver.get(item.ID)
+			peer.emit(protocol.Event{Type: protocol.Text, Text: "partial"})
+			current, _ := host.lookup(item.ID)
+			// Poison a row outside the requested window. A full decode would
+			// fail or silently shift the indices of the live events.
+			current.mu.Lock()
+			current.archiveData.rows[0] = '!'
+			current.mu.Unlock()
+			page, err := host.SessionUpdates(t.Context(), item.ID, dir, capri.SessionUpdatesOpts{TurnIndex: new(1)})
+			if err != nil || page.TotalCount != 3 || !slices.Equal(page.PromptStarts, []int{0, 1}) ||
+				!slices.Equal(page.PromptPreviews, []string{"older", "next"}) || len(page.Updates) != 2 ||
+				page.Updates[1].(map[string]any)["msgSeq"] != 2 {
+				t.Fatal(page, err)
+			}
+			meta, err := host.SessionUpdates(t.Context(), item.ID, dir, capri.SessionUpdatesOpts{Detail: capri.DetailMeta, Limit: new(1)})
+			if err != nil || meta.Updates != nil || !meta.HasMore || !slices.Equal(meta.PromptPreviews, page.PromptPreviews) {
+				t.Fatal(meta, err)
+			}
+			peer.emit(protocol.Event{Type: protocol.Done})
+			// A queued turn reuses the settled prefix before idle refresh.
+			current.mu.Lock()
+			current.begin(protocol.Prompt{ID: "queued", Blocks: []capri.ContentBlock{
+				{"type": "image", "data": "data"}, {"type": "text", "text": "last"},
+			}})
+			current.mu.Unlock()
+			tail, err := host.SessionUpdates(t.Context(), item.ID, dir, capri.SessionUpdatesOpts{Offset: new(int64(-3)), Limit: new(2)})
+			if err != nil || tail.TotalCount != 6 || !tail.HasMore || !slices.Equal(tail.PromptStarts, []int{0, 1, 4}) ||
+				!slices.Equal(tail.PromptPreviews, []string{"older", "next", "last"}) || len(tail.Updates) != 2 ||
+				tail.Updates[0].(map[string]any)["msgSeq"] != 3 || driver.reads.Load() != 1 {
+				t.Fatal(tail, err)
 			}
 		})
 	}

@@ -19,6 +19,7 @@ import (
 type archiveSnapshot struct {
 	revision uint64
 	rows     []byte
+	index    replayIndex
 	expires  time.Time
 }
 
@@ -133,12 +134,17 @@ func (current *session) lockReplay(ctx context.Context) error {
 		rows, err := archive.Replay(deadline, record.source(0))
 		cancel()
 		var data bytes.Buffer
+		var index replayIndex
 		if err == nil {
 			encoder := json.NewEncoder(&data)
 			for _, row := range rows {
+				if err = ctx.Err(); err != nil {
+					break
+				}
 				if err = encoder.Encode(row); err != nil {
 					break
 				}
+				index.record(row, data.Len())
 			}
 		}
 		var replica os.FileInfo
@@ -166,7 +172,12 @@ func (current *session) lockReplay(ctx context.Context) error {
 					current.op.Unlock()
 				}
 			}
-			current.archiveData = &archiveSnapshot{revision: revision, rows: data.Bytes(), expires: time.Now().Add(15 * time.Second)}
+			current.archiveData = &archiveSnapshot{
+				revision: revision,
+				rows:     data.Bytes(),
+				index:    index,
+				expires:  time.Now().Add(15 * time.Second),
+			}
 			return nil
 		}
 		current.mu.Unlock()
@@ -181,7 +192,14 @@ func (current *session) settleArchiveLocked() {
 	if current.archiveData == nil {
 		return
 	}
-	current.archiveData = &archiveSnapshot{revision: current.archiveRevision, rows: append(current.archiveData.rows, current.liveUpdates.Bytes()...)}
+	prefix := current.archiveData
+	index := prefix.index
+	index.extend(current.liveIndex, len(prefix.rows))
+	current.archiveData = &archiveSnapshot{
+		revision: current.archiveRevision,
+		rows:     append(prefix.rows, current.liveUpdates.Bytes()...),
+		index:    index,
+	}
 }
 
 func (current *session) coldArchive() bool {

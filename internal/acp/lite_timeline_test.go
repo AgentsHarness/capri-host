@@ -2,10 +2,54 @@ package acp
 
 import (
 	"context"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestHistoryByteOutputPreservesJSON(t *testing.T) {
+	for _, last := range []any{float64(255), -1.0, 1.25, 256.0, math.Copysign(0, -1), nil, "1"} {
+		values := make([]any, 256)
+		for i := range values {
+			values[i] = float64(i)
+		}
+		values[len(values)-1] = last
+		raw := map[string]any{"output": values}
+		row := map[string]any{kParams: map[string]any{kUpdate: map[string]any{"rawOutput": raw}}}
+		before := mustJSON(t, row)
+		compactToolOutput(row)
+		_, compact := raw["output"].([]uint16)
+		if compact != (last == 255.0) || !reflect.DeepEqual(before, mustJSON(t, row)) {
+			t.Errorf("last=%v compact=%v", last, compact)
+		}
+	}
+}
+
+func TestLiteHistoryMatchesOrderedProjectionWithAnonymousCalls(t *testing.T) {
+	home := t.TempDir()
+	const sid = "sess-1"
+	writeSessionFile(t, home, "/ws", sid, []string{
+		histEnvelope(sid, 0, 100, msgUserChunk("run")),
+		histEnvelope(sid, 1, 300, map[string]any{
+			"sessionUpdate": "tool_call_update", "status": "completed",
+			"rawOutput": map[string]any{"type": "Bash", "command": "pwd", "output": strings.Repeat("x", 5000)},
+		}),
+		histEnvelope(sid, 2, 200, map[string]any{
+			"sessionUpdate": "tool_call", "title": "run_terminal_command", "rawInput": map[string]any{"command": "pwd"},
+		}),
+	})
+	b, _ := historyBridge(t, home)
+	full, err := b.SessionUpdates(t.Context(), sid, "/ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	omitted := liteProjectPage(&full.Updates)
+	lite, err := b.SessionUpdates(t.Context(), sid, "/ws", SessionUpdatesOpts{Detail: DetailLite})
+	if err != nil || len(lite.Updates) != 2 || lite.OmittedBytes != omitted || !reflect.DeepEqual(lite.Updates, full.Updates) {
+		t.Fatalf("ordered projection mismatch: %v, %d rows, %d/%d omitted", err, len(lite.Updates), lite.OmittedBytes, omitted)
+	}
+}
 
 // 桥级回归：detail 缺省 / full / 未知值 → 与今天的响应逐字节相等，且响应
 // 里不存在 lite 痕迹、不回显 projected。

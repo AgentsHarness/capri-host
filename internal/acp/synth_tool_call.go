@@ -74,9 +74,13 @@ func parseToolLineMetaFromWire(up *updateWirePayload) *toolLineMeta {
 	if su != "tool_call" && su != "tool_call_update" {
 		return nil
 	}
+	// Only anonymous calls need matching. In particular, decoding command
+	// output here can expand a byte array into millions of interface values.
+	if id := strings.TrimSpace(up.ToolCallId); id != "" {
+		return &toolLineMeta{sessionUpdate: su, toolCallID: id}
+	}
 	tm := &toolLineMeta{
 		sessionUpdate: su,
-		toolCallID:    strings.TrimSpace(up.ToolCallId),
 		kind:          strings.ToLower(strings.TrimSpace(up.Kind)),
 		status:        strings.ToLower(strings.TrimSpace(up.Status)),
 		title:         strings.TrimSpace(up.Title),
@@ -113,11 +117,15 @@ func parseToolLineMeta(upd map[string]any) *toolLineMeta {
 	if tid, ok := upd["toolCallId"].(string); ok {
 		tm.toolCallID = strings.TrimSpace(tid)
 	}
-	if kind, ok := upd["kind"].(string); ok {
-		tm.kind = strings.ToLower(strings.TrimSpace(kind))
-	}
 	if status, ok := upd["status"].(string); ok {
 		tm.status = strings.ToLower(strings.TrimSpace(status))
+	}
+	// Live completion still uses the status to retire a seeded call.
+	if tm.toolCallID != "" {
+		return tm
+	}
+	if kind, ok := upd["kind"].(string); ok {
+		tm.kind = strings.ToLower(strings.TrimSpace(kind))
 	}
 	if title, ok := upd["title"].(string); ok {
 		tm.title = strings.TrimSpace(title)

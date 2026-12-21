@@ -10,11 +10,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
-	"github.com/AgentsHarness/capri-host/internal/timeline"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -149,8 +147,11 @@ func (current *session) envelope(update map[string]any, stamp int64) map[string]
 func (current *session) appendUpdate(update map[string]any, stamp int64) {
 	if _, archive := current.driver.(protocol.SessionArchive); current.nativeHistory != nil || archive || current.record.NativeReplay {
 		if current.active != nil || !current.compactAt.IsZero() || current.manual != nil {
-			if err := json.NewEncoder(&current.liveUpdates).Encode(current.envelope(update, stamp)); err != nil {
+			row := current.envelope(update, stamp)
+			if err := json.NewEncoder(&current.liveUpdates).Encode(row); err != nil {
 				log.Printf("缓存实时会话事件失败 %v", err)
+			} else if current.record.NativeReplay || archive {
+				current.liveIndex.record(row, current.liveUpdates.Len())
 			}
 		}
 		return
@@ -182,6 +183,7 @@ func (current *session) endReplay() {
 	// message creates its file. Keep those available for the peer's lifetime.
 	if current.record.Persisted || current.peer == nil {
 		current.liveUpdates = bytes.Buffer{}
+		current.liveIndex = replayIndex{}
 	}
 	current.liveBase = 0
 }
@@ -205,14 +207,27 @@ func (current *session) flush() {
 	current.streamThought = protocol.ThoughtSpan{}
 }
 
-func (current *session) history(ctx context.Context) ([]map[string]any, error) {
+// Keep the legacy replica fallback until a native read has succeeded.
+func (current *session) lockHistory(ctx context.Context) error {
 	if err := current.lockReplay(ctx); err != nil {
 		current.mu.Lock()
 		if current.record.NativeReplay || current.closed || ctx.Err() != nil {
 			current.mu.Unlock()
-			return nil, err
+			return err
 		}
 	}
+	return nil
+}
+
+func (current *session) history(ctx context.Context) ([]map[string]any, error) {
+	if err := current.lockHistory(ctx); err != nil {
+		return nil, err
+	}
+	return current.historyLocked(ctx)
+}
+
+// Consumes the lock returned by lockHistory.
+func (current *session) historyLocked(ctx context.Context) ([]map[string]any, error) {
 	record := current.record
 	var pending map[string]any
 	if current.stream.Len() > 0 {
@@ -290,65 +305,6 @@ func (current *session) history(ctx context.Context) ([]map[string]any, error) {
 	return rows, nil
 }
 
-func pageOf(rows []map[string]any, opts capri.SessionUpdatesOpts) capri.UpdatesPage {
-	total := len(rows)
-	page := capri.UpdatesPage{TotalCount: total, Updates: []any{}}
-	lastPrompt := ""
-	for index, row := range rows {
-		params, _ := row["params"].(map[string]any)
-		update, _ := params["update"].(map[string]any)
-		chunkMeta, _ := update["_meta"].(map[string]any)
-		if update["sessionUpdate"] != "user_message_chunk" || chunkMeta["isInterjection"] == true {
-			continue
-		}
-		meta, _ := params["_meta"].(map[string]any)
-		id, _ := meta["promptId"].(string)
-		block, _ := update["content"].(map[string]any)
-		text, _ := block["text"].(string)
-		snippet := []rune(strings.TrimSpace(text))
-		preview := string(snippet[:min(len(snippet), 120)])
-		if id != "" && lastPrompt == id {
-			if preview != "" {
-				page.PromptPreviews[len(page.PromptPreviews)-1] = preview
-			}
-			continue
-		}
-		lastPrompt = id
-		page.PromptStarts = append(page.PromptStarts, index)
-		page.PromptPreviews = append(page.PromptPreviews, preview)
-	}
-	start, end := 0, total
-	if opts.TurnIndex != nil {
-		count := min(*opts.TurnIndex, len(page.PromptStarts))
-		if count <= 0 {
-			start = total
-		} else {
-			start = page.PromptStarts[len(page.PromptStarts)-count]
-		}
-	} else {
-		if opts.Offset != nil {
-			offset := *opts.Offset
-			if offset < 0 {
-				offset += int64(total)
-			}
-			start = int(max(int64(0), min(offset, int64(total))))
-		}
-		if opts.Limit != nil {
-			end = start + min(total-start, max(0, *opts.Limit))
-		}
-	}
-	page.HasMore = end < total
-	if opts.Detail == capri.DetailMeta {
-		page.Projected = capri.DetailMeta
-	} else {
-		for index := start; index < end; index++ {
-			rows[index]["msgSeq"] = index
-			page.Updates = append(page.Updates, rows[index])
-		}
-	}
-	return page
-}
-
 func (manager *Manager) SessionUpdates(ctx context.Context, id, cwd string, options ...capri.SessionUpdatesOpts) (capri.UpdatesPage, error) {
 	manager.discoverArchiveID(ctx, id)
 	owner, err := manager.owner(id, true)
@@ -369,13 +325,24 @@ func (current *session) SessionUpdates(ctx context.Context, _, _ string, options
 	if opts.Stream {
 		return capri.UpdatesPage{}, unsupported
 	}
-	rows, err := current.history(ctx)
+	if err := current.lockHistory(ctx); err != nil {
+		return capri.UpdatesPage{}, err
+	}
+	if current.record.NativeReplay {
+		prefix := current.archiveData
+		live, index := current.liveUpdates.Bytes(), current.liveIndex
+		var pending map[string]any
+		if current.stream.Len() > 0 {
+			pending = current.envelope(current.streamUpdate(), current.streamAt)
+		}
+		current.mu.Unlock()
+		return prefix.page(ctx, live, index, pending, opts)
+	}
+	rows, err := current.historyLocked(ctx)
 	if err != nil {
 		return capri.UpdatesPage{}, err
 	}
-	page := pageOf(rows, opts)
-	timeline.ApplyUpdatesDetail(&page, opts)
-	return page, nil
+	return pageOf(rows, opts), nil
 }
 
 func (manager *Manager) RenameSession(ctx context.Context, id, title string) (map[string]any, error) {

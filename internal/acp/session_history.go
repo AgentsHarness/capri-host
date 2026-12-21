@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -155,11 +155,16 @@ func readUpdateLineMeta(path string, strict bool) ([]updateLineMeta, error) {
 	return scanUpdateLineMeta(f, strict)
 }
 
-// 超长行从同一文件描述符重新读取。宽松回放跳过坏行并保留行名次，
-// 供 readEnvelopesByRank 对账。空行不计入行名次。
-func scanUpdateLineMeta(f *os.File, strict bool) ([]updateLineMeta, error) {
+// Keep oversized native records readable without copying the entire file.
+func historyScanner(f *os.File) *bufio.Scanner {
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), maxUsageLineBytes)
+	sc.Buffer(make([]byte, 64<<10), math.MaxInt)
+	return sc
+}
+
+// Preserve the rank of malformed records for paging. Blank lines do not count.
+func scanUpdateLineMeta(f *os.File, strict bool) ([]updateLineMeta, error) {
+	sc := historyScanner(f)
 	var meta []updateLineMeta
 	rank := 0
 	skipped := 0
@@ -185,10 +190,7 @@ func scanUpdateLineMeta(f *os.File, strict bool) ([]updateLineMeta, error) {
 		rank++
 	}
 	if err := sc.Err(); err != nil {
-		if !errors.Is(err, bufio.ErrTooLong) {
-			return nil, err
-		}
-		return scanUpdateLineMetaReadAll(f, strict)
+		return nil, err
 	}
 	logSkippedJSONL(f.Name(), skipped, lastSkipped)
 	return meta, nil
@@ -203,43 +205,6 @@ func logSkippedJSONL(path string, skipped int, lastSkipped bool) {
 		return
 	}
 	log.Printf("[Capri-host] session history skipped %d unparseable jsonl line(s) in %s (tailIncomplete=%v)", skipped, path, lastSkipped)
-}
-
-// scanUpdateLineMetaReadAll 是 scanUpdateLineMeta 的整文件兜底（仅当单行
-// 超过 maxUsageLineBytes 时到达）。
-func scanUpdateLineMetaReadAll(file *os.File, strict bool) ([]updateLineMeta, error) {
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	raw, err := io.ReadAll(file)
-	if err != nil {
-		return nil, err
-	}
-	var meta []updateLineMeta
-	rank := 0
-	skipped := 0
-	lastSkipped := false
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		m, ok := parseUpdateLineMeta([]byte(line))
-		if !ok {
-			if strict {
-				return nil, errors.New("原生历史记录不完整")
-			}
-			skipped++
-			lastSkipped = true
-			rank++
-			continue
-		}
-		lastSkipped = false
-		m.line = rank
-		meta = append(meta, m)
-		rank++
-	}
-	logSkippedJSONL(file.Name(), skipped, lastSkipped)
-	return meta, nil
 }
 
 // buildNormalizedHistory 归一化一个会话的 updates.jsonl（排序 + 分配密集

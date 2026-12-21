@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"path/filepath"
 
@@ -124,7 +127,57 @@ func (s *Server) handleSessionUpdates(w http.ResponseWriter, r *http.Request) {
 	if page.Projected != "" {
 		out.OmittedBytes = &page.OmittedBytes
 	}
-	writeJSON(w, 200, out)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := encodeUpdates(w, out); err != nil {
+		// A partially written page must not look like a successful response.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// Keep the normal wire encoder for the envelope and bound its scratch space
+// for large turns. The updates field precedes all user-controlled objects.
+func encodeUpdates(w io.Writer, out capri.UpdatesResponse) error {
+	const batchSize = 32
+	rows := out.Updates
+	if len(rows) <= batchSize {
+		return json.NewEncoder(w).Encode(out)
+	}
+	out.Updates = []any{}
+	metadata, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	// Locate the empty array in the encoded struct so that field order,
+	// escaping and optional fields stay identical to json.Encoder.
+	const key = `"updates":`
+	pos := bytes.Index(metadata, []byte(key+"[]"))
+	if pos < 0 {
+		out.Updates = rows
+		return json.NewEncoder(w).Encode(out)
+	}
+	pos += len(key)
+	if _, err := w.Write(metadata[:pos]); err != nil {
+		return err
+	}
+	for start := 0; start < len(rows); start += batchSize {
+		end := min(start+batchSize, len(rows))
+		batch, err := json.Marshal(rows[start:end])
+		if err != nil {
+			return err
+		}
+		// Join adjacent arrays with a comma. Keep only the outer brackets.
+		if start > 0 {
+			batch[0] = ','
+		}
+		if end < len(rows) {
+			batch = batch[:len(batch)-1]
+		}
+		if _, err := w.Write(batch); err != nil {
+			return err
+		}
+	}
+	_, err = w.Write(append(metadata[pos+2:], '\n'))
+	return err
 }
 
 func (s *Server) handleGitInfo(w http.ResponseWriter, r *http.Request) {
