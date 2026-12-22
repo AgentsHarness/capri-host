@@ -83,7 +83,7 @@ func (d *Driver) codexTasks(ctx context.Context, src protocol.HistorySource) (pr
 		task.Running = false
 		event := protocol.Event{Type: protocol.TaskCompleted, Task: &task}
 		if log := p.codex.terminalLogs[id]; log != nil {
-			event.Text = string(log.output)
+			event.Text = log.text()
 			task.Failed = task.Failed || log.failed
 			delete(p.codex.terminalLogs, id)
 		}
@@ -178,7 +178,7 @@ func (d *Driver) codexTaskLog(ctx context.Context, src protocol.HistorySource, i
 		log.Description = strings.Join(metrics, " · ")
 		p.mu.Lock()
 		if tail := p.codex.terminalLogs[id]; tail != nil && tail.itemID == terminal["itemId"] {
-			log.Output, log.Truncated = string(tail.output), tail.truncated
+			log.Output, log.Truncated = tail.text(), tail.truncated
 		}
 		p.mu.Unlock()
 		if log.Output != "" {

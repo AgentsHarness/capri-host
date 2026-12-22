@@ -215,6 +215,9 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		return true
 	case "tool_call_update":
 		b.liveToolResolve(sid, "tool_call_update", update, params, replay)
+		if !replay {
+			compactToolUpdate(update)
+		}
 		b.Broadcast(tag(Event{kType: "tool_call_update", kToolCallUpdate: update}))
 		return true
 	case "plan":
@@ -299,15 +302,16 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		if t, ok := update["tasks"].([]any); ok {
 			rawTasks = t
 		}
+		snapshot := taskProbeSnapshot(rawTasks)
 		b.mu.Lock()
 		if s := b.sessions[sid]; s != nil {
-			if !replay && (len(s.liveTasks) > 0 || hasRunningTask(rawTasks) || hasRunningTask(s.backgroundTasks)) {
+			if !replay && (len(s.liveTasks) > 0 || hasRunningTask(snapshot) || hasRunningTask(s.backgroundTasks)) {
 				b.idleSince = time.Now()
 			}
-			s.backgroundTasks = rawTasks
+			s.backgroundTasks = snapshot
 			if update["truncated"] == true {
 				s.backgroundTasks = nil
-			} else if !replay && rawTasks != nil {
+			} else if !replay && snapshot != nil {
 				s.liveTasks = nil
 			}
 		}

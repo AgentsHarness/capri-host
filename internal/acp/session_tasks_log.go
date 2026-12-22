@@ -57,7 +57,7 @@ func (b *Bridge) TaskLog(sessionID, cwd, taskID string) (*TaskLog, error) {
 	}
 
 	var bg, done *TaskEvent
-	var monitor strings.Builder
+	var monitorBytes int
 	for i := range events {
 		e := &events[i]
 		if e.TaskID != taskID {
@@ -67,12 +67,12 @@ func (b *Bridge) TaskLog(sessionID, cwd, taskID string) (*TaskLog, error) {
 		case taskEventBackgrounded:
 			bg = e
 		case taskEventMonitor:
-			monitor.WriteString(e.EventText)
+			monitorBytes += len(e.EventText)
 		case taskEventCompleted:
 			done = e
 		}
 	}
-	if bg == nil && done == nil && monitor.Len() == 0 {
+	if bg == nil && done == nil && monitorBytes == 0 {
 		return nil, ErrTaskLogNotFound
 	}
 
@@ -90,16 +90,14 @@ func (b *Bridge) TaskLog(sessionID, cwd, taskID string) (*TaskLog, error) {
 	}
 
 	// Authoritative on-disk log first; timeline accumulation as fallback.
-	timeline := taskTimelineOutput(monitor.String(), done)
 	if out.OutputFile != "" {
 		if data, rerr := readTaskLogFile(path, out.OutputFile); rerr == nil && len(data) > 0 {
 			out.Output = data
 			out.Truncated = len(data) >= taskLogMaxBytes
-		} else {
-			out.Output = timeline
 		}
-	} else {
-		out.Output = timeline
+	}
+	if out.Output == "" {
+		out.Output = taskTimelineOutput(events, taskID, monitorBytes, done)
 	}
 
 	// Liveness: no completion in the file + log still held open by a
@@ -123,11 +121,19 @@ func (b *Bridge) TaskLog(sessionID, cwd, taskID string) (*TaskLog, error) {
 
 // taskTimelineOutput merges monitor stdout + the completion snapshot,
 // mirroring the FE rule: the snapshot wins when it is longer.
-func taskTimelineOutput(monitor string, done *TaskEvent) string {
-	if done != nil && done.Output != "" && len(done.Output) >= len(monitor) {
+func taskTimelineOutput(events []TaskEvent, taskID string, monitorBytes int, done *TaskEvent) string {
+	if done != nil && len(done.Output) >= monitorBytes {
 		return done.Output
 	}
-	return monitor
+	var monitor strings.Builder
+	monitor.Grow(monitorBytes)
+	for i := range events {
+		e := &events[i]
+		if e.TaskID == taskID && e.Kind == taskEventMonitor {
+			monitor.WriteString(e.EventText)
+		}
+	}
+	return monitor.String()
 }
 
 // readTaskLogFile reads a task's on-disk log, capped at taskLogMaxBytes.
@@ -137,9 +143,12 @@ func readTaskLogFile(updates, path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, taskLogMaxBytes))
-	if err != nil {
+	var data strings.Builder
+	if info, err := f.Stat(); err == nil {
+		data.Grow(int(min(info.Size(), taskLogMaxBytes)))
+	}
+	if _, err := io.Copy(&data, io.LimitReader(f, taskLogMaxBytes)); err != nil {
 		return "", err
 	}
-	return string(data), nil
+	return data.String(), nil
 }

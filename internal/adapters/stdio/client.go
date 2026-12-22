@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/agentio"
 	"github.com/AgentsHarness/capri-host/internal/procattr"
 )
 
@@ -87,17 +88,24 @@ func Spawn(bin, cwd string, env, args []string, handle func(*Client, Object)) (*
 	client.finish = sync.OnceFunc(func() { close(client.done) })
 	go func() {
 		defer client.finish()
-		scanner := bufio.NewScanner(out)
-		scanner.Buffer(make([]byte, 65536), 64<<20)
+		reader := bufio.NewReaderSize(out, 64<<10)
 	readFrames:
-		for scanner.Scan() {
+		for {
+			line, err := agentio.ReadFrame(reader, 64<<20)
+			if err != nil && err != io.EOF {
+				cmd.Process.Kill()
+				break
+			}
+			if len(line) == 0 {
+				break
+			}
 			select {
 			case <-client.done:
 				break readFrames
 			default:
 			}
 			var frame Object
-			if json.Unmarshal(scanner.Bytes(), &frame) != nil {
+			if json.Unmarshal(line, &frame) != nil {
 				continue
 			}
 			_, hasResult := frame["result"]
@@ -108,9 +116,6 @@ func Spawn(bin, cwd string, env, args []string, handle func(*Client, Object)) (*
 				continue
 			}
 			handle(client, frame)
-		}
-		if scanner.Err() != nil {
-			cmd.Process.Kill()
 		}
 		cmd.Wait()
 	}()

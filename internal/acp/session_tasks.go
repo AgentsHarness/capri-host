@@ -1,11 +1,9 @@
 package acp
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,7 +173,7 @@ func (b *Bridge) SessionPlan(sessionID, cwd string) (string, bool) {
 
 // Parse metadata and task rows from the same verified descriptor. Reopening
 // by pathname between passes could combine a replacement file with the old
-// rewind coordinates. ReadBytes also handles oversized historical records.
+// rewind coordinates. The scanner also handles oversized historical records.
 func parseTaskEvents(path string) ([]TaskEvent, error) {
 	file, err := openActivityFile(path, path)
 	if err != nil {
@@ -186,45 +184,46 @@ func parseTaskEvents(path string) ([]TaskEvent, error) {
 }
 
 func readTaskEvents(file *os.File) ([]TaskEvent, error) {
-	reader := bufio.NewReader(file)
+	sc := historyScanner(file)
 	var meta []updateLineMeta
 	byRank := map[int]TaskEvent{}
-	for {
-		line, err := reader.ReadBytes('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
 		}
-		if len(bytes.TrimSpace(line)) != 0 {
-			m, ok := parseUpdateLineMeta(line)
-			if !ok {
-				// Ignore legacy non-update values, but never skip an unreadable
-				// prompt or rewind and accidentally expose a discarded task.
-				var record struct {
-					Params struct {
-						Update json.RawMessage `json:"update"`
-					} `json:"params"`
-				}
-				if json.Unmarshal(line, &record) == nil && !bytes.HasPrefix(bytes.TrimSpace(record.Params.Update), []byte("{")) {
-					continue
-				}
-				return nil, errors.New("incomplete task timeline")
+		m, kind, ok := parseUpdateHeader(line)
+		if !ok {
+			// Ignore legacy non-update values, but never skip an unreadable
+			// prompt or rewind and accidentally expose a discarded task.
+			var record struct {
+				Params struct {
+					Update json.RawMessage `json:"update"`
+				} `json:"params"`
 			}
-			m.line = len(meta)
-			meta = append(meta, m)
+			if json.Unmarshal(line, &record) == nil && !bytes.HasPrefix(bytes.TrimSpace(record.Params.Update), []byte("{")) {
+				continue
+			}
+			return nil, errors.New("incomplete task timeline")
+		}
+		rank := len(meta)
+		meta = append(meta, m)
+		switch kind {
+		case taskEventBackgrounded, taskEventCompleted, taskEventMonitor, taskEventSchedCreated, taskEventSchedDeleted, taskEventSchedFired:
 			if ev, ok := parseTaskEventLine(line); ok {
-				byRank[m.line] = ev
+				byRank[rank] = ev
 			}
 		}
-		if err == io.EOF {
-			break
-		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
 	// Grok applies rewinds in native file order. A mixed legacy file can
 	// lack agentTimestampMs on the marker itself or on the target prompt.
-	view := fileOrderHistory(meta)
+	order := survivingFileOrder(meta)
 	out := make([]TaskEvent, 0, len(byRank))
-	for _, idx := range view.order {
-		if e, ok := byRank[view.lines[idx].line]; ok {
+	for _, idx := range order {
+		if e, ok := byRank[idx]; ok {
 			out = append(out, e)
 		}
 	}

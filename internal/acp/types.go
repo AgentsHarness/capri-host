@@ -66,7 +66,7 @@ type SessionState struct {
 
 	// backgroundTasks: latest snapshot from SessionUpdate::BackgroundTasks;
 	// authoritative replacement for on-disk file scanning / lsof probe.
-	backgroundTasks []any
+	backgroundTasks []taskProbe
 	// Incremental task events can precede a full snapshot or its disk flush.
 	liveTasks map[string]bool
 	// Grok addresses are ephemeral capabilities, scoped to a single parent

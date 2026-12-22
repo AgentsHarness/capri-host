@@ -39,13 +39,7 @@ func writeAgentMessage(stdin io.Writer, msg map[string]any) error {
 	if stdin == nil {
 		return errors.New("grok 进程未运行")
 	}
-	data, err := json.Marshal(msg)
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	_, err = stdin.Write(data)
-	return err
+	return json.NewEncoder(stdin).Encode(msg)
 }
 
 func (b *Bridge) respond(id any, result map[string]any) {
@@ -106,11 +100,12 @@ func (b *Bridge) requestRaw(ctx context.Context, method string, params map[strin
 		return nil, err
 	}
 
-	tctx, cancel := context.WithCancel(ctx)
+	tctx := ctx
 	if timeout > 0 {
+		var cancel context.CancelFunc
 		tctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-	defer cancel()
 	select {
 	case <-tctx.Done():
 		b.pending.Delete(key)

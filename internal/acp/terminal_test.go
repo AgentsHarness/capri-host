@@ -30,7 +30,7 @@ func TestTerminalReplayOwnership(t *testing.T) {
 	output("", "hello", 5)
 	output("", "hello", 5)
 	output("", "lo world", 11)
-	if got := string(term.output); got != "hello world" || term.truncated || !s.hasWork() {
+	if got := term.output.String(); got != "hello world" || term.truncated || !s.hasWork() {
 		t.Fatalf("wrong replay: %q", got)
 	}
 	select {
@@ -39,7 +39,7 @@ func TestTerminalReplayOwnership(t *testing.T) {
 	default:
 	}
 	output("", strings.Repeat("x", terminalOutputLimit), 11+terminalOutputLimit)
-	if len(term.output) != terminalOutputLimit || !term.truncated {
+	if term.output.Len() != terminalOutputLimit || !term.truncated {
 		t.Fatal("output did not respect byte bound")
 	}
 	b.handleXaiNotification("x.ai/terminal/pty/notification", map[string]any{"terminalId": "pty", "type": "exit", "exitCode": 0})

@@ -470,7 +470,7 @@ func TestSessionRunningTasksFromBackgroundTasksSnapshot(t *testing.T) {
 	b.sessions["sess-snap"] = &SessionState{
 		SessionID: "sess-snap",
 		Cwd:       "/ws",
-		backgroundTasks: []any{
+		backgroundTasks: taskProbeSnapshot([]any{
 			map[string]any{
 				"task_id":         "t-1",
 				"command":         "npm run dev",
@@ -486,7 +486,7 @@ func TestSessionRunningTasksFromBackgroundTasksSnapshot(t *testing.T) {
 				"status":  "completed",
 				"cwd":     "/ws",
 			},
-		},
+		}),
 	}
 
 	events, err := b.SessionRunningTasks("sess-snap", "/ws")

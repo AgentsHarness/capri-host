@@ -64,7 +64,7 @@ func (b *Bridge) normalizedHistoryFile(f *os.File) (*normalizedHistory, bool) {
 	if view, ok := b.hist.get(f.Name(), st); ok {
 		return view, true
 	}
-	meta, err := scanUpdateLineMeta(f, false)
+	meta, err := scanUpdateLineMeta(f, false, parseUpdateLineMeta)
 	if err != nil {
 		return nil, false
 	}

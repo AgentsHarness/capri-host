@@ -195,7 +195,7 @@ func TestIdleProcessWorkRestartsClock(t *testing.T) {
 			b.goal.runs = map[string]*goalRun{"other": {loopOn: true, g: &GoalState{Status: goalActive}}}
 		},
 		"task": func(_ *Bridge, s *SessionState) {
-			s.backgroundTasks = []any{map[string]any{"status": "running", "taskId": "t"}}
+			s.backgroundTasks = []taskProbe{{status: "running", id: "t"}}
 		},
 		"tool": func(b *Bridge, _ *SessionState) {
 			b.liveTools["other"] = &liveToolResolver{openCalls: []openCall{{id: "call"}}}

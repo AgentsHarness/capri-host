@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/AgentsHarness/capri-host/internal/procattr"
 	"io"
 	"log"
 	"os"
@@ -15,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/agentio"
+	"github.com/AgentsHarness/capri-host/internal/procattr"
 )
 
 // Boot ensures the agent process is up (initialize + authenticate).
@@ -450,19 +452,12 @@ func (b *Bridge) readStdout(ctx context.Context, r io.Reader) {
 			return
 		default:
 		}
-		line, err := br.ReadBytes('\n')
+		line, err := agentio.ReadFrame(br, maxLineBytes)
 		if ctx.Err() != nil {
 			return
 		}
-		if len(line) > maxLineBytes {
-			log.Printf("[Capri-host] stdout 单行超过 %dMB 上限（%d 字节），agent 输出通道已损坏", maxLineBytes>>20, len(line))
-			b.failAllPending(fmt.Errorf("agent 输出通道已损坏: 单行 %d 字节超上限", len(line)))
-			b.Broadcast(Event{
-				kType:    "status",
-				kText:    "agent 输出通道异常，请重启 agent",
-				"action": "restart-agent",
-			})
-			return
+		if err == bufio.ErrTooLong {
+			err = fmt.Errorf("stdout 单行超过 %d MiB 上限", maxLineBytes>>20)
 		}
 		if err != nil {
 			// EOF 且该行有内容：处理完最后一行再退出（Scanner 对无

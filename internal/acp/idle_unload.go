@@ -195,9 +195,9 @@ func (b *Bridge) idleUnloadPoolLocked(goalSIDs map[string]bool) (resident int, u
 	return resident, unpinned
 }
 
-func hasRunningTask(tasks []any) bool {
-	for _, raw := range tasks {
-		if task, ok := raw.(map[string]any); ok && task["status"] == "running" {
+func hasRunningTask(tasks []taskProbe) bool {
+	for _, task := range tasks {
+		if task.status == "running" {
 			return true
 		}
 	}

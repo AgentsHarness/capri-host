@@ -274,6 +274,10 @@ func (view *normalizedHistory) readEnvelopesByRank(f *os.File, start, end int, d
 func compactToolOutput(obj map[string]any) {
 	params, _ := obj[kParams].(map[string]any)
 	update, _ := params[kUpdate].(map[string]any)
+	compactToolUpdate(update)
+}
+
+func compactToolUpdate(update map[string]any) {
 	raw, _ := update["rawOutput"].(map[string]any)
 	output, _ := raw["output"].([]any)
 	if len(output) < 128 {

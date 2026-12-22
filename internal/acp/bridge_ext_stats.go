@@ -3,6 +3,7 @@ package acp
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -135,7 +136,10 @@ func (b *Bridge) SessionStats(ctx context.Context, cwd, sessionID string) (*Sess
 }
 
 func computeSessionStats(ctx context.Context, f *os.File) (*SessionStats, error) {
-	meta, err := scanUpdateLineMeta(f, false)
+	meta, err := scanUpdateLineMeta(f, false, func(line []byte) (updateLineMeta, bool) {
+		m, _, ok := parseUpdateHeader(line)
+		return m, ok
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +152,7 @@ func computeSessionStats(ctx context.Context, f *os.File) (*SessionStats, error)
 	} else if err != nil {
 		return nil, err
 	}
-	want := survivingFileRanks(scanView)
+	want := scanView.order
 
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
@@ -171,7 +175,8 @@ func computeSessionStats(ctx context.Context, f *os.File) (*SessionStats, error)
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		if want[rank] {
+		if len(want) > 0 && meta[want[0]].line == rank {
+			want = want[1:]
 			acc.line(line)
 		}
 		rank++
@@ -247,35 +252,46 @@ func (a *sessionStatsAccumulator) line(l []byte) {
 	if !hit {
 		return
 	}
+	// Project the counters directly. In particular, rawOutput can be a
+	// multi-megabyte byte array on a single tool completion.
 	var env struct {
 		Params struct {
-			Update map[string]json.RawMessage `json:"update"`
-			Meta   map[string]json.RawMessage `json:"_meta"`
+			Update struct {
+				SessionUpdate string `json:"sessionUpdate"`
+				ToolCallID    string `json:"toolCallId"`
+				Status        string `json:"status"`
+				Meta          *struct {
+					HostTurn bool `json:"hostTurn"`
+				} `json:"_meta"`
+				Content       json.RawMessage `json:"content"`
+				Usage         json.RawMessage `json:"usage"`
+				PromptID      json.RawMessage `json:"prompt_id"`
+				PromptIDCamel json.RawMessage `json:"promptId"`
+			} `json:"update"`
+			Meta struct {
+				AgentTimestampMs int64           `json:"agentTimestampMs"`
+				TurnStartMs      json.RawMessage `json:"turnStartMs"`
+				StreamStartMs    json.RawMessage `json:"streamStartMs"`
+				PromptID         json.RawMessage `json:"promptId"`
+			} `json:"_meta"`
 		} `json:"params"`
 	}
 	if json.Unmarshal(l, &env) != nil {
 		return
 	}
-	upd := env.Params.Update
-	kind := jsonStr(upd["sessionUpdate"])
-	meta := env.Params.Meta
+	upd := &env.Params.Update
+	meta := &env.Params.Meta
+	agentTsMs := meta.AgentTimestampMs
+	turnStartMs := statsInt64(meta.TurnStartMs)
+	streamStartMs := statsInt64(meta.StreamStartMs)
 
-	// _meta 是 agent 写盘的毫秒时间戳（agentTimestampMs / turnStartMs /
-	// streamStartMs），老版本可能缺失。
-	var agentTsMs, turnStartMs, streamStartMs int64
-	if meta != nil {
-		agentTsMs = statsInt64(meta["agentTimestampMs"])
-		turnStartMs = statsInt64(meta["turnStartMs"])
-		streamStartMs = statsInt64(meta["streamStartMs"])
-	}
-
-	switch kind {
+	switch upd.SessionUpdate {
 	case "user_message_chunk":
 		a.closeStream()
 		a.pendingGenMs = 0
 		a.turnStreamWindows = nil
 		a.currentStream = -1
-		if hostTurnUpdate(upd) {
+		if upd.Meta != nil && upd.Meta.HostTurn {
 			return
 		}
 		// 回合数由 turnView.promptStarts 在扫描结束后覆盖；这里
@@ -305,14 +321,14 @@ func (a *sessionStatsAccumulator) line(l []byte) {
 		}
 		a.stats.Steps++
 		if agentTsMs > 0 {
-			if id := jsonStr(upd["toolCallId"]); id != "" {
+			if id := upd.ToolCallID; id != "" {
 				a.toolStarts[id] = agentTsMs
 			}
 		}
 	case "tool_call_update":
 		// completed = 工具结果终态（状态字段在 update 顶层）。
-		if jsonStr(upd["status"]) == "completed" {
-			if id := jsonStr(upd["toolCallId"]); id != "" {
+		if upd.Status == "completed" {
+			if id := upd.ToolCallID; id != "" {
 				if start, ok := a.toolStarts[id]; ok && agentTsMs > start {
 					a.stats.ToolDurationMs += agentTsMs - start
 				}
@@ -321,7 +337,7 @@ func (a *sessionStatsAccumulator) line(l []byte) {
 	case "agent_thought_chunk", "agent_message_chunk":
 		var content any
 		text := ""
-		if json.Unmarshal(upd["content"], &content) == nil {
+		if json.Unmarshal(upd.Content, &content) == nil {
 			text = contentText(content)
 		}
 		// 空串是内部事件（不入时间线）；纯空白是 agent 1.0.25 起的步骤
@@ -343,15 +359,11 @@ func (a *sessionStatsAccumulator) line(l []byte) {
 		}
 	case "turn_completed", "response_completed":
 		a.closeStream()
-		rawUsage, ok := upd["usage"]
-		if !ok {
-			return
-		}
 		var usage map[string]any
-		if json.Unmarshal(rawUsage, &usage) != nil || len(usage) == 0 {
+		if json.Unmarshal(upd.Usage, &usage) != nil || len(usage) == 0 {
 			return
 		}
-		if id := storedPromptID(upd, meta); id != "" {
+		if id := cmp.Or(jsonStr(upd.PromptID), jsonStr(upd.PromptIDCamel), jsonStr(meta.PromptID)); id != "" {
 			if a.seen == nil {
 				a.seen = make(map[string]bool)
 			}
@@ -523,21 +535,6 @@ func (a *sessionStatsAccumulator) finish() {
 	}
 }
 
-func hostTurnUpdate(upd map[string]json.RawMessage) bool {
-	raw, ok := upd["_meta"]
-	if !ok || len(raw) == 0 {
-		return false
-	}
-	var meta struct {
-		HostTurn bool `json:"hostTurn"`
-	}
-	if json.Unmarshal(raw, &meta) != nil {
-		return false
-	}
-	return meta.HostTurn
-}
-
-// jsonStr / jsonInt 提取 RawMessage 字段值（缺失/非目标类型 → 零值）。
 func statsInt64(raw json.RawMessage) int64 {
 	if len(raw) == 0 {
 		return 0
@@ -550,16 +547,6 @@ func statsInt64(raw json.RawMessage) int64 {
 }
 
 const maxUsageLineBytes = 64 << 20
-
-func storedPromptID(update, meta map[string]json.RawMessage) string {
-	if id := jsonStr(update["prompt_id"]); id != "" {
-		return id
-	}
-	if id := jsonStr(update["promptId"]); id != "" {
-		return id
-	}
-	return jsonStr(meta["promptId"])
-}
 
 // usageInts 提取 usage 对象的七个核心计数（camelCase 优先，兼容
 // snake_case 老版本）。

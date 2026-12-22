@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/agentio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
@@ -58,24 +59,22 @@ func (p *peer) noteCodexSpawn(item object) {
 // bounded live tail on the owning peer until the registry reports its exit.
 type codexTerminalLog struct {
 	itemID    string
-	output    []byte
+	output    agentio.OutputTail
 	truncated bool
 	failed    bool
 }
 
 func (log *codexTerminalLog) append(text string) {
-	log.output = append(log.output, text...)
-	if len(log.output) > streamLimit {
-		start := len(log.output) - streamLimit
-		for start < len(log.output) && !utf8.RuneStart(log.output[start]) {
-			start++
-		}
-		log.output = log.output[start:]
-		if start > streamLimit {
-			log.output = append([]byte(nil), log.output...)
-		}
-		log.truncated = true
+	log.truncated = log.truncated || log.output.Len()+len(text) > streamLimit
+	log.output.Append([]byte(text))
+}
+
+func (log *codexTerminalLog) text() string {
+	text := log.output.String()
+	for log.truncated && len(text) > 0 && !utf8.RuneStart(text[0]) {
+		text = text[1:]
 	}
+	return text
 }
 
 func (p *peer) observeCodexTerminal(id string, item object, completed bool) {
@@ -103,7 +102,7 @@ func (p *peer) observeCodexTerminal(id string, item object, completed bool) {
 	if completed {
 		log.failed = number(item["exitCode"]) != 0 || item["status"] == "failed"
 		if output := stdio.Text(item["aggregatedOutput"]); output != "" {
-			log.output, log.truncated = nil, false
+			log.output, log.truncated = agentio.OutputTail{}, false
 			log.append(output)
 		}
 	}

@@ -96,30 +96,56 @@ type normalizedHistory struct {
 	synthToolCallIDs map[int]string
 }
 
+type updateEnvelope[T any] struct {
+	Params struct {
+		Update T `json:"update"`
+		Meta   struct {
+			AgentTimestampMs int64 `json:"agentTimestampMs"`
+		} `json:"_meta"`
+	} `json:"params"`
+}
+
+func (up *updateHeader) coordinates(ts int64) updateLineMeta {
+	m := updateLineMeta{agentTsMs: ts}
+	su := up.SessionUpdate
+	hostTurn := up.Meta != nil && up.Meta.HostTurn
+	m.isUserChunk = su == "user_message_chunk" && !hostTurn
+	if m.isUserChunk && up.Meta != nil && up.Meta.PromptIndex != nil {
+		m.promptIndex = int(*up.Meta.PromptIndex)
+		m.hasPromptIndex = true
+	}
+	m.isCompaction = su == "compaction_checkpoint" || su == "auto_compact_completed"
+	m.isRewind = su == "rewind_marker"
+	if m.isRewind && up.TargetPromptIndex != nil {
+		m.rewindTarget = int(*up.TargetPromptIndex)
+		m.hasRewindTarget = true
+	}
+	return m
+}
+
+func parseUpdateHeader(line []byte) (updateLineMeta, string, bool) {
+	var env updateEnvelope[updateHeader]
+	if json.Unmarshal(line, &env) != nil {
+		return updateLineMeta{}, "", false
+	}
+	up := &env.Params.Update
+	return up.coordinates(env.Params.Meta.AgentTimestampMs), up.SessionUpdate, true
+}
+
 // parseUpdateLineMeta 解析一行存储信封的元数据；行不是合法 JSON →
 // ok=false（跳过该行，不拖垮整会话）。
 func parseUpdateLineMeta(line []byte) (updateLineMeta, bool) {
-	var env struct {
-		Params struct {
-			Update updateWirePayload `json:"update"`
-			Meta   struct {
-				AgentTimestampMs int64 `json:"agentTimestampMs"`
-			} `json:"_meta"`
-		} `json:"params"`
-	}
-	var m updateLineMeta
+	var env updateEnvelope[updateWirePayload]
 	if json.Unmarshal(line, &env) != nil {
-		return m, false
+		return updateLineMeta{}, false
 	}
-	m.agentTsMs = env.Params.Meta.AgentTimestampMs
+	m := env.Params.Update.coordinates(env.Params.Meta.AgentTimestampMs)
 	su := env.Params.Update.SessionUpdate
 	if su == "turn_completed" || su == "response_completed" {
 		m.isTurnCompleted = true
 	} else if su == "tool_call" || su == "tool_call_update" {
 		m.tool = parseToolLineMetaFromWire(&env.Params.Update)
 	}
-	hostTurn := env.Params.Update.Meta != nil && env.Params.Update.Meta.HostTurn
-	m.isUserChunk = su == "user_message_chunk" && !hostTurn
 	if m.isUserChunk || su == "agent_message_chunk" {
 		sum := sha256.Sum256(env.Params.Update.Content)
 		copy(m.messageDigest[:], sum[:16])
@@ -130,16 +156,6 @@ func parseUpdateLineMeta(line []byte) (updateLineMeta, bool) {
 		m.preview = userChunkText(env.Params.Update.Content)
 		sum := sha256.Sum256(line)
 		copy(m.promptDigest[:], sum[:16])
-		if env.Params.Update.Meta != nil && env.Params.Update.Meta.PromptIndex != nil {
-			m.promptIndex = int(*env.Params.Update.Meta.PromptIndex)
-			m.hasPromptIndex = true
-		}
-	}
-	m.isCompaction = su == "compaction_checkpoint" || su == "auto_compact_completed"
-	m.isRewind = su == "rewind_marker"
-	if m.isRewind && env.Params.Update.TargetPromptIndex != nil {
-		m.rewindTarget = int(*env.Params.Update.TargetPromptIndex)
-		m.hasRewindTarget = true
 	}
 	return m, true
 }
@@ -152,7 +168,7 @@ func readUpdateLineMeta(path string, strict bool) ([]updateLineMeta, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return scanUpdateLineMeta(f, strict)
+	return scanUpdateLineMeta(f, strict, parseUpdateLineMeta)
 }
 
 // Keep oversized native records readable without copying the entire file.
@@ -163,7 +179,7 @@ func historyScanner(f *os.File) *bufio.Scanner {
 }
 
 // Preserve the rank of malformed records for paging. Blank lines do not count.
-func scanUpdateLineMeta(f *os.File, strict bool) ([]updateLineMeta, error) {
+func scanUpdateLineMeta(f *os.File, strict bool, parse func([]byte) (updateLineMeta, bool)) ([]updateLineMeta, error) {
 	sc := historyScanner(f)
 	var meta []updateLineMeta
 	rank := 0
@@ -174,7 +190,7 @@ func scanUpdateLineMeta(f *os.File, strict bool) ([]updateLineMeta, error) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		m, ok := parseUpdateLineMeta(line)
+		m, ok := parse(line)
 		if !ok {
 			if strict {
 				return nil, errors.New("原生历史记录不完整")
@@ -485,14 +501,6 @@ func truncateRunes(s string, maxBytes int) string {
 		cut = cut[:len(cut)-1]
 	}
 	return cut
-}
-
-func survivingFileRanks(view *normalizedHistory) map[int]bool {
-	want := make(map[int]bool, len(view.order))
-	for _, idx := range view.order {
-		want[view.lines[idx].line] = true
-	}
-	return want
 }
 
 func fileOrderHistory(meta []updateLineMeta) *normalizedHistory {

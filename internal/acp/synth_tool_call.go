@@ -28,15 +28,21 @@ const synthLineArrow = "→"
 
 // updateWirePayload 用于扫描 JSONL 时提取信封中的轻量字段。
 type updateWirePayload struct {
-	SessionUpdate     string          `json:"sessionUpdate"`
-	ToolCallId        string          `json:"toolCallId"`
-	TargetPromptIndex *int64          `json:"target_prompt_index"`
-	Kind              string          `json:"kind"`
-	Status            string          `json:"status"`
-	Title             string          `json:"title"`
-	RawInput          json.RawMessage `json:"rawInput"`
-	RawOutput         json.RawMessage `json:"rawOutput"`
-	Content           json.RawMessage `json:"content"`
+	updateHeader
+	RawInput  json.RawMessage `json:"rawInput"`
+	RawOutput json.RawMessage `json:"rawOutput"`
+	Content   json.RawMessage `json:"content"`
+}
+
+// Task probes and statistics only need turn boundaries and the event kind.
+// Exclude the potentially large content, rawInput and rawOutput fields.
+type updateHeader struct {
+	SessionUpdate     string `json:"sessionUpdate"`
+	ToolCallId        string `json:"toolCallId"`
+	TargetPromptIndex *int64 `json:"target_prompt_index"`
+	Kind              string `json:"kind"`
+	Status            string `json:"status"`
+	Title             string `json:"title"`
 	Meta              *struct {
 		PromptIndex *int64          `json:"promptIndex"`
 		HostTurn    bool            `json:"hostTurn"`

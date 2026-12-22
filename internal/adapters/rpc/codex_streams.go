@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/agentio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
@@ -26,7 +27,7 @@ type codexStream struct {
 	requestID       string
 	closed          bool
 	err             string
-	output          []byte
+	output          agentio.OutputTail
 	events          []object
 	seq, size       int
 	result          object
@@ -90,8 +91,8 @@ func (streams *codexStreams) read(input object, kinds ...string) (any, error) {
 		if row.err != "" {
 			info["error"] = row.err
 		}
-		if len(row.output) > 0 {
-			info["output"] = string(row.output)
+		if row.output.Len() > 0 {
+			info["output"] = row.output.String()
 		}
 		if row.result != nil {
 			info["result"] = row.result
@@ -112,14 +113,7 @@ func (streams *codexStreams) read(input object, kinds ...string) (any, error) {
 
 func (row *codexStream) handle() object { return object{"streamId": row.id, "kind": row.kind} }
 
-const streamLimit = 512 << 10
-
-func (row *codexStream) appendText(delta []byte) {
-	row.output = append(row.output, delta...)
-	if len(row.output) > streamLimit {
-		row.output = slices.Clone(row.output[len(row.output)-streamLimit:])
-	}
-}
+const streamLimit = agentio.OutputLimit
 
 func (row *codexStream) appendEvent(method string, data object) {
 	row.seq++
@@ -185,10 +179,10 @@ func (streams *codexStreams) consume(method, kind, id string, params object) boo
 		case "command/exec/outputDelta", "process/outputDelta":
 			data, err := base64.StdEncoding.DecodeString(stdio.Text(params["deltaBase64"]))
 			if err == nil {
-				row.appendText(data)
+				row.output.Append(data)
 			}
 		case "thread/sample/textDelta":
-			row.appendText([]byte(stdio.Text(params["delta"])))
+			row.output.Append([]byte(stdio.Text(params["delta"])))
 		case "fuzzyFileSearch/sessionUpdated":
 			row.result = fields(params, "query", "files")
 		case "fuzzyFileSearch/sessionCompleted":

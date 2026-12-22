@@ -7,10 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/agentio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
-const terminalOutputLimit = 512 << 10
+const terminalOutputLimit = agentio.OutputLimit
 
 type TerminalCommand struct {
 	Action     string
@@ -29,7 +30,7 @@ type managedTerminal struct {
 	id, label              string
 	pty, exited, truncated bool
 	exitStatus             map[string]any
-	output                 []byte
+	output                 agentio.OutputTail
 	offset                 int64
 }
 
@@ -80,25 +81,25 @@ func (b *Bridge) terminalNotification(params map[string]any) {
 			if err != nil || start < 0 || len(data) == 0 {
 				return
 			}
-			if end <= term.offset && start >= term.offset-int64(len(term.output)) {
+			oldest := term.offset - int64(term.output.Len())
+			if end <= term.offset && start >= oldest {
 				return
 			}
-			if start > term.offset || start < term.offset-int64(len(term.output)) {
+			if start > term.offset || start < oldest {
 				// A replay can fill the gap before the create response arrived.
 				if end < term.offset {
 					return
 				}
 				term.truncated = start != 0
-				term.output = nil
+				term.output = agentio.OutputTail{}
 			} else {
 				data = data[term.offset-start:]
 			}
 			term.offset = end
-			term.output = append(term.output, data...)
-			if len(term.output) > terminalOutputLimit {
-				term.output = term.output[len(term.output)-terminalOutputLimit:]
+			if term.output.Len()+len(data) > terminalOutputLimit {
 				term.truncated = true
 			}
+			term.output.Append(data)
 		}
 		return
 	}
@@ -223,7 +224,7 @@ func (b *Bridge) RunTerminal(ctx context.Context, sid, cwd string, cmd TerminalC
 			}
 			b.mu.Lock()
 			view := term.view()
-			view["output"] = string(term.output)
+			view["output"] = term.output.String()
 			b.mu.Unlock()
 			return view, nil
 		}

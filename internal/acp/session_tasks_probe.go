@@ -265,6 +265,35 @@ func applyProbe(sum TaskSummary, orphanPaths []string, open map[string]logHolder
 func (b *Bridge) SessionRunningTasks(sessionID, cwd string) ([]TaskEvent, error) {
 	return b.sessionRunningTasks(context.Background(), sessionID, cwd)
 }
+
+// Keep large output snapshots on the notification path only. Even completed
+// tasks need an ID and owner so a malformed registry still fails the probe.
+type taskProbe struct {
+	id, owner, status                     string
+	command, description, outputFile, cwd string
+}
+
+func taskProbeSnapshot(tasks []any) []taskProbe {
+	if tasks == nil {
+		return nil
+	}
+	snapshot := make([]taskProbe, len(tasks))
+	for i, raw := range tasks {
+		row, _ := raw.(map[string]any)
+		task := &snapshot[i]
+		task.id = fieldText(row, "task_id", "taskId")
+		task.status = fieldText(row, "status")
+		task.owner = fieldText(row, "owner_session_id", "ownerSessionId", "sessionId", "session_id")
+		if task.status == "running" {
+			task.command = fieldText(row, "display_command", "command")
+			task.description = fieldText(row, "description")
+			task.outputFile = fieldText(row, "output_file", "outputFile")
+			task.cwd = fieldText(row, "cwd")
+		}
+	}
+	return snapshot
+}
+
 func (b *Bridge) sessionRunningTasks(ctx context.Context, sessionID, cwd string) ([]TaskEvent, error) {
 	if !safeSessionID(sessionID) || sessionID == "." || !filepath.IsAbs(cwd) {
 		return nil, fmt.Errorf("invalid activity target")
@@ -275,7 +304,7 @@ func (b *Bridge) sessionRunningTasks(ctx context.Context, sessionID, cwd string)
 		b.mu.Unlock()
 		return nil, fmt.Errorf("invalid activity cwd")
 	}
-	var snapshot []any
+	var snapshot []taskProbe
 	if s != nil && s.backgroundTasks != nil {
 		snapshot = s.backgroundTasks
 	}
@@ -283,41 +312,28 @@ func (b *Bridge) sessionRunningTasks(ctx context.Context, sessionID, cwd string)
 
 	if snapshot != nil {
 		out := make([]TaskEvent, 0, len(snapshot))
-		for _, item := range snapshot {
-			m, ok := item.(map[string]any)
-			if !ok || fieldText(m, "task_id", "taskId") == "" || fieldText(m, "status") == "" {
+		for _, task := range snapshot {
+			if task.id == "" || task.status == "" {
 				return nil, errors.New("invalid background task snapshot")
 			}
-			if owner := fieldText(m, "owner_session_id", "ownerSessionId", "sessionId", "session_id"); owner != "" && owner != sessionID {
+			if task.owner != "" && task.owner != sessionID {
 				return nil, errors.New("invalid background task owner")
 			}
-			status, _ := m["status"].(string)
-			if status == "running" {
-				tid, _ := m["task_id"].(string)
-				if tid == "" {
-					tid, _ = m["taskId"].(string)
-				}
-				cmd, _ := m["command"].(string)
-				dispCmd, _ := m["display_command"].(string)
-				if dispCmd != "" {
-					cmd = dispCmd
-				}
-				desc, _ := m["description"].(string)
-				outPath := fieldText(m, "output_file", "outputFile")
-				if !validActivityLog(sessionUpdatesFile(b.grokHome(), cwd, sessionID), outPath) {
-					outPath = ""
-				}
-				taskCwd, _ := m["cwd"].(string)
-				out = append(out, TaskEvent{
-					Kind:        taskEventBackgrounded,
-					TaskID:      tid,
-					Command:     cmd,
-					Description: desc,
-					OutputFile:  outPath,
-					Cwd:         taskCwd,
-					Running:     true,
-				})
+			if task.status != "running" {
+				continue
 			}
+			if !validActivityLog(sessionUpdatesFile(b.grokHome(), cwd, sessionID), task.outputFile) {
+				task.outputFile = ""
+			}
+			out = append(out, TaskEvent{
+				Kind:        taskEventBackgrounded,
+				TaskID:      task.id,
+				Command:     task.command,
+				Description: task.description,
+				OutputFile:  task.outputFile,
+				Cwd:         task.cwd,
+				Running:     true,
+			})
 		}
 		return out, nil
 	}
