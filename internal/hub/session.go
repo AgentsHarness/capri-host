@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/buildinfo"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-hub/wire"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -334,22 +335,18 @@ func (s *session) run(reader <-chan readResult) (wire.CloseReason, error) {
 
 		case <-s.c.statusCh:
 			if st := s.status(); st != s.lastStatus {
-				s.sendHeartbeat()
+				s.sendHeartbeat(st)
 				nextHB = time.Now().Add(s.hbInterval(st.Busy))
 			}
 
 		case <-timer.C:
 			now := time.Now()
-			if s.ackPending && !now.Before(s.ackDue) {
-				// A down frame advanced the ack watermark but no outbound
-				// frame has carried it yet. Emit a heartbeat now instead of
-				// waiting for the periodic one: the ack latency must not
-				// equal the keepalive interval.
-				s.sendHeartbeat()
-			}
 			if !now.Before(nextHB) {
-				s.sendHeartbeat()
+				s.sendHeartbeat(s.status())
 				nextHB = now.Add(s.hbInterval(s.lastStatus.Busy))
+			} else if s.ackPending && !now.Before(s.ackDue) {
+				// A delayed ack need not wait for the next periodic heartbeat.
+				s.sendHeartbeat(s.status())
 			}
 			if !eventDeadline.IsZero() && !now.Before(eventDeadline) {
 				return wire.CloseLiveness, errors.New("hub event acknowledgement stalled")
@@ -515,8 +512,7 @@ func (s *session) adoptHelloAck(data []byte) (wire.CloseReason, error) {
 	if ack.Audience != nil {
 		s.applyAudience(*ack.Audience)
 	}
-	s.lastStatus = s.status()
-	s.sendHeartbeat()
+	s.sendHeartbeat(s.status())
 	// Answers reconciled above (and any answer that finished while this host
 	// had no session) go out now; the hub acked their requests and will never
 	// replay them, so this link is their only route to the browser.
@@ -620,19 +616,18 @@ func (s *session) onRequest(f wire.Frame) {
 }
 
 func (s *session) status() wire.HeartbeatStatus {
-	st := s.bridge.Snapshot()
+	st := protocol.Summarize(s.bridge)
 	return wire.HeartbeatStatus{
 		Ready:        st.Ready,
 		Busy:         st.Busy,
 		Booting:      st.Booting,
-		PendingCount: len(st.PendingRequests),
+		PendingCount: st.PendingCount,
 		Port:         s.c.listenPort(),
 		Version:      buildinfo.EffectiveVersion(),
 	}
 }
 
-func (s *session) sendHeartbeat() {
-	st := s.status()
+func (s *session) sendHeartbeat(st wire.HeartbeatStatus) {
 	f, err := wire.NewHeartbeat(s.downAck.Load(), st)
 	if err != nil {
 		return

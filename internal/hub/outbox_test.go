@@ -3,11 +3,55 @@ package hub
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/AgentsHarness/capri-hub/wire"
 )
+
+// entriesAfter returns the unacked entries above seq, in order.
+func (o *outbox) entriesAfter(seq uint64) []wire.Entry {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var out []wire.Entry
+	for _, e := range o.snd.Entries() {
+		if e.Seq > seq {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestOutboxFrameAfterResumeAndAck(t *testing.T) {
+	o := newOutbox()
+	o.prepareEpoch(func() uint64 { return 100 })
+	o.setLimits(1024)
+	for seq := uint64(101); seq <= 103; seq++ {
+		data := fmt.Sprintf(`{"type":"chunk","seq":%d,"text":%q}`, seq, strings.Repeat("x", 400))
+		if err := o.appendEvent(seq, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, limit := o.frameAfter(0)
+	if first.Seq != 101 || len(first.Events) != 2 {
+		t.Fatalf("first frame seq=%d count=%d", first.Seq, len(first.Events))
+	}
+	o.ack(101)
+	if resumed, _ := o.frameAfter(100); resumed.Seq != 102 || len(resumed.Events) != 2 {
+		t.Fatalf("resume seq=%d count=%d", resumed.Seq, len(resumed.Events))
+	}
+	if next, _ := o.frameAfter(102); next.Seq != 103 || len(next.Events) != 1 {
+		t.Fatalf("tail seq=%d count=%d", next.Seq, len(next.Events))
+	}
+	o.ack(103)
+	if data, err := wire.Encode(first); err != nil || len(data) > limit || !strings.Contains(string(data), `"seq":102`) {
+		t.Fatalf("first frame after ack: %s, %v", data, err)
+	}
+	if empty, _ := o.frameAfter(0); len(empty.Events) != 0 {
+		t.Fatal("acknowledged events sent again")
+	}
+}
 
 // TestOutboxEnforceLockedElidesMixedLog: the one-pass walk must skip critical
 // entries without losing its place and still elide every droppable entry.
@@ -57,7 +101,7 @@ func TestOutboxEnforceLockedElidesMixedLog(t *testing.T) {
 // stuck forever.
 func TestOutboxGapFillCap(t *testing.T) {
 	o := newOutbox()
-	if err := o.appendEvent([]byte(`{"type":"chunk","sessionId":"s1","seq":257,"text":"x"}`)); !errors.Is(err, errOutboxGap) {
+	if err := o.appendEvent(257, []byte(`{"type":"chunk","sessionId":"s1","seq":257,"text":"x"}`)); !errors.Is(err, errOutboxGap) {
 		t.Fatalf("append past a %d-seq gap: %v, want errOutboxGap", maxGapFill, err)
 	}
 	if n := o.len(); n != 0 {
@@ -68,7 +112,7 @@ func TestOutboxGapFillCap(t *testing.T) {
 	}
 
 	fill := newOutbox()
-	if err := fill.appendEvent([]byte(`{"type":"chunk","sessionId":"s1","seq":256,"text":"x"}`)); err != nil {
+	if err := fill.appendEvent(256, []byte(`{"type":"chunk","sessionId":"s1","seq":256,"text":"x"}`)); err != nil {
 		t.Fatalf("append at the cap: %v", err)
 	}
 	if n := fill.len(); n != maxGapFill {
@@ -83,7 +127,7 @@ func TestOutboxGapReanchors(t *testing.T) {
 	if got, reanchored := o.prepareEpoch(func() uint64 { return 10 }); got != 10 || reanchored {
 		t.Fatalf("initial baseline = %d, reanchored=%v; want 10, false", got, reanchored)
 	}
-	if err := o.appendEvent([]byte(`{"type":"chunk","sessionId":"s1","seq":300,"text":"x"}`)); !errors.Is(err, errOutboxGap) {
+	if err := o.appendEvent(300, []byte(`{"type":"chunk","sessionId":"s1","seq":300,"text":"x"}`)); !errors.Is(err, errOutboxGap) {
 		t.Fatalf("oversize gap: %v, want errOutboxGap", err)
 	}
 	if got, reanchored := o.prepareEpoch(func() uint64 { return 500 }); got != 500 || !reanchored {
@@ -92,7 +136,7 @@ func TestOutboxGapReanchors(t *testing.T) {
 	if o.gapResetPending() {
 		t.Fatal("re-anchor left the gap pending")
 	}
-	if err := o.appendEvent([]byte(`{"type":"chunk","sessionId":"s1","seq":501,"text":"ok"}`)); err != nil {
+	if err := o.appendEvent(501, []byte(`{"type":"chunk","sessionId":"s1","seq":501,"text":"ok"}`)); err != nil {
 		t.Fatalf("append after re-anchor: %v", err)
 	}
 	if got := o.next(); got != 501 {

@@ -3,7 +3,7 @@ package runtime
 import (
 	"context"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/gitinfo"
@@ -179,10 +179,9 @@ func recentSummaries(base any, rows []capri.SessionState, limit int) []any {
 		base = wrapped["result"]
 	}
 	existing, _ := base.([]any)
-	merged := make([]any, 0, len(existing)+len(rows))
-	merged = append(merged, existing...)
-	for _, row := range rows {
-		merged = append(merged, summary(row))
+	limit = max(0, min(limit, len(existing)+len(rows)))
+	if limit == 0 {
+		return []any{}
 	}
 	activity := func(raw any) time.Time {
 		item, _ := raw.(map[string]any)
@@ -195,8 +194,30 @@ func recentSummaries(base any, rows []capri.SessionState, limit int) []any {
 		}
 		return time.Time{}
 	}
-	sort.SliceStable(merged, func(left, right int) bool { return activity(merged[left]).After(activity(merged[right])) })
-	return merged[:max(0, min(limit, len(merged)))]
+	// Parse each timestamp once and materialize only the selected rows.
+	// Stable ordering puts existing catalog items first in a tie.
+	type candidate struct {
+		stamp time.Time
+		index int
+	}
+	order := make([]candidate, 0, len(existing)+len(rows))
+	for i, item := range existing {
+		order = append(order, candidate{activity(item), i})
+	}
+	for i := range rows {
+		stamp, _ := time.Parse(time.RFC3339Nano, rows[i].UpdatedAt)
+		order = append(order, candidate{stamp, len(existing) + i})
+	}
+	slices.SortStableFunc(order, func(a, b candidate) int { return b.stamp.Compare(a.stamp) })
+	merged := make([]any, 0, limit)
+	for _, item := range order[:limit] {
+		if item.index < len(existing) {
+			merged = append(merged, existing[item.index])
+		} else {
+			merged = append(merged, summary(rows[item.index-len(existing)]))
+		}
+	}
+	return merged
 }
 
 func (manager *Manager) SessionCommands(ctx context.Context, id string) ([]protocol.Command, error) {

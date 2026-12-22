@@ -108,42 +108,14 @@ func (c *Client) noteViewingChild(childSessionID, parentSessionID string) {
 // viewingChildCap bounds the parent/child table (FIFO eviction above).
 const viewingChildCap = 4096
 
-// trimUnwatched replaces the body of events belonging to sessions no browser
-// page displays with a seq-only placeholder, in place, so per-host seq stays
-// gapless and the FE's ordered delivery is untouched. The FE rebuilds an
-// unwatched session from host history on switch.
-//
-// Which types carry a conversation body is decided by acp-hub/wire/events
-// (trimmable:true); control rails and terminals stay unfiltered so a page
-// switching in finds the session consistent.
-//
-// It runs before the event enters the uplink log, so what a later replay sends
-// is the placeholder, not the payload nobody asked for.
-func (c *Client) trimUnwatched(evs []capri.Event) {
-	for _, ev := range evs {
-		t, _ := ev["type"].(string)
-		if t == "subagent_spawned" {
-			// Register the relation even when the spawn itself is kept: the
-			// child's later events must follow the parent's watch state.
-			c.noteSpawnEvent(ev)
-		}
-		if !events.Trimmable(t) {
-			continue
-		}
-		sid := eventSessionID(ev)
-		if !c.viewingFiltered(sid) {
-			continue
-		}
-		seq := ev["seq"]
-		for k := range ev {
-			delete(ev, k)
-		}
-		ev["type"] = "trimmed"
-		ev["sessionId"] = sid
-		if seq != nil {
-			ev["seq"] = seq
-		}
+// Only conversation bodies can be replaced by a placeholder. Record
+// spawns even when the parent event itself is kept.
+func (c *Client) shouldTrim(ev capri.Event) bool {
+	kind, _ := ev["type"].(string)
+	if kind == "subagent_spawned" {
+		c.noteSpawnEvent(ev)
 	}
+	return events.Trimmable(kind) && c.viewingFiltered(eventSessionID(ev))
 }
 
 // noteSpawnEvent records a subagent_spawned event's parent/child relation

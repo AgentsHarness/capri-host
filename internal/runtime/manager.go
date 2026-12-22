@@ -49,7 +49,7 @@ type Manager struct {
 	archiveAccess  time.Time
 	archiveChecked time.Time
 	activityReads  sync.Map // activityKey -> *activityRead
-	residents      sync.Map // *session -> struct{}, only while a peer is attached
+	residents      sync.Map // *session -> public ID, while opening or attached
 	idleChanged    chan struct{}
 }
 
@@ -66,7 +66,7 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 		discover: cfg.Discover, preferred: cfg.Preferred}
 	registry := newRegistry(cfg.Preferred, drivers)
 	manager.registry.Store(registry)
-	manager.sessions = manager.initialSessions(registry.drivers)
+	manager.sessions = manager.initialSessions(registry, registry.drivers)
 	return manager
 }
 
@@ -100,6 +100,19 @@ func (manager *Manager) all() []*session {
 	return out
 }
 
+// A newly created peer can be attached before its record is committed.
+// Expose only sessions registered under the same ID, including a restored
+// session that is waiting for user input inside Open.
+func (manager *Manager) liveSessions(yield func(*session) bool) {
+	manager.residents.Range(func(key, value any) bool {
+		current := key.(*session)
+		if registered, _ := manager.lookup(value.(string)); registered != current {
+			return true
+		}
+		return yield(current)
+	})
+}
+
 // AgentProcesses returns a fresh PID → runtime name map. Multiple sessions
 // may share one process, and some drivers do not run a local process at all.
 func (manager *Manager) AgentProcesses() map[int]string {
@@ -109,7 +122,7 @@ func (manager *Manager) AgentProcesses() map[int]string {
 			maps.Copy(agents, processes.AgentProcesses())
 		}
 	}
-	for _, current := range manager.all() {
+	for current := range manager.liveSessions {
 		current.mu.Lock()
 		peer, ok := current.peer.(interface{ AgentPID() int })
 		kind := current.record.Runtime
@@ -121,6 +134,28 @@ func (manager *Manager) AgentProcesses() map[int]string {
 		}
 	}
 	return agents
+}
+
+func (manager *Manager) HostSummary() protocol.HostSummary {
+	registry := manager.registry.Load()
+	host := manager.hostStatus()
+	out := protocol.HostSummary{HostID: host.HostID, HostName: host.HostName, Ready: registry.hasPeerDriver}
+	for _, store := range registry.stores {
+		s := protocol.Summarize(store)
+		out.Ready = out.Ready || s.Ready
+		out.Busy = out.Busy || s.Busy
+		out.PendingCount += s.PendingCount
+		if s.Booting && store.Info().ID == registry.defaultID {
+			out.Booting = true
+		}
+	}
+	for current := range manager.liveSessions {
+		current.mu.Lock()
+		out.PendingCount += len(current.pending)
+		out.Busy = out.Busy || current.peer != nil && current.busyLocked()
+		current.mu.Unlock()
+	}
+	return out
 }
 
 func (manager *Manager) Snapshot() capri.Status {
@@ -153,7 +188,7 @@ func (manager *Manager) Snapshot() capri.Status {
 	if registry.defaultID == "" {
 		status.BootError = "未找到可用的 Agent，请配置运行时路径"
 	}
-	for _, current := range manager.all() {
+	for current := range manager.liveSessions {
 		row, pending, resident := current.snapshot()
 		// A driver may request input during Open, before its peer is attached.
 		status.PendingRequests = append(status.PendingRequests, pending...)
@@ -431,12 +466,17 @@ func (manager *Manager) ListSessions(ctx context.Context, options ...capri.ListS
 }
 
 func (manager *Manager) list(cwd string) []capri.SessionState {
+	sessions := manager.all()
 	var rows []capri.SessionState
-	for _, current := range manager.all() {
-		state, _, _ := current.snapshot()
-		if cwd == "" || state.Cwd == cwd {
-			rows = append(rows, state)
+	if cwd == "" {
+		rows = make([]capri.SessionState, 0, len(sessions))
+	}
+	for _, current := range sessions {
+		current.mu.Lock()
+		if cwd == "" || current.record.Cwd == cwd {
+			rows = append(rows, current.stateLocked())
 		}
+		current.mu.Unlock()
 	}
 	sort.Slice(rows, func(left, right int) bool { return rows[left].LastActiveAt > rows[right].LastActiveAt })
 	return rows
@@ -614,7 +654,7 @@ func (manager *Manager) Shutdown() {
 	group.Wait()
 }
 
-func (manager *Manager) initialSessions(drivers map[string]protocol.Driver) map[string]*session {
+func (manager *Manager) initialSessions(registry *driverRegistry, drivers map[string]protocol.Driver) map[string]*session {
 	sessions := make(map[string]*session)
 	for kind, driver := range drivers {
 		native, ok := driver.(protocol.NativeHistory)
@@ -631,7 +671,7 @@ func (manager *Manager) initialSessions(drivers map[string]protocol.Driver) map[
 				continue
 			}
 			if sessions[record.ID] == nil {
-				sessions[record.ID] = manager.sessionFor(driver, record)
+				sessions[record.ID] = manager.sessionFor(registry, record)
 			}
 		}
 	}
@@ -657,7 +697,7 @@ func (manager *Manager) initialSessions(drivers map[string]protocol.Driver) map[
 					continue
 				}
 			}
-			sessions[record.ID] = manager.sessionFor(driver, record)
+			sessions[record.ID] = manager.sessionFor(registry, record)
 		}
 	}
 	return sessions

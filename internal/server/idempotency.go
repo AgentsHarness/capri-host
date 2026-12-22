@@ -16,6 +16,12 @@ import (
 type promptWorkKey struct{}
 type promptWork struct{ run func() error }
 
+// The middleware already owns a complete copy for fingerprinting. Handlers
+// can consume that buffer directly, or read it as a normal request body.
+type bufferedBody struct{ *bytes.Buffer }
+
+func (*bufferedBody) Close() error { return nil }
+
 const (
 	idemHeaderKey    = "Idempotency-Key"
 	idemHeaderScope  = "Idempotency-Scope"
@@ -80,7 +86,6 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 				return
 			}
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
 		isPrompt := r.URL.Path == capri.PromptPath
 		res := s.idem.beginRequest(r, scope, key, body)
 		switch res.lookup {
@@ -119,6 +124,7 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 			return
 		}
 
+		r.Body = &bufferedBody{bytes.NewBuffer(body)}
 		// 透过请求日志等 ResponseWriter 包装层把后台任务交回幂等中间件。
 		var work promptWork
 		if isPrompt {
@@ -332,8 +338,9 @@ func (rw *idemResponseWriter) result() (status int, body []byte, ctype string, r
 	if rw.overflow {
 		return rw.status, nil, ctype, false
 	}
-	body = append([]byte(nil), rw.buf.Bytes()...)
-	return rw.status, body, ctype, true
+	// The handler has returned. flush only reads the buffer and the store
+	// takes its own copy when committing the response.
+	return rw.status, rw.buf.Bytes(), ctype, true
 }
 
 // flush 把缓存中尚未写出的部分写给客户端。

@@ -25,6 +25,22 @@ type SessionCatalog interface {
 	ListSessions(ctx context.Context, opts ...capri.ListSessionsOpts) (sessions []any, nextCursor string, meta map[string]any, err error)
 }
 
+// HostSummary is the live state used by probes and Hub heartbeats.
+type HostSummary struct {
+	HostID, HostName     string
+	Ready, Busy, Booting bool
+	PendingCount         int
+}
+
+func Summarize(source interface{ Snapshot() capri.Status }) HostSummary {
+	if provider, ok := source.(interface{ HostSummary() HostSummary }); ok {
+		return provider.HostSummary()
+	}
+	s := source.Snapshot()
+	return HostSummary{HostID: s.HostID, HostName: s.HostName, Ready: s.Ready, Busy: s.Busy,
+		Booting: s.Booting, PendingCount: len(s.PendingRequests)}
+}
+
 // SessionStore is optional. These drivers publish their own events and own the
 // lifetime of peers borrowed through Open. Other drivers only need Driver + Peer.
 type SessionStore interface {

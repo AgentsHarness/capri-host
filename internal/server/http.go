@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -112,9 +111,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func readJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(r.Body, 5<<20))
-	if err != nil {
-		return err
+	const limit = 5 << 20
+	var body []byte
+	if cached, ok := r.Body.(*bufferedBody); ok {
+		body = cached.Next(limit)
+	} else {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, limit))
+		if err != nil {
+			return err
+		}
 	}
 	if len(body) == 0 {
 		return nil
@@ -181,7 +187,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			// (hostId, seq) 与 hub 中继推回的同源事件去重（双连接时
 			// 本地 SSE 与 /ws/fe 各来一份）。不改 bridge 共享 map ——
 			// hub-client 与 SSE 订阅同一事件，改 map 会污染上传路径。
-			// 与 hub 的 stripFullUpdate 对齐：去掉大体积 fullUpdate，
+			// 与 Hub 上行对齐：去掉大体积 fullUpdate，
 			// 避免撑爆 SSE 帧与 Subscribe 缓冲导致 Broadcast drop。
 			out := make(map[string]any, len(ev)+1)
 			for k, v := range ev {
@@ -217,15 +223,21 @@ func writeSSEFrame(w http.ResponseWriter, flusher http.Flusher, rc *http.Respons
 		// httptest); ignore ErrNotSupported and write without one.
 		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
 	}
-	var err error
 	if data == nil {
-		// Comment frame (ticker ping); `%s` of nil would print "<nil>".
-		_, err = fmt.Fprintf(w, ": ping\n\n")
+		if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+			return false
+		}
 	} else {
-		_, err = fmt.Fprintf(w, "data: %s\n\n", data)
-	}
-	if err != nil {
-		return false
+		// Write the marshalled event directly to net/http's buffered writer.
+		if _, err := io.WriteString(w, "data: "); err != nil {
+			return false
+		}
+		if _, err := w.Write(data); err != nil {
+			return false
+		}
+		if _, err := io.WriteString(w, "\n\n"); err != nil {
+			return false
+		}
 	}
 	flusher.Flush()
 	return true

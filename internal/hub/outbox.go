@@ -94,26 +94,19 @@ func (o *outbox) prepareEpoch(lastSeq func() uint64) (base uint64, reanchored bo
 // head is a duplicate (the bus never reuses one); a gap means the event bus
 // dropped something upstream, so the missing seqs are logged as placeholders
 // and the run stays contiguous.
-func (o *outbox) appendEvent(raw []byte) error {
-	var head struct {
-		Seq uint64 `json:"seq"`
-	}
-	if err := json.Unmarshal(raw, &head); err != nil || head.Seq == 0 {
-		return nil // the bus stamps every event; one without a seq is not ours
-	}
-
+func (o *outbox) appendEvent(seq uint64, raw []byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.gapPending {
 		return errOutboxGap
 	}
 	next := o.snd.Next()
-	if head.Seq <= next {
+	if seq <= next {
 		return nil
 	}
-	if head.Seq-next > maxGapFill {
+	if seq-next > maxGapFill {
 		o.gapPending = true
-		o.noteGapLocked(next, head.Seq)
+		o.noteGapLocked(next, seq)
 		return errOutboxGap
 	}
 	if len(raw)+frameEnvelopeOverhead > o.maxFrame {
@@ -123,15 +116,15 @@ func (o *outbox) appendEvent(raw []byte) error {
 			SessionID string `json:"sessionId"`
 		}
 		_ = json.Unmarshal(raw, &meta)
-		log.Printf("[hub-client] 单条事件 %d 字节超过单帧上限 %d，改为占位 seq=%d", len(raw), o.maxFrame, head.Seq)
-		raw = wire.TrimmedEvent(meta.SessionID, head.Seq)
+		log.Printf("[hub-client] 单条事件 %d 字节超过单帧上限 %d，改为占位 seq=%d", len(raw), o.maxFrame, seq)
+		raw = wire.TrimmedEvent(meta.SessionID, seq)
 	}
-	for seq := next + 1; seq < head.Seq; seq++ {
-		if err := o.snd.AppendAt(seq, wire.TrimmedEvent("", seq)); err != nil {
+	for missing := next + 1; missing < seq; missing++ {
+		if err := o.snd.AppendAt(missing, wire.TrimmedEvent("", missing)); err != nil {
 			return err
 		}
 	}
-	if err := o.snd.AppendAt(head.Seq, raw); err != nil {
+	if err := o.snd.AppendAt(seq, raw); err != nil {
 		return err
 	}
 	return o.enforceLocked()
@@ -226,17 +219,32 @@ func (o *outbox) ack(n uint64) {
 	o.snd.Ack(n)
 }
 
-// entriesAfter returns the unacked entries above seq, in order.
-func (o *outbox) entriesAfter(seq uint64) []wire.Entry {
+// The log is contiguous (including trimmed placeholders). Skip the sent
+// prefix by index and copy only the payload references for this frame.
+// Payloads are immutable, so encoding can proceed after releasing the lock.
+func (o *outbox) frameAfter(seq uint64) (wire.Frame, int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	var out []wire.Entry
-	for _, e := range o.snd.Entries() {
-		if e.Seq > seq {
-			out = append(out, e)
-		}
+	if seq >= o.snd.Next() || o.snd.Len() == 0 {
+		return wire.Frame{}, o.maxFrame
 	}
-	return out
+	remaining := min(uint64(o.snd.Len()), o.snd.Next()-seq)
+	first := o.snd.Len() - int(remaining)
+	frame := wire.Frame{
+		V: wire.ProtocolVersion, Type: wire.TypeEvents,
+		Seq:    o.snd.Next() - remaining + 1,
+		Events: make([]json.RawMessage, 0, min(remaining, 32)),
+	}
+	size := frameEnvelopeOverhead
+	for i := first; i < o.snd.Len(); i++ {
+		e, _ := o.snd.EntryAt(i)
+		size += len(e.Payload) + 1
+		if i > first && size > o.maxFrame {
+			break
+		}
+		frame.Events = append(frame.Events, e.Payload)
+	}
+	return frame, o.maxFrame
 }
 
 func (o *outbox) setPaused(paused bool) {
@@ -313,10 +321,4 @@ func (o *outbox) bytes() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.snd.Bytes()
-}
-
-func (o *outbox) frameLimit() int {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.maxFrame
 }

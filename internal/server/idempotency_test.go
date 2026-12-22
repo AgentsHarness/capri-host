@@ -468,6 +468,33 @@ func TestIdempotencyEviction(t *testing.T) {
 	}
 }
 
+func TestIdempotencyExpiryFollowsCompletionOrder(t *testing.T) {
+	_, st := newIdemTestServer(t, "")
+	st.maxEntries = 3
+	now := time.Now()
+	st.now = func() time.Time { return now }
+	begin := func(key string) idemResult { return st.begin("h1", "direct", key, "fp") }
+	slow := begin("slow").entry
+	fast := begin("fast").entry
+	running := begin("running").entry
+	st.finish(fast, http.StatusOK, []byte("fast"), "text/plain", true)
+	now = now.Add(st.ttl / 2)
+	st.finish(slow, http.StatusOK, []byte("slow"), "text/plain", true)
+	now = now.Add(st.ttl / 2)
+	if got := begin("new"); got.lookup != idemOwner {
+		t.Fatal("expired entry did not free a slot")
+	}
+	if got := begin("slow"); got.lookup != idemReplay || string(got.body) != "slow" {
+		t.Fatal("evicted the first admitted request before its result expired")
+	}
+	if got := begin("running"); got.lookup != idemWait || got.entry != running {
+		t.Fatal("evicted a running request")
+	}
+	if st.entries[fast.key] != nil || st.bytes != len("slow") || st.order.Len() != st.maxEntries {
+		t.Fatal("expired entry still counted")
+	}
+}
+
 func TestIdempotencyRunningEntryIsNotEvicted(t *testing.T) {
 	s, st := newIdemTestServer(t, "")
 	st.maxEntries = 1

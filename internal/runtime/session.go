@@ -76,16 +76,14 @@ type session struct {
 }
 
 func (manager *Manager) newSession(record Record) *session {
-	return manager.sessionFor(manager.registry.Load().drivers[record.Runtime], record)
+	return manager.sessionFor(manager.registry.Load(), record)
 }
 
-func (manager *Manager) sessionFor(driver protocol.Driver, record Record) *session {
+func (manager *Manager) sessionFor(registry *driverRegistry, record Record) *session {
+	driver := registry.drivers[record.Runtime]
 	native, _ := driver.(protocol.NativeHistory)
 	current := &session{manager: manager, driver: driver, record: record, nativeHistory: native,
-		op:      make(operationLock, 1),
-		hosted:  queueCapabilities(driver)[capri.HostQueue],
-		genRate: genrate.New(),
-		seen:    map[string]bool{}, pending: map[string]dialog{}}
+		op: make(operationLock, 1), hosted: registry.hostQueues[record.Runtime]}
 	if _, ok := driver.(protocol.SessionArchive); ok && !record.NativeReplay {
 		_, err := os.Lstat(current.path(".jsonl"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -96,21 +94,28 @@ func (manager *Manager) sessionFor(driver protocol.Driver, record Record) *sessi
 	return current
 }
 
-func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool) {
-	current.mu.Lock()
-	defer current.mu.Unlock()
+func (current *session) busyLocked() bool {
+	return current.active != nil || !current.compactAt.IsZero()
+}
+
+func (current *session) stateLocked() capri.SessionState {
 	record := current.record
-	state := capri.SessionState{SessionID: record.ID, RuntimeID: record.Runtime, Cwd: record.Cwd, Title: cmp.Or(record.Title, current.preview),
+	return capri.SessionState{SessionID: record.ID, RuntimeID: record.Runtime, Cwd: record.Cwd, Title: cmp.Or(record.Title, current.preview),
 		LastTurnAt: current.lastTurnAt, LastTurnFailed: current.lastTurnFailed, LastPromptID: current.lastPromptID, LastAction: current.lastAction,
 		RuntimeMode: current.restoredModeLocked(),
 		Context:     record.Context, CurrentModelID: record.Model, ReasoningEffort: record.Effort,
 		CreatedAt: record.Created, LastActiveAt: max(record.Updated, current.lastActionAt), UpdatedAt: time.UnixMilli(record.Updated).UTC().Format(time.RFC3339Nano),
-		Compacting: current.manual != nil && !current.compactAt.IsZero(), Busy: current.active != nil || !current.compactAt.IsZero(), AwaitingInput: len(current.pending) > 0}
+		Compacting: current.manual != nil && !current.compactAt.IsZero(), Busy: current.busyLocked(), AwaitingInput: len(current.pending) > 0}
+}
+
+func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool) {
+	current.mu.Lock()
+	defer current.mu.Unlock()
 	var pending []capri.PendingReq
 	for _, item := range current.pending {
 		pending = append(pending, item.wire)
 	}
-	return state, pending, current.peer != nil
+	return current.stateLocked(), pending, current.peer != nil
 }
 
 func (current *session) open(ctx context.Context) error {
@@ -129,6 +134,13 @@ func (current *session) openWithPreset(ctx context.Context, agentPreset string) 
 	if current.peer != nil {
 		current.mu.Unlock()
 		return nil
+	}
+	// Most discovered sessions never open. Initialize live state before
+	// Open can deliver callbacks, preserving prompt IDs across reopens.
+	if current.seen == nil {
+		current.seen = make(map[string]bool)
+		current.pending = make(map[string]dialog)
+		current.genRate = genrate.New()
 	}
 	current.generation++
 	current.dialogIDs = nil
@@ -151,6 +163,7 @@ func (current *session) openWithPreset(ctx context.Context, agentPreset string) 
 	}
 	options := record.options()
 	options.AgentPreset = agentPreset
+	current.manager.residents.Store(current, record.ID)
 	peer, result, err := driver.Open(deadline, options, sink)
 	// A new Codex thread lives only in app-server until its first write.
 	// Recreate a lost draft only on that specific rejection, never on a
@@ -188,6 +201,7 @@ func (current *session) openWithPreset(ctx context.Context, agentPreset string) 
 		}
 	}
 	if err != nil {
+		current.manager.residents.Delete(current)
 		current.generation++
 		current.clearPending()
 		current.mu.Unlock()
@@ -205,7 +219,6 @@ func (current *session) openWithPreset(ctx context.Context, agentPreset string) 
 		current.publish(capri.Event{"type": "models_update", "params": map[string]any{"currentModelId": current.record.Model, "reasoningEffort": current.record.Effort}})
 	}
 	current.refreshNativeSize()
-	current.manager.residents.Store(current, struct{}{})
 	current.mu.Unlock()
 	go func() {
 		select {
@@ -260,6 +273,10 @@ func (current *session) publish(event capri.Event) {
 }
 
 func promptText(prompt protocol.Prompt) string {
+	if len(prompt.Blocks) == 1 {
+		text, _ := prompt.Blocks[0]["text"].(string)
+		return text
+	}
 	var parts []string
 	for _, block := range prompt.Blocks {
 		if text, _ := block["text"].(string); text != "" {
@@ -285,8 +302,7 @@ func (current *session) begin(prompt protocol.Prompt) {
 	current.started = time.Now().UnixMilli()
 	current.record.Updated = current.started
 	if current.record.Title == "" && current.preview == "" {
-		title := []rune(strings.TrimSpace(promptText(prompt)))
-		current.preview = cmp.Or(string(title[:min(70, len(title))]), "图片")
+		current.preview = cmp.Or(protocol.PromptPreview(promptText(prompt), 70), "图片")
 		if current.nativeHistory == nil {
 			current.record.Title = current.preview
 		}
@@ -312,10 +328,12 @@ func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
 	steer := prompt.Behavior == capri.Steer
 	// The interjection ID identifies the whole message. Keep the original
 	// block boundaries in history, but publish one live text event per ID.
-	if text := promptText(prompt); steer && text != "" {
-		current.publish(capri.Event{"type": "session_interjection", "params": map[string]any{
-			"sessionId": current.record.ID, "interjectionId": prompt.ID, "text": text,
-		}})
+	if steer {
+		if text := promptText(prompt); text != "" {
+			current.publish(capri.Event{"type": "session_interjection", "params": map[string]any{
+				"sessionId": current.record.ID, "interjectionId": prompt.ID, "text": text,
+			}})
+		}
 	}
 	for _, block := range prompt.Blocks {
 		update := map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any(block)}

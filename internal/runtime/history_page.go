@@ -3,8 +3,8 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-host/internal/timeline"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -38,8 +38,7 @@ func (idx *replayIndex) recordPrompt(row map[string]any, seq int) {
 	id, _ := meta["promptId"].(string)
 	block, _ := update["content"].(map[string]any)
 	text, _ := block["text"].(string)
-	snippet := []rune(strings.TrimSpace(text))
-	preview := string(snippet[:min(len(snippet), 120)])
+	preview := protocol.PromptPreview(text, 120)
 	idx.prompts = append(idx.prompts, promptMarker{seq, id, preview})
 }
 

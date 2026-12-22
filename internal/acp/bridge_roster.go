@@ -229,6 +229,32 @@ func (b *Bridge) readySnapshotLocked(row *SessionState) session.ReadySnapshot {
 	return out
 }
 
+func (b *Bridge) readyLocked() bool {
+	return b.ready || b.bootOK || (b.standby && !b.booting && b.bootError == "")
+}
+
+// Settle stale observed turns just like Snapshot, without copying models,
+// permission prompts or the sorted roster into each heartbeat.
+func (b *Bridge) HostSummary() protocol.HostSummary {
+	b.clientReqMu.Lock()
+	defer b.clientReqMu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.settleTurnsLocked(time.Now().UnixMilli())
+	out := protocol.HostSummary{HostID: b.hostID, HostName: b.hostName, Ready: b.readyLocked(), Booting: b.booting}
+	b.clientReqs.Range(func(_, _ any) bool {
+		out.PendingCount++
+		return true
+	})
+	for _, s := range b.sessions {
+		if s.Busy {
+			out.Busy = true
+			break
+		}
+	}
+	return out
+}
+
 func (b *Bridge) Snapshot() Status {
 	b.clientReqMu.Lock()
 	defer b.clientReqMu.Unlock()
@@ -278,7 +304,7 @@ func (b *Bridge) Snapshot() Status {
 			// Ready 表示可用。首次启动前和空闲停机后均能接收请求并按需启动。
 			// b.ready 只在会话建立/加载后置位，boot 完成但一台会话都没有时
 			// 恒为 false——只报它会让空机在客户端一直停在「连接中/启动中」。
-			Ready:           b.ready || b.bootOK || (b.standby && !b.booting && b.bootError == ""),
+			Ready:           b.readyLocked(),
 			Busy:            busy,
 			Booting:         b.booting,
 			ReadySnapshot:   b.readySnapshotLocked(act),

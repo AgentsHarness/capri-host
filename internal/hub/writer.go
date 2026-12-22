@@ -1,8 +1,6 @@
 package hub
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -142,11 +140,15 @@ func (w *writer) eventsPending() bool {
 // sendEvents writes the next contiguous run above the sent watermark as one
 // events frame.
 func (w *writer) sendEvents() bool {
-	entries := w.s.up.entriesAfter(w.sent.Load())
-	if len(entries) == 0 {
+	frame, limit := w.s.up.frameAfter(w.sent.Load())
+	if len(frame.Events) == 0 {
 		return false
 	}
-	payload, _, last, err := w.buildEvents(entries)
+	frame.Ack = w.s.downAck.Load()
+	payload, err := wire.Encode(frame)
+	if err == nil && len(payload) > limit {
+		err = fmt.Errorf("events frame %d bytes over maxFrame %d", len(payload), limit)
+	}
 	if err != nil {
 		w.fail(wire.CloseUnreadable, err)
 		return true
@@ -156,7 +158,7 @@ func (w *writer) sendEvents() bool {
 		w.fail(reasonOfError(err), err)
 		return true
 	}
-	w.sent.Store(last)
+	w.raiseSent(frame.Seq + uint64(len(frame.Events)-1))
 	select {
 	case w.progress <- struct{}{}:
 	default:
@@ -209,45 +211,6 @@ func (w *writer) writeFrame(payload []byte) error {
 		}
 	}
 	return nil
-}
-
-// buildEvents packs a contiguous prefix of entries into one frame under the
-// hub's maxFrame and reports how many entries it consumed. The frame's seq is
-// its first event, so the hub accepts the run one event at a time and its
-// watermark keeps per-event meaning.
-func (w *writer) buildEvents(entries []wire.Entry) ([]byte, int, uint64, error) {
-	limit := w.s.up.frameLimit()
-	raws := make([]json.RawMessage, 0, len(entries))
-	size := 64
-	var last uint64
-	for _, e := range entries {
-		if len(raws) > 0 && size+len(e.Payload)+1 > limit {
-			break
-		}
-		raws = append(raws, e.Payload)
-		size += len(e.Payload) + 1
-		last = e.Seq
-	}
-	if len(raws) == 0 {
-		return nil, 0, 0, errors.New("events frame would be empty")
-	}
-	f := wire.Frame{
-		V:      wire.ProtocolVersion,
-		Type:   wire.TypeEvents,
-		Seq:    entries[0].Seq,
-		Ack:    w.s.downAck.Load(),
-		Events: raws,
-	}
-	payload, err := wire.Encode(f)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	if len(payload) > limit {
-		// A single event that does not fit must have been clamped by the
-		// outbox; anything else here is a bug worth failing loudly on.
-		return nil, 0, 0, fmt.Errorf("events frame %d bytes over maxFrame %d", len(payload), limit)
-	}
-	return payload, len(raws), last, nil
 }
 
 // flushControl writes the latest pending control frame, if any. It is called

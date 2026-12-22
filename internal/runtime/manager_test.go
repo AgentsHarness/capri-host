@@ -71,6 +71,39 @@ func sendForTest(test *testing.T, manager *Manager, id, pid string) {
 	}
 }
 
+type askingOpenDriver struct {
+	*testDriver
+	checkPending func()
+}
+
+func (driver *askingOpenDriver) Open(_ context.Context, _ protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
+	sink.Ask(protocol.Interaction{Kind: protocol.Input, AllowInput: true}, func(protocol.Answer) error { return nil })
+	driver.checkPending()
+	return nil, protocol.OpenResult{}, protocol.ErrConflict
+}
+
+func TestPendingInteractionDuringOpen(t *testing.T) {
+	dir := t.TempDir()
+	driver := &askingOpenDriver{testDriver: &testDriver{kind: "pi"}}
+	m := newTestManager(dir, driver)
+	defer m.Shutdown()
+	current := m.newSession(Record{ID: "pi_stored", Runtime: "pi", Cwd: dir})
+	m.sessions["pi_stored"] = current
+	driver.checkPending = func() {
+		status := m.Snapshot()
+		summary := m.HostSummary()
+		if len(status.Roster) != 0 || len(status.PendingRequests) != 1 || summary.PendingCount != 1 || summary.Busy || !summary.Ready {
+			t.Fatalf("opening session: roster=%d pending=%d summary=%+v", len(status.Roster), len(status.PendingRequests), summary)
+		}
+	}
+	if err := current.open(t.Context()); !errors.Is(err, protocol.ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, found := m.residents.Load(current); found || m.HostSummary().PendingCount != 0 || len(m.Snapshot().PendingRequests) != 0 {
+		t.Fatal("failed open left a resident session or pending interaction")
+	}
+}
+
 func TestRuntimeRoutingAndEventSequence(test *testing.T) {
 	dir := test.TempDir()
 	piDriver, other := &testDriver{kind: "pi"}, &testDriver{kind: "dsh"}
@@ -96,6 +129,9 @@ func TestRuntimeRoutingAndEventSequence(test *testing.T) {
 	piDriver.get(first).emit(protocol.Event{Type: "chunk", Text: "pi"})
 	other.get(second).emit(protocol.Event{Type: "chunk", Text: "dsh"})
 	manager.CancelWithMeta(first, nil)
+	if summary := manager.HostSummary(); !summary.Busy || !summary.Ready || summary.HostID != "host" {
+		test.Fatalf("second turn should still be active: %+v", summary)
+	}
 	if manager.SessionStateOf(first).Busy || !manager.SessionStateOf(second).Busy {
 		test.Fatal("cancel crossed sessions")
 	}
@@ -267,6 +303,27 @@ func TestRuntimeConcurrentCreates(test *testing.T) {
 	group.Wait()
 	if len(manager.all()) != 12 {
 		test.Fatal("lost sessions")
+	}
+}
+
+func TestRecentSessionRowsRankUpdatesBeforeActivity(t *testing.T) {
+	var sessions []*session
+	for _, stamp := range []int64{1, 9, 5, 3, 10, 2, 7, 8, 9} {
+		sessions = append(sessions, &session{record: Record{Updated: stamp}})
+	}
+	sessions[0].lastActionAt = 99
+	sessions[8].lastActionAt = 20
+	for _, limit := range []int{-1, 0, 1, 2, 3, 4, 8, 9, 100} {
+		rows := recentSessionRows(sessions, limit)
+		want := []int64{10, 20, 9, 8, 7, 5, 3, 2, 99}
+		if len(rows) != max(0, min(limit, len(want))) {
+			t.Fatalf("limit %d: got %d rows", limit, len(rows))
+		}
+		for i, row := range rows {
+			if row.LastActiveAt != want[i] {
+				t.Fatalf("limit %d row %d: got activity %d, want %d", limit, i, row.LastActiveAt, want[i])
+			}
+		}
 	}
 }
 

@@ -8,16 +8,19 @@ import (
 )
 
 type driverRegistry struct {
-	defaultID  string
-	drivers    map[string]protocol.Driver
-	stores     []protocol.SessionStore
-	opaque     protocol.OpaqueSessionStore
-	extensions map[string]extensionSet
-	archives   map[string]protocol.SessionArchive
+	defaultID     string
+	hasPeerDriver bool // an available runtime that can open a peer on demand
+	hostQueues    map[string]bool
+	drivers       map[string]protocol.Driver
+	stores        []protocol.SessionStore
+	opaque        protocol.OpaqueSessionStore
+	extensions    map[string]extensionSet
+	archives      map[string]protocol.SessionArchive
 }
 
 func newRegistry(preference string, drivers []protocol.Driver) *driverRegistry {
 	registry := &driverRegistry{
+		hostQueues: make(map[string]bool),
 		drivers:    make(map[string]protocol.Driver),
 		archives:   make(map[string]protocol.SessionArchive),
 		extensions: make(map[string]extensionSet),
@@ -43,6 +46,10 @@ func newRegistry(preference string, drivers []protocol.Driver) *driverRegistry {
 				}
 				registry.opaque = opaque
 			}
+		} else {
+			registry.hasPeerDriver = true
+			// Queue ownership is shared by every indexed record of this driver.
+			registry.hostQueues[info.ID] = usesHostQueue(info.Capabilities)
 		}
 		if registry.defaultID == "" || info.ID < registry.defaultID {
 			registry.defaultID = info.ID
@@ -85,7 +92,7 @@ func (manager *Manager) RefreshRuntimes() {
 		drivers = append(drivers, driver)
 	}
 	next := newRegistry(manager.preferred, drivers)
-	sessions := manager.initialSessions(added)
+	sessions := manager.initialSessions(next, added)
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	if manager.closed {

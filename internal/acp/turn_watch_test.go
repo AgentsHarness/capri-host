@@ -358,8 +358,10 @@ func TestStaleObservedTurnExpires(t *testing.T) {
 	b.turns["s4"] = &observedTurn{open: false, seenAt: stale}
 	b.mu.Unlock()
 
+	if state := b.HostSummary(); !state.Busy {
+		t.Fatal("heartbeat lost sessions awaiting input or a prompt reply")
+	}
 	b.mu.Lock()
-	b.settleTurnsLocked(time.Now().UnixMilli())
 	_, keepsTurn := b.turns["s4"]
 	st1 := b.sessions["s1"]
 	st2 := b.sessions["s2"]

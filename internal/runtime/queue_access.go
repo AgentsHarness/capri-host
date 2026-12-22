@@ -8,6 +8,10 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+func usesHostQueue(caps map[string]bool) bool {
+	return caps[capri.HostQueue] && (caps[capri.FollowUp] || caps[capri.Steer])
+}
+
 // A plain Peer may consume its own busy inputs through Start and Dequeue.
 // Only hosted follow-ups can be mutated here. Native queue notification
 // capabilities belong exclusively to the backend that owns the session.
@@ -17,7 +21,7 @@ func setQueueCapabilities(driver protocol.Driver, available bool, caps map[strin
 	native := store && controls
 	caps[capri.FollowUp] = available && caps[capri.FollowUp]
 	caps[capri.Steer] = available && caps[capri.Steer]
-	caps[capri.HostQueue] = !store && (caps[capri.FollowUp] || caps[capri.Steer]) && caps[capri.HostQueue]
+	caps[capri.HostQueue] = !store && usesHostQueue(caps)
 	for _, key := range []string{capri.QueueEdit, capri.QueueRemove, capri.QueueReorder, capri.QueueInterject} {
 		caps[key] = (native || caps[capri.HostQueue]) && caps[capri.FollowUp] && caps[key]
 	}

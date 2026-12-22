@@ -1,10 +1,12 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -85,12 +87,63 @@ type workspaceCatalog interface {
 	WorkspaceSummaries(context.Context, *int) (any, error)
 }
 
+// Shortlist by the same update time used when merging catalogs. Last activity
+// breaks ties as it does in list. Bound the working set to two pages, so a
+// small limit doesn't require formatting and sorting every indexed session.
+func recentSessionRows(sessions []*session, limit int) []capri.SessionState {
+	limit = min(limit, len(sessions))
+	if limit <= 0 {
+		return nil
+	}
+	type candidate struct {
+		updated int64
+		state   capri.SessionState
+	}
+	page := make([]candidate, 0, min(2*limit, len(sessions)))
+	newestFirst := func(a, b candidate) int {
+		if a.updated != b.updated {
+			return cmp.Compare(b.updated, a.updated)
+		}
+		return cmp.Compare(b.state.LastActiveAt, a.state.LastActiveAt)
+	}
+	var cutoff *candidate
+	for _, current := range sessions {
+		current.mu.Lock()
+		updated := current.record.Updated
+		if cutoff == nil || updated > cutoff.updated || updated == cutoff.updated && current.lastActionAt > cutoff.state.LastActiveAt {
+			page = append(page, candidate{updated, current.stateLocked()})
+		}
+		current.mu.Unlock()
+		if len(page) == cap(page) {
+			slices.SortFunc(page, newestFirst)
+			page = page[:limit]
+			cutoff = &page[limit-1]
+		}
+	}
+	if len(page) > limit {
+		slices.SortFunc(page, newestFirst)
+	}
+	rows := make([]capri.SessionState, limit)
+	for i := range rows {
+		rows[i] = page[i].state
+	}
+	return rows
+}
+
 // WorkspaceSummaries combines independently owned catalogs with indexed rows.
 func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any, error) {
 	registry := manager.registry.Load()
 	manager.refreshArchives(ctx)
-	rows := manager.list("")
-	single := len(registry.stores) == 1 && len(rows) == 0
+	var rows []capri.SessionState
+	single := len(registry.stores) == 1
+	if limit == nil {
+		rows = manager.list("")
+		single = single && len(rows) == 0
+	} else {
+		sessions := manager.all()
+		rows = recentSessionRows(sessions, *limit)
+		single = single && len(sessions) == 0
+	}
 	var envelope map[string]any
 	payload := map[string]any{}
 	var recent []any
@@ -98,15 +151,16 @@ func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any
 	for _, store := range registry.stores {
 		catalog, ok := store.(workspaceCatalog)
 		if !ok {
+			kind := store.Info().ID
 			for _, row := range store.Snapshot().Roster {
-				row.RuntimeID = store.Info().ID
+				row.RuntimeID = kind
 				rows = append(rows, row.SessionState)
 			}
 			continue
 		}
 		base, err := catalog.WorkspaceSummaries(ctx, limit)
 		if err != nil {
-			if single || store.Snapshot().Ready {
+			if single || protocol.Summarize(store).Ready {
 				return nil, err
 			}
 			continue

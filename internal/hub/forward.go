@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -21,28 +22,19 @@ import (
 func (c *Client) forwardLoop(ctx context.Context, bridge bridgeSource) {
 	ch, unsub := bridge.Subscribe()
 	defer unsub()
-	batch := make([]capri.Event, 0, 32)
+	const batchSize = 32
+	const maxDelay = 50 * time.Millisecond
+	batch := make([]capri.Event, 0, batchSize)
+	start := time.Now()
+	timer := time.NewTimer(maxDelay)
+	timer.Stop()
+	defer timer.Stop()
 	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		// No chunk/thought text merge on the hub path: dual-path FE dedupes
-		// by (hostId,seq); merging would keep the first seq and concatenate
-		// text, so local SSE "a","b","c" (seq 1,2,3) would collide with hub
-		// seq1 "abc". Batching (50ms / 32) still packs multiple events into
-		// one frame — that is not text merge.
-		evs := batch
-		batch = make([]capri.Event, 0, 32)
-		// Trim BEFORE the log so a later replay sends the same placeholders
-		// instead of resurrecting payloads for sessions nobody is watching.
-		c.trimUnwatched(evs)
+		// Keep each bus seq intact for dual-path deduplication. Filter at
+		// flush time so a change of audience applies to the whole batch.
 		var overflow error
-		for _, ev := range evs {
-			raw, err := json.Marshal(ev)
-			if err != nil {
-				continue
-			}
-			if err := c.out.appendEvent(raw); err != nil {
+		for _, ev := range batch {
+			if err := c.logEvent(ev); err != nil {
 				// The critical tail no longer fits. Keep logging the rest of
 				// the batch — abandoning it would drop a turn terminal that
 				// lands behind the overflow point, and the next append would
@@ -53,24 +45,22 @@ func (c *Client) forwardLoop(ctx context.Context, bridge bridgeSource) {
 				}
 			}
 		}
+		clear(batch)
+		batch = batch[:0]
 		if overflow != nil && c.endSession(wire.CloseOverflow, overflow) {
 			log.Printf("[hub-client] %v", overflow)
 		}
 		c.signal()
 	}
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-ch:
-			// Clone first: bridge.Broadcast hands the same map to every
-			// subscriber (local SSE + hub forwardLoop). Mutating the shared
-			// Event (stripFullUpdate) races with handleSSE's json.Marshal
-			// and can crash the process with concurrent map write.
-			ev = cloneEvent(ev)
-			stripFullUpdate(ev)
+		case ev, ok := <-ch:
+			if !ok {
+				flush()
+				return
+			}
 			// Host registry fields only change on these transitions —
 			// mirror them to the hub right away (a heartbeat) instead of
 			// waiting for the next keepalive. client_request_resolved is here
@@ -80,26 +70,48 @@ func (c *Client) forwardLoop(ctx context.Context, bridge bridgeSource) {
 			case "busy", "sessions_changed", "client_request", "client_request_resolved", "error":
 				c.notifyStatus()
 			}
+			if len(batch) == 0 {
+				// Preserve the batching cadence without waking up when idle.
+				timer.Reset(maxDelay - time.Since(start)%maxDelay)
+			}
 			batch = append(batch, ev)
-			if len(batch) >= 32 {
+			if len(batch) == batchSize {
+				timer.Stop()
 				flush()
 			}
-		case <-ticker.C:
+		case <-timer.C:
 			flush()
 		}
 	}
 }
 
-func cloneEvent(ev capri.Event) capri.Event {
-	out := make(capri.Event, len(ev))
-	for k, v := range ev {
-		out[k] = v
+func (c *Client) logEvent(ev capri.Event) error {
+	// The event bus stamps uint64. Avoid decoding the entire JSON event a
+	// second time just to extract its sequence number.
+	seq, ok := ev["seq"].(uint64)
+	if !ok {
+		raw, err := json.Marshal(ev["seq"])
+		if err != nil || json.Unmarshal(raw, &seq) != nil {
+			return nil
+		}
 	}
-	return out
-}
-
-func stripFullUpdate(ev capri.Event) {
-	delete(ev, "fullUpdate")
+	if seq == 0 {
+		return nil
+	}
+	if c.shouldTrim(ev) {
+		return c.out.appendEvent(seq, wire.TrimmedEvent(eventSessionID(ev), seq))
+	}
+	// Local SSE subscribers share the event map. Copy only when stripping
+	// a legacy fullUpdate, and never mutate a shared event in place.
+	if _, found := ev["fullUpdate"]; found {
+		ev = maps.Clone(ev)
+		delete(ev, "fullUpdate")
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return nil
+	}
+	return c.out.appendEvent(seq, raw)
 }
 
 // ── local HTTP surface ────────────────────────────────────────────────

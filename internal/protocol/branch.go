@@ -72,6 +72,21 @@ type BranchResult struct {
 
 // BranchPreview bounds picker text and labels. Fork returns the full prompt.
 func BranchPreview(text string) string {
-	preview := []rune(strings.TrimSpace(text))
-	return string(preview[:min(len(preview), 180)])
+	return PromptPreview(text, 180)
+}
+
+// PromptPreview copies at most limit runes, so a short label neither
+// converts a whole paste to runes nor keeps its backing string alive.
+func PromptPreview(text string, limit int) string {
+	text = strings.TrimSpace(text)
+	var preview strings.Builder
+	preview.Grow(min(len(text), max(0, limit)))
+	for _, r := range text {
+		if limit <= 0 {
+			break
+		}
+		preview.WriteRune(r)
+		limit--
+	}
+	return preview.String()
 }

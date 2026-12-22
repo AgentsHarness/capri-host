@@ -1,6 +1,7 @@
 package server
 
 import (
+	"container/list"
 	"log"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ const (
 // 压缩日志和淘汰缓存时都必须保留 started。
 type idemEntry struct {
 	key        idemKey
+	position   *list.Element
 	FP         string
 	State      idemState
 	Status     int
@@ -93,7 +95,8 @@ type idemStore struct {
 
 	mu      sync.Mutex
 	entries map[idemKey]*idemEntry
-	order   []idemKey
+	order   list.List // FIFO of *idemEntry, including running requests
+	oldest  time.Time // lower bound on the completion time of settled entries
 	bytes   int
 
 	ttl              time.Duration
@@ -211,8 +214,7 @@ func (s *idemStore) begin(hostID, scope, key, fp string) idemResult {
 		}
 	}
 	e := &idemEntry{key: k, FP: fp, State: idemRunning, At: now, Done: make(chan struct{})}
-	s.entries[k] = e
-	s.order = append(s.order, k)
+	s.putLocked(e)
 	return idemResult{lookup: idemOwner, entry: e}
 }
 
@@ -254,13 +256,14 @@ func (s *idemStore) finish(e *idemEntry, status int, body []byte, ctype string, 
 	e.CType = ctype
 	e.Replayable = replayable
 	e.At = s.nowTime()
+	s.noteSettledLocked(e.At)
 	s.bytes += len(e.Body)
 	rec := idemRecord{
 		V: idemJournalVersion, HostID: e.key.HostID, Scope: e.key.Scope, Key: e.key.Key, FP: e.FP,
 		State: idemJournalDone, Status: status, CType: ctype,
 		BodyOmitted: !replayable, At: e.At,
 	}
-	if replayable {
+	if replayable && s.journal != nil && !s.journalBroken {
 		rec.Body = encodeIdemBody(e.Body)
 	}
 	// done 必须与状态变更同处一个临界区：compact 的 snapshot+rewrite
@@ -306,6 +309,7 @@ func (s *idemStore) markUnknown(e *idemEntry) {
 	}
 	e.State = idemUnknown
 	e.At = s.nowTime()
+	s.noteSettledLocked(e.At)
 	rec := idemRecord{
 		V: idemJournalVersion, HostID: e.key.HostID, Scope: e.key.Scope, Key: e.key.Key, FP: e.FP,
 		State: idemJournalUnknown, At: e.At,
@@ -369,13 +373,29 @@ func (s *idemStore) waitWithContext(ctxDone <-chan struct{}, e *idemEntry) idemR
 	}
 }
 
+// Completion order can differ from admission order. An eviction may leave
+// the bound early, in which case the next scan simply refreshes it.
+func (s *idemStore) noteSettledLocked(at time.Time) {
+	if s.oldest.IsZero() || at.Before(s.oldest) {
+		s.oldest = at
+	}
+}
+
 // pruneLocked 丢弃过期的 settled entry；running 一律保留。
 func (s *idemStore) pruneLocked(now time.Time) {
+	if s.oldest.IsZero() || now.Sub(s.oldest) < s.ttl {
+		return
+	}
+	s.oldest = time.Time{}
 	for _, e := range s.entries {
-		if e.State == idemRunning || now.Sub(e.At) < s.ttl {
+		if e.State == idemRunning {
 			continue
 		}
-		s.dropEntryLocked(e)
+		if now.Sub(e.At) >= s.ttl {
+			s.dropEntryLocked(e)
+		} else {
+			s.noteSettledLocked(e.At)
+		}
 	}
 }
 
@@ -456,16 +476,11 @@ func (s *idemStore) makeRoomLocked() bool {
 }
 
 func (s *idemStore) evictOneLocked() bool {
-	for i, k := range s.order {
-		e, ok := s.entries[k]
-		if !ok {
-			s.order = append(s.order[:i], s.order[i+1:]...)
-			return true
-		}
+	for elem := s.order.Front(); elem != nil; elem = elem.Next() {
+		e := elem.Value.(*idemEntry)
 		if e.State == idemRunning {
 			continue
 		}
-		s.order = append(s.order[:i], s.order[i+1:]...)
 		s.dropEntryLocked(e)
 		return true
 	}
@@ -477,16 +492,12 @@ func (s *idemStore) dropEntryLocked(e *idemEntry) {
 		return
 	}
 	delete(s.entries, e.key)
+	s.order.Remove(e.position)
+	e.position = nil
 	if e.State == idemDone {
 		s.bytes -= len(e.Body)
 		if s.bytes < 0 {
 			s.bytes = 0
-		}
-	}
-	for i, k := range s.order {
-		if k == e.key {
-			s.order = append(s.order[:i], s.order[i+1:]...)
-			break
 		}
 	}
 }
@@ -543,7 +554,10 @@ func (s *idemStore) putLocked(e *idemEntry) {
 		s.dropEntryLocked(old)
 	}
 	s.entries[e.key] = e
-	s.order = append(s.order, e.key)
+	e.position = s.order.PushBack(e)
+	if e.State != idemRunning {
+		s.noteSettledLocked(e.At)
+	}
 	if e.State == idemDone {
 		s.bytes += len(e.Body)
 	}

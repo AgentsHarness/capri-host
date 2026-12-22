@@ -70,8 +70,7 @@ func codexRoot(thread object) bool {
 func (driver *Driver) discovered(id, cwd, name, preview string, created, updated int64) protocol.DiscoveredSession {
 	title := strings.TrimSpace(name)
 	if title == "" {
-		text := []rune(strings.Join(strings.Fields(preview), " "))
-		title = string(text[:min(len(text), 120)])
+		title = protocol.PromptPreview(strings.Join(strings.Fields(preview), " "), 120)
 	}
 	return protocol.DiscoveredSession{
 		HistorySource: protocol.HistorySource{ID: driver.ArchiveID(id), NativeID: id, Cwd: filepath.Clean(cwd)},

@@ -18,6 +18,7 @@ func TestAgentProcesses(t *testing.T) {
 		current := host.newSession(Record{ID: id, Runtime: kind})
 		current.peer = processPeer{&testPeer{done: make(chan struct{})}, pid}
 		host.sessions[id] = current
+		host.residents.Store(current, id)
 	}
 	add("a", "codex", 42)
 	add("b", "codex", 42)

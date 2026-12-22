@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/AgentsHarness/capri-host/internal/buildinfo"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -41,7 +42,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // cwd / sessionId / roster），塞进启动关键路径既慢又漏信息。
 func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	mode, hubURL := s.deployment()
-	out := map[string]any{"ok": true, "hostId": s.bridge.Snapshot().HostID, "mode": mode, "version": buildinfo.EffectiveVersion()}
+	out := map[string]any{"ok": true, "hostId": protocol.Summarize(s.bridge).HostID, "mode": mode, "version": buildinfo.EffectiveVersion()}
 	if hubURL != "" {
 		out["hubUrl"] = hubURL
 	}
@@ -55,7 +56,7 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 // 打开的内嵌页（浏览器手里还没有 host 那把）会永远升不了 hub。
 func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
 	// Local mode: single host (this process). Multi-host comes via Hub.
-	snap := s.bridge.Snapshot()
+	snap := protocol.Summarize(s.bridge)
 	mode, hubURL := s.deployment()
 	out := map[string]any{
 		"hosts": []map[string]any{

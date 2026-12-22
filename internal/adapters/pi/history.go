@@ -88,8 +88,7 @@ func (Driver) Describe(source protocol.HistorySource) (protocol.DiscoveredSessio
 		for _, part := range stdio.List(message["content"]) {
 			body += stdio.Text(stdio.Map(part)["text"])
 		}
-		title := []rune(strings.TrimSpace(body))
-		row.Title = string(title[:min(70, len(title))])
+		row.Title = protocol.PromptPreview(body, 70)
 		if row.Title == "" {
 			row.Title = "图片"
 		}
