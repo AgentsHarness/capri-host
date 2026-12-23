@@ -88,10 +88,11 @@ func TestCodexNativeStorage(t *testing.T) {
 {"type":"response_item","payload":{"type":"message","text":"private"}}
 {"type":"event_msg","payload":{"type":"item_completed","started_at_ms":15000,"completed_at_ms":15500,"item":{"id":"r","type":"Reasoning","summary_text":["summary"]}}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"id":"m1","type":"UserMessage","content":[{"type":"text","text":"hello"}]}}}
+{"type":"session_meta","payload":{"id":"main","cwd":%q,"source":"vscode"}}
 {"type":"event_msg","payload":{"type":"agent_message","message":"fallback"}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"id":"m2","type":"AgentMessage","content":[{"type":"Text","text":"fallback"}]}}}
 {"type":"event_msg","payload":{"type":"task_complete","completed_at":15,"duration_ms":750}}
-{"type":`, home)
+{"type":`, home, home)
 	archiveFile(t, path+".zst", compressedFixture(t, log))
 	if raw := readFixture(t, d, "hello"); strings.Count(raw, "fallback") != 1 || strings.Contains(raw, "private") ||
 		!strings.Contains(raw, `"elapsed_ms":750`) ||

@@ -38,12 +38,14 @@ func TestCodexArchiveUsageByTurn(t *testing.T) {
 	row("event_msg", object{"type": "task_started", "turn_id": "one"})
 	charge("local", "one", 129)
 	snapshot(129)
+	row("session_meta", object{"id": "local", "cwd": home})
 	charge("local", "one", 129)
 	charge("local", "one", 258)
 	snapshot(258)
 	row("event_msg", object{"type": "task_complete", "turn_id": "one"})
 	row("event_msg", object{"type": "task_started", "turn_id": "old"})
 	row("turn_context", object{"turn_id": "old", "model": "legacy-model"})
+	row("session_meta", object{"id": "local", "cwd": home})
 	snapshot(258)
 	snapshot(387)
 	snapshot(387)
@@ -93,6 +95,40 @@ func TestCodexArchiveUsageByTurn(t *testing.T) {
 	codexArchiveUsage(ctx, thread, turns)
 	if turns[0]["archiveUsage"] != nil || turns[0]["archiveUsageIncomplete"] != true {
 		t.Fatal("cancelled scan retained a stale charge", turns[0])
+	}
+}
+
+func TestCodexRejectsConflictingSessionMeta(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions", "rollout-2026-12-16T08-13-00-local.jsonl")
+	thread := object{"archiveHome": home, "path": path, "id": "local", "cwd": home}
+	meta := func(id, cwd string) string {
+		row, err := json.Marshal(object{"type": "session_meta", "payload": object{"id": id, "cwd": cwd}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(row) + "\n"
+	}
+	header := meta("local", home)
+	started := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}` + "\n"
+	for name, log := range map[string]string{
+		"wrong ID":        header + started + header + meta("other", home),
+		"wrong workspace": header + started + header + meta("local", t.TempDir()),
+		"missing ID":      header + started + meta("", home),
+		"missing cwd":     header + started + meta("local", ""),
+		"late header":     started + header,
+	} {
+		t.Run(name, func(t *testing.T) {
+			archiveFile(t, path, []byte(log))
+			if _, err := codexRolloutTurns(t.Context(), thread, nil); err != protocol.ErrConflict {
+				t.Fatalf("expected replay conflict, got %v", err)
+			}
+			turns := []object{{"id": "one", "status": "interrupted"}}
+			codexArchiveUsage(t.Context(), thread, turns)
+			if turns[0]["archiveUsageIncomplete"] != true || turns[0]["archiveUsage"] != nil {
+				t.Fatalf("accepted usage from conflicting log: %v", turns)
+			}
+		})
 	}
 }
 

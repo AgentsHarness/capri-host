@@ -183,14 +183,18 @@ func (data *rolloutPayload) permission() string {
 
 func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map[string]*rolloutTurn) bool {
 	scanner := logScanner(src)
-	var header struct {
-		Type    string
-		Payload struct{ ID, Cwd string }
+	validHeader := func(line []byte) bool {
+		var header struct {
+			Type    string
+			Payload struct{ ID, Cwd string }
+		}
+		return json.Unmarshal(line, &header) == nil && header.Type == "session_meta" &&
+			matchesCodexSession(thread, header.Payload.ID, header.Payload.Cwd)
 	}
-	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &header) != nil || header.Type != "session_meta" ||
-		header.Payload.ID != thread["id"] || !protocol.SameWorkspace(header.Payload.Cwd, stdio.Text(thread["cwd"])) {
+	if !scanner.Scan() || !validHeader(scanner.Bytes()) {
 		return false
 	}
+	threadID := stdio.Text(thread["id"])
 	var active string
 	var images rolloutImages
 	var total int64
@@ -202,12 +206,18 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 			Type    string
 			Payload rolloutPayload
 		}
-		if json.Unmarshal(scanner.Bytes(), &row) != nil || row.Type == "session_meta" {
+		if json.Unmarshal(scanner.Bytes(), &row) != nil {
 			return false
+		}
+		if row.Type == "session_meta" {
+			if !validHeader(scanner.Bytes()) {
+				return false
+			}
+			continue
 		}
 		data := &row.Payload
 		if current := bills[active]; current != nil && len(current.views) > 0 &&
-			(data.ThreadID == "" || data.ThreadID == header.Payload.ID) && (data.TurnID == "" || data.TurnID == active) {
+			(data.ThreadID == "" || data.ThreadID == threadID) && (data.TurnID == "" || data.TurnID == active) {
 			images.projected(scanner.Bytes(), row.Type, data.Type, current.views)
 		}
 		bill := bills[data.TurnID]
@@ -216,7 +226,7 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 			if data.TurnID == "" {
 				bill = bills[active]
 			}
-			if bill != nil && (data.ThreadID == "" || data.ThreadID == header.Payload.ID) {
+			if bill != nil && (data.ThreadID == "" || data.ThreadID == threadID) {
 				if bill.model == "" {
 					bill.model = data.Model
 				}
@@ -226,10 +236,10 @@ func scanCodexUsage(ctx context.Context, src io.Reader, thread object, bills map
 			}
 		case "token_usage_record":
 			if bill != nil {
-				bill.addRecord(data, header.Payload.ID)
+				bill.addRecord(data, threadID)
 			}
 		case "event_msg":
-			if data.ThreadID != "" && data.ThreadID != header.Payload.ID {
+			if data.ThreadID != "" && data.ThreadID != threadID {
 				continue
 			}
 			// Older rollouts only have token_count. Count an advance once

@@ -10,6 +10,12 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
+// A rollout can repeat session_meta. Each occurrence must still belong
+// to the requested thread and workspace.
+func matchesCodexSession(thread object, id, cwd string) bool {
+	return id != "" && id == thread["id"] && protocol.SameWorkspace(cwd, stdio.Text(thread["cwd"]))
+}
+
 // Older or not-yet-projected threads have only a rollout. Follow committed
 // event_msg records, never response_item messages (which include prompts
 // injected by the runtime and would duplicate visible user messages).
@@ -40,14 +46,14 @@ func codexRolloutTurns(ctx context.Context, thread object, turns []object) ([]ob
 			return err
 		}
 		p := row.Payload
-		if !header {
-			if row.Type != "session_meta" || p["id"] != thread["id"] || !protocol.SameWorkspace(stdio.Text(p["cwd"]), stdio.Text(thread["cwd"])) {
+		if row.Type == "session_meta" {
+			if !matchesCodexSession(thread, stdio.Text(p["id"]), stdio.Text(p["cwd"])) {
 				return protocol.ErrConflict
 			}
 			header = true
 			return nil
 		}
-		if row.Type == "session_meta" {
+		if !header {
 			return protocol.ErrConflict
 		}
 		sameTurn := (p["thread_id"] == nil || p["thread_id"] == thread["id"]) &&
