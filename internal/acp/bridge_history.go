@@ -268,6 +268,10 @@ func attachStreamMeta(ev Event, params map[string]any) Event {
 				ev[key] = value
 			}
 		}
+		// Grok omits item-level thoughtId/thoughtStartMs/thoughtEndMs and stamps
+		// per-LLM-stream streamStartMs + agentTimestampMs on every thought chunk.
+		// Synthesize thought timestamps only when no explicit item identity/timing exists.
+		stampGrokThoughtMeta(ev, meta)
 		return ev
 	}
 	if agent, ok1 := asInt(meta["agentTimestampMs"]); ok1 {
@@ -431,8 +435,50 @@ func (b *Bridge) SessionUpdates(ctx context.Context, sessionID, cwd string, opts
 	// 因此不回显 projected —— FE 按 host 不支持 lite 处理。
 	if !o.Stream {
 		timeline.ApplyUpdatesDetail(&page, o)
+		stampGrokThoughtEnvelopes(page.Updates)
 	}
 	return page, nil
+}
+
+// stampGrokThoughtMeta derives thoughtStartMs/thoughtEndMs from Grok's
+// per-LLM-stream streamStartMs + agentTimestampMs when no explicit item-level
+// thoughtId or thought timestamps are present.
+func stampGrokThoughtMeta(dst, meta map[string]any) {
+	if dst == nil || meta == nil {
+		return
+	}
+	if _, hasID := meta["thoughtId"]; hasID {
+		return
+	}
+	if _, hasStart := meta["thoughtStartMs"]; hasStart {
+		return
+	}
+	if _, hasEnd := meta["thoughtEndMs"]; hasEnd {
+		return
+	}
+	if start, ok := asInt(meta["streamStartMs"]); ok && start > 0 {
+		dst["thoughtStartMs"] = start
+		if agent, ok2 := asInt(meta["agentTimestampMs"]); ok2 && agent > start {
+			dst["thoughtEndMs"] = agent
+		}
+	}
+}
+
+// stampGrokThoughtEnvelopes attaches thoughtStartMs/thoughtEndMs onto Grok
+// history agent_thought_chunk envelopes after lite coalescing so both full and
+// lite replay (and subagent views) carry explicit item timing without letting
+// the frontend guess from arbitrary runtime streamStartMs values.
+func stampGrokThoughtEnvelopes(updates []any) {
+	for _, raw := range updates {
+		env, _ := raw.(map[string]any)
+		params, _ := env[kParams].(map[string]any)
+		upd, _ := params[kUpdate].(map[string]any)
+		if upd == nil || upd[kSessionUpdate] != "agent_thought_chunk" {
+			continue
+		}
+		meta, _ := params[kMeta].(map[string]any)
+		stampGrokThoughtMeta(meta, meta)
+	}
 }
 
 // GitInfo returns the git branch/worktree state for a cwd. The branch comes

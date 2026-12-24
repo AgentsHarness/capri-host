@@ -361,6 +361,15 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 		connection.harnessSteered(params)
 	case "_capri/usage":
 		connection.harnessUsage(params)
+	case "_capri/streamDelta":
+		if text := stdio.Text(params["text"]); text != "" {
+			connection.sink.Emit(protocol.Event{
+				Type:          protocol.StreamDelta,
+				Text:          text,
+				StreamStartMs: number(params["streamStartMs"]),
+				TimestampMs:   number(params["time"]),
+			})
+		}
 	case "session/update":
 		update := stdio.Map(params["update"])
 		switch update["sessionUpdate"] {
@@ -372,7 +381,13 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 				connection.sink.Emit(protocol.Event{Type: protocol.Usage, Context: &capri.ContextUsage{Used: &n, Size: int64(size)}})
 			}
 		case "agent_message_chunk", "agent_thought_chunk":
-			event := protocol.Event{Type: protocol.Text, Text: stdio.Text(stdio.Map(update["content"])["text"])}
+			meta := stdio.Map(params["_meta"])
+			event := protocol.Event{
+				Type:          protocol.Text,
+				Text:          stdio.Text(stdio.Map(update["content"])["text"]),
+				StreamStartMs: number(meta["streamStartMs"]),
+				TimestampMs:   number(meta["agentTimestampMs"]),
+			}
 			if update["sessionUpdate"] == "agent_thought_chunk" {
 				event.Type = protocol.Thought
 				if span := stdio.Map(params["capriThought"]); span != nil {

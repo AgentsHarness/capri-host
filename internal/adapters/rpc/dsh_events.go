@@ -115,18 +115,36 @@ func dshBlocks(root *os.Root, data object, assistant *dshEvent) []any {
 
 func dshSpan(id string, index int, start, end int64) protocol.ThoughtSpan {
 	span := protocol.ThoughtSpan{ID: fmt.Sprintf("%s:reasoning:%d", id, index)}
-	if start > 0 && end > start {
-		span.StartMs, span.EndMs = start, end
+	if start > 0 {
+		span.StartMs = start
+		if end > start {
+			span.EndMs = end
+		}
 	}
 	return span
 }
 
 func dshThought(id string, index int, text string, stream []any) protocol.ThoughtSpan {
-	var start, end int64
+	var start, end, nextStart int64
 	for _, raw := range stream {
 		record := stdio.Map(raw)
 		chunk := stdio.Map(record["chunk"])
-		if record["type"] != "chunk" || chunk["index"] != float64(index) {
+		if record["type"] != "chunk" || chunk == nil {
+			continue
+		}
+		chunkIndex, ok := chunk["index"].(float64)
+		if !ok || chunkIndex != float64(int(chunkIndex)) {
+			continue
+		}
+		if chunkIndex != float64(index) {
+			// Match startsBlock in harness_stream.mjs even when the
+			// provider skips block-start or defers all block-end frames.
+			switch chunk["type"] {
+			case "block-start", "reasoning-delta", "text-delta", "tool-call-delta":
+				if ts := number(record["time"]); start > 0 && end == 0 && nextStart == 0 && ts > start {
+					nextStart = ts
+				}
+			}
 			continue
 		}
 		switch chunk["type"] {
@@ -135,6 +153,10 @@ func dshThought(id string, index int, text string, stream []any) protocol.Though
 				return dshSpan(id, index, 0, 0)
 			}
 			start = number(record["time"])
+		case "reasoning-delta":
+			if start == 0 {
+				start = number(record["time"])
+			}
 		case "block-end":
 			block := stdio.Map(chunk["block"])
 			if start <= 0 || end != 0 || block["type"] != "reasoning" || block["text"] != text {
@@ -142,6 +164,12 @@ func dshThought(id string, index int, text string, stream []any) protocol.Though
 			}
 			end = number(record["time"])
 		}
+	}
+	if start <= 0 || end <= start {
+		return dshSpan(id, index, 0, 0)
+	}
+	if nextStart > start && nextStart < end {
+		end = nextStart
 	}
 	return dshSpan(id, index, start, end)
 }

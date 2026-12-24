@@ -3,6 +3,7 @@ package pi
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -113,6 +114,113 @@ func TestThinkingBlocksLiveAndNativeHistory(t *testing.T) {
 	if first["thoughtId"] != "a" || first["thoughtStartMs"] != int64(5100) || first["thoughtEndMs"] != int64(5400) ||
 		second["thoughtId"] != "msg:thinking:1" || second["thoughtStartMs"] != nil || second["thoughtEndMs"] != nil {
 		t.Fatal(first, second)
+	}
+}
+
+func TestPiMissingThinkingEnd(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for the Pi extension fixture")
+	}
+	const fixture = `
+if (!process.features.typescript) process.exit(77)
+const { trackThoughts } = await import('./extension/thoughts.ts')
+const hooks = {}
+trackThoughts({ on: (name, fn) => { hooks[name] = fn } })
+let now = 1000
+Date.now = () => now
+const frames = []
+for (const next of ['text_start', 'toolcall_delta', 'message_end']) {
+  const message = { role: 'assistant', timestamp: 1000, content: [{ type: 'thinking', thinking: 'a' }] }
+  const update = (type, contentIndex, delta) => {
+    const frame = { type: 'message_update', message, assistantMessageEvent: { type, contentIndex, delta } }
+    hooks.message_update(frame)
+    frames.push(frame)
+  }
+  now = 1000
+  hooks.message_start()
+  frames.push({ type: 'message_start', message })
+  update('thinking_delta', 0, 'a')
+  now = 2000
+  if (next !== 'message_end') {
+    update(next, 1, next === 'toolcall_delta' ? 'args' : undefined)
+    now = 9000
+    if (next === 'text_start') {
+      update('text_delta', 1, 'answer')
+      update('thinking_end', 0)
+    }
+  }
+  frames.push({ type: 'message_end', ...hooks.message_end({ message }) })
+}
+console.log(JSON.stringify(frames))
+`
+	output, err := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", fixture).Output()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 77 {
+		t.Skip("Node.js lacks native TypeScript support")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frames []object
+	if err := json.Unmarshal(output, &frames); err != nil {
+		t.Fatal(err)
+	}
+	var events []protocol.Event
+	p := peer{sink: protocol.Sink{Emit: func(e protocol.Event) { events = append(events, e) }}}
+	var messages int
+	for _, frame := range frames {
+		p.receive(nil, frame)
+		if frame["type"] != "message_end" {
+			continue
+		}
+		message := frame["message"].(object)
+		history := thoughtSpan(message["capriThoughtSpans"].(object)["0"].(object))
+		if history.StartMs != 1000 || history.EndMs != 2000 || history.ID == "" {
+			t.Fatalf("incorrect saved span: %+v", history)
+		}
+		if len(events) < 2 || events[0].Text != "a" || events[1].Type != protocol.Thought ||
+			events[1].Thought != history || events[1].Text != "" {
+			t.Fatalf("live completion did not match history: %+v", events)
+		}
+		events = events[2:]
+		if messages < 2 {
+			want := []protocol.Kind{protocol.Text, protocol.StreamDelta}[messages]
+			if len(events) != 1 || events[0].Type != want {
+				t.Fatalf("expected just %s after completion, got %+v", want, events)
+			}
+		} else if len(events) != 0 {
+			t.Fatalf("duplicate completion: %+v", events)
+		}
+		messages++
+		events = nil
+	}
+	if messages != 3 {
+		t.Fatal(messages)
+	}
+}
+
+func TestPiStreamStartAndToolCallDelta(t *testing.T) {
+	var events []protocol.Event
+	p := &peer{sink: protocol.Sink{Emit: func(event protocol.Event) { events = append(events, event) }}}
+	p.receive(nil, object{"type": "message_start", "message": object{"role": "assistant", "timestamp": 5000.0}})
+	p.receive(nil, object{"type": "message_update", "assistantMessageEvent": object{"type": "thinking_delta", "delta": "hmm", "capriThought": object{"id": "t1", "startMs": 5050.0}}})
+	p.receive(nil, object{"type": "message_update", "assistantMessageEvent": object{"type": "toolcall_delta", "delta": `{"path":"a.go"}`}})
+	p.receive(nil, object{"type": "message_update", "assistantMessageEvent": object{"type": "text_delta", "delta": "done"}})
+	p.receive(nil, object{"type": "message_end", "message": object{"role": "assistant", "stopReason": "stop"}})
+	if len(events) != 3 {
+		t.Fatalf("events = %+v, want 3", events)
+	}
+	if events[0].Type != protocol.Thought || events[0].StreamStartMs != 5000 {
+		t.Fatalf("event[0] = %+v", events[0])
+	}
+	if events[1].Type != protocol.StreamDelta || events[1].Text != `{"path":"a.go"}` || events[1].StreamStartMs != 5000 {
+		t.Fatalf("event[1] = %+v", events[1])
+	}
+	if events[2].Type != protocol.Text || events[2].StreamStartMs != 5000 {
+		t.Fatalf("event[2] = %+v", events[2])
+	}
+	if p.streamStartMs != 0 {
+		t.Fatalf("streamStartMs = %d after message_end, want 0", p.streamStartMs)
 	}
 }
 

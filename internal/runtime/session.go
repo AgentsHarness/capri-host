@@ -396,8 +396,25 @@ func (current *session) completeTurn(reason, message string) {
 }
 
 func (current *session) resetGenRate() {
-	if current.genRate.Reset() {
+	if current.genRate != nil && current.genRate.Reset() {
 		current.publish(capri.Event{"type": "gen_rate", "active": false})
+	}
+}
+
+func (current *session) observeGenRate(event protocol.Event, now int64) {
+	if event.Text == "" || current.genRate == nil {
+		return
+	}
+	ts := now
+	agentClock := false
+	if event.TimestampMs > 0 {
+		ts = event.TimestampMs
+		agentClock = true
+	} else if event.StreamStartMs > 0 {
+		agentClock = true
+	}
+	if rate, ok := current.genRate.Observe(event.Text, ts, agentClock, event.StreamStartMs); ok {
+		current.publish(capri.Event{"type": "gen_rate", "active": true, "rate": rate})
 	}
 }
 
@@ -548,14 +565,14 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		live := capri.Event{"type": string(event.Type), "text": event.Text, "streamStartMs": current.started}
 		event.Thought.Attach(live)
 		current.publish(live)
-		// started is the turn start, including tool waits. Only the gaps
-		// between received chunks measure streaming for these drivers.
-		if rate, ok := current.genRate.Observe(event.Text, current.lastActionAt, false, 0); ok {
-			current.publish(capri.Event{"type": "gen_rate", "active": true, "rate": rate})
-		}
+		current.observeGenRate(event, current.lastActionAt)
 		if event.Thought.EndMs > 0 {
 			current.flush()
 		}
+	case protocol.StreamDelta:
+		now := time.Now().UnixMilli()
+		current.lastActionAt = now
+		current.observeGenRate(event, now)
 	case protocol.ToolCall, protocol.ToolUpdate:
 		current.lastAction, current.lastActionAt = string(event.Type), time.Now().UnixMilli()
 		current.flush()

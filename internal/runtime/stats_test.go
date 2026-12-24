@@ -63,6 +63,46 @@ func TestCodexGenerationRates(t *testing.T) {
 	})
 }
 
+func TestRuntimeStreamStartAndToolDeltaGenRates(t *testing.T) {
+	dir := t.TempDir()
+	driver := &testDriver{kind: "dsh"}
+	m := newTestManager(dir, driver)
+	defer m.Shutdown()
+	id := createForTest(t, m, driver.kind, dir)
+	sendForTest(t, m, id, "write file")
+	events, unsubscribe := m.Subscribe()
+	defer unsubscribe()
+	emit := driver.get(id).emit
+
+	// Single chunk arriving >=500ms after streamStartMs publishes immediately
+	// with the first chunk included in the numerator (matching Grok).
+	emit(protocol.Event{Type: protocol.Thought, Text: "1234567890", StreamStartMs: 1000, TimestampMs: 1500})
+	// Tool-call argument delta continues updating gen_rate without emitting a scrollback chunk.
+	emit(protocol.Event{Type: protocol.StreamDelta, Text: "abcdefghij", StreamStartMs: 1000, TimestampMs: 2000})
+	emit(protocol.Event{Type: protocol.ToolCall, Tool: &protocol.Tool{ID: "call-1", Title: "write"}})
+	emit(protocol.Event{Type: protocol.Done})
+
+	var rates []any
+	var chunks int
+	for ev := range events {
+		if ev["type"] == "done" {
+			break
+		}
+		if ev["type"] == "chunk" {
+			chunks++
+		}
+		if ev["type"] == "gen_rate" {
+			rates = append(rates, ev["rate"])
+		}
+	}
+	if chunks != 0 {
+		t.Fatalf("StreamDelta leaked %d scrollback chunk(s)", chunks)
+	}
+	if len(rates) != 3 || rates[0] != 20.0 || rates[1] != 20.0 || rates[2] != nil {
+		t.Fatalf("rates = %v, want [20 20 <nil>]", rates)
+	}
+}
+
 func TestCapriMetricsWithoutNativeStats(t *testing.T) {
 	dir := t.TempDir()
 	driver := &testDriver{kind: "example"}

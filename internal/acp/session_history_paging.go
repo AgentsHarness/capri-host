@@ -216,6 +216,7 @@ func (b *Bridge) localUpdatesPage(sessionID, cwd string, opts SessionUpdatesOpts
 	if opts.Detail == DetailLite {
 		timeline.FinishLitePage(&page)
 	}
+	stampGrokThoughtEnvelopes(page.Updates)
 	return page, nil
 }
 

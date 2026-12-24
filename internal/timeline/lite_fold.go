@@ -337,8 +337,26 @@ func sameThought(prev any, meta map[string]any) bool {
 	prior, _ := params[kMeta].(map[string]any)
 	prevID, _ := prior["thoughtId"].(string)
 	id, _ := meta["thoughtId"].(string)
-	return prevID == id && liteAsInt(prior["thoughtStartMs"]) == liteAsInt(meta["thoughtStartMs"]) &&
-		liteAsInt(prior["thoughtEndMs"]) == liteAsInt(meta["thoughtEndMs"])
+	if prevID != id {
+		return false
+	}
+	if prevID == "" && liteAsInt64(prior["streamStartMs"]) != liteAsInt64(meta["streamStartMs"]) {
+		return false
+	}
+	return liteAsInt64(prior["thoughtStartMs"]) == liteAsInt64(meta["thoughtStartMs"]) &&
+		liteAsInt64(prior["thoughtEndMs"]) == liteAsInt64(meta["thoughtEndMs"])
+}
+
+func liteAsInt64(v any) int64 {
+	switch n := v.(type) {
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	}
+	return 0
 }
 
 func liteMergeTool(dstRaw any, srcEnv map[string]any) {
@@ -411,13 +429,20 @@ func liteMergeMeta(dst, src map[string]any) {
 }
 
 func liteMergeThought(dstRaw any, srcEnv map[string]any) {
-	_, _, dstUpd, _, ok := liteUpdOf(dstRaw)
+	_, dstParams, dstUpd, _, ok := liteUpdOf(dstRaw)
 	if !ok || dstUpd == nil {
 		return
 	}
-	_, _, srcUpd, _, ok := liteUpdOf(srcEnv)
+	_, srcParams, srcUpd, _, ok := liteUpdOf(srcEnv)
 	if !ok {
 		return
+	}
+	if dm, dok := dstParams[kMeta].(map[string]any); dok && dm != nil {
+		if sm, sok := srcParams[kMeta].(map[string]any); sok && sm != nil {
+			if srcTs := liteAsInt64(sm["agentTimestampMs"]); srcTs > liteAsInt64(dm["agentTimestampMs"]) {
+				dm["agentTimestampMs"] = sm["agentTimestampMs"]
+			}
+		}
 	}
 	extra := 0
 	if sm, ok := srcUpd[kMeta].(map[string]any); ok {

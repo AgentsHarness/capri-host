@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -49,6 +50,8 @@ type peer struct {
 	sink             protocol.Sink
 	userStarted      bool
 	lastUser         bool
+	streamStartMs    int64
+	pendingThoughtID string
 	batchMode        atomic.Bool
 	streaming        atomic.Bool
 	retrying         atomic.Bool
@@ -288,6 +291,17 @@ func thoughtSpan(raw object) protocol.ThoughtSpan {
 	return span
 }
 
+// A provider can skip thinking_end. Only complete a block that actually
+// streamed and hasn't already been closed by an earlier update.
+func (connection *peer) finishPendingThought(raw object) {
+	span := thoughtSpan(raw)
+	if span.ID == "" || span.ID != connection.pendingThoughtID || span.EndMs == 0 {
+		return
+	}
+	connection.pendingThoughtID = ""
+	connection.sink.Emit(protocol.Event{Type: protocol.Thought, Thought: span, StreamStartMs: connection.streamStartMs})
+}
+
 func (connection *peer) receive(client *stdio.Client, frame object) {
 	emit := connection.sink.Emit
 	message := stdio.Map(frame["message"])
@@ -325,15 +339,28 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 				emit(protocol.Event{Type: protocol.Dequeue, Steered: deliveredBlocks(message), BatchMember: connection.lastUser})
 			}
 			connection.userStarted = true
+		} else if message["role"] == "assistant" {
+			connection.pendingThoughtID = ""
+			connection.streamStartMs = cmp.Or(count(message["timestamp"]), time.Now().UnixMilli())
 		}
 		connection.lastUser = message["role"] == "user"
 	case "message_update":
 		delta := stdio.Map(frame["assistantMessageEvent"])
+		if end := stdio.Map(delta["capriThoughtEnd"]); end != nil {
+			connection.finishPendingThought(end)
+		}
 		text := stdio.Text(delta["delta"])
 		switch delta["type"] {
+		case "start", "thinking_start", "text_start", "toolcall_start":
+			if connection.streamStartMs == 0 {
+				connection.streamStartMs = time.Now().UnixMilli()
+			}
 		case "text_delta":
 			if text != "" {
-				emit(protocol.Event{Type: protocol.Text, Text: text})
+				if connection.streamStartMs == 0 {
+					connection.streamStartMs = time.Now().UnixMilli()
+				}
+				emit(protocol.Event{Type: protocol.Text, Text: text, StreamStartMs: connection.streamStartMs})
 			}
 		case "thinking_delta", "thinking_end":
 			raw := stdio.Map(delta["capriThought"])
@@ -344,11 +371,35 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 			if delta["type"] == "thinking_end" && raw != nil && raw["streamed"] != true {
 				text = stdio.Text(delta["content"])
 			}
+			if connection.streamStartMs == 0 && text != "" {
+				connection.streamStartMs = cmp.Or(span.StartMs, time.Now().UnixMilli())
+			}
 			if text != "" || raw["streamed"] == true && span.ID != "" && span.EndMs > 0 {
-				emit(protocol.Event{Type: protocol.Thought, Text: text, Thought: span})
+				if delta["type"] == "thinking_delta" {
+					connection.pendingThoughtID = span.ID
+				} else if span.ID == connection.pendingThoughtID {
+					connection.pendingThoughtID = ""
+				}
+				emit(protocol.Event{Type: protocol.Thought, Text: text, Thought: span, StreamStartMs: connection.streamStartMs})
+			}
+		case "toolcall_delta":
+			if text != "" {
+				if connection.streamStartMs == 0 {
+					connection.streamStartMs = time.Now().UnixMilli()
+				}
+				emit(protocol.Event{Type: protocol.StreamDelta, Text: text, StreamStartMs: connection.streamStartMs})
 			}
 		}
 	case "message_end":
+		if message["role"] == "assistant" {
+			if connection.pendingThoughtID != "" {
+				for _, raw := range stdio.Map(message["capriThoughtSpans"]) {
+					connection.finishPendingThought(stdio.Map(raw))
+				}
+				connection.pendingThoughtID = ""
+			}
+			connection.streamStartMs = 0
+		}
 		if (message["role"] == "assistant" || message["role"] == "toolResult") && stdio.Map(message["usage"]) != nil {
 			// An ID identifies one message. Equal token counts alone do not.
 			if id := stdio.Text(message["id"]); id != "" {
@@ -382,6 +433,9 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 	case "compaction_start", "compaction_end", "auto_compaction_start", "auto_compaction_end":
 		emit(compactionEvent(frame))
 	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+		if frame["type"] == "tool_execution_start" {
+			connection.streamStartMs = 0
+		}
 		if event := connection.tools.event(frame, time.Now()); event.Tool != nil {
 			emit(event)
 		}
@@ -389,6 +443,8 @@ func (connection *peer) receive(client *stdio.Client, frame object) {
 		connection.retrying.Store(false)
 		connection.streaming.Store(false)
 		connection.lastUser = false
+		connection.streamStartMs = 0
+		connection.pendingThoughtID = ""
 		clear(connection.tools.active)
 		clear(connection.seenUsage)
 		event := connection.outcome

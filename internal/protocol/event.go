@@ -19,6 +19,7 @@ const (
 	SubagentFinished  Kind = "subagent_finished"
 	Text              Kind = "chunk"
 	Thought           Kind = "thought"
+	StreamDelta       Kind = "stream_delta"
 	ToolCall          Kind = "tool_call"
 	ToolUpdate        Kind = "tool_call_update"
 	Usage             Kind = "usage"
@@ -45,6 +46,8 @@ type Event struct {
 	SubagentStatus string // SubagentFinished: completed, cancelled or failed
 	TurnID         string
 	Text           string
+	StreamStartMs  int64
+	TimestampMs    int64
 	Thought        ThoughtSpan
 	Steered        []capri.ContentBlock
 	BatchMember    bool // Additional user message delivered in the same model request.

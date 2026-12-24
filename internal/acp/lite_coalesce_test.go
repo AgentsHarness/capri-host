@@ -248,3 +248,53 @@ func TestLiteThoughtCoalesceStampsMsgSeqEnd(t *testing.T) {
 		t.Errorf("thought msgSeqEnd = %d, want 4（末条 chunk 的 msgSeq）", got)
 	}
 }
+
+func TestLiteThoughtCoalesceUpdatesTimestampAndSplitsStreams(t *testing.T) {
+	const sid = "sess-grok-th"
+	big := func(r rune) string { return strings.Repeat(string(r), 300) }
+	makeThought := func(streamStart, agentTs int64, text string) string {
+		b, _ := json.Marshal(map[string]any{
+			"timestamp": agentTs / 1000,
+			"method":    "session/update",
+			"params": map[string]any{
+				"sessionId": sid,
+				"update": map[string]any{
+					"sessionUpdate": "agent_thought_chunk",
+					"content":       map[string]any{"type": "text", "text": text},
+				},
+				"_meta": map[string]any{
+					"streamStartMs":    streamStart,
+					"agentTimestampMs": agentTs,
+				},
+			},
+		})
+		return string(b)
+	}
+	page := litePageOf(t, []string{
+		makeThought(1000, 1200, big('a')), // msgSeq 0 (stream 1 start)
+		makeThought(1000, 4500, big('b')), // msgSeq 1 (stream 1 end)
+		makeThought(9000, 9800, big('c')), // msgSeq 2 (stream 2)
+	})
+	liteProjectPage(&page)
+	if len(page) != 2 {
+		t.Fatalf("coalesced count = %d, want 2 (distinct streamStartMs must not merge)", len(page))
+	}
+	meta0 := page[0].(map[string]any)["params"].(map[string]any)["_meta"].(map[string]any)
+	meta1 := page[1].(map[string]any)["params"].(map[string]any)["_meta"].(map[string]any)
+	if got := liteAsInt(meta0["agentTimestampMs"]); got != 4500 {
+		t.Fatalf("stream 1 agentTimestampMs = %d, want 4500 (last chunk wins)", got)
+	}
+	if got := liteAsInt(meta1["streamStartMs"]); got != 9000 {
+		t.Fatalf("stream 2 streamStartMs = %d, want 9000", got)
+	}
+
+	// After coalescing, stampGrokThoughtEnvelopes synthesizes thoughtStartMs/thoughtEndMs
+	// from each surviving envelope's streamStartMs + latest agentTimestampMs.
+	stampGrokThoughtEnvelopes(page)
+	if liteAsInt(meta0["thoughtStartMs"]) != 1000 || liteAsInt(meta0["thoughtEndMs"]) != 4500 {
+		t.Fatalf("stream 1 thought span = %v..%v, want 1000..4500", meta0["thoughtStartMs"], meta0["thoughtEndMs"])
+	}
+	if liteAsInt(meta1["thoughtStartMs"]) != 9000 || liteAsInt(meta1["thoughtEndMs"]) != 9800 {
+		t.Fatalf("stream 2 thought span = %v..%v, want 9000..9800", meta1["thoughtStartMs"], meta1["thoughtEndMs"])
+	}
+}

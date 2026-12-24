@@ -252,6 +252,31 @@ func TestThoughtRequiresItemTiming(t *testing.T) {
 	t.Fatal("missing thought completion")
 }
 
+func TestGrokThoughtUsesStreamStartWhenItemTimingAbsent(t *testing.T) {
+	b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
+	ch, unsub := b.Subscribe()
+	defer unsub()
+	b.handleSessionUpdate(map[string]any{
+		"sessionId": "s1",
+		"_meta": map[string]any{
+			"turnStartMs":      float64(1700000000000),
+			"streamStartMs":    float64(1700000010000),
+			"agentTimestampMs": float64(1700000012500),
+		},
+		"update": map[string]any{
+			"sessionUpdate": "agent_thought_chunk",
+			"content":       map[string]any{"type": "text", "text": "thinking"},
+		},
+	})
+	ev := <-ch
+	if ev["type"] != "thought" || ev["thoughtId"] != nil {
+		t.Fatalf("unexpected thought event: %v", ev)
+	}
+	if ev["thoughtStartMs"] != int64(1700000010000) || ev["thoughtEndMs"] != int64(1700000012500) {
+		t.Fatalf("thoughtStartMs/EndMs = %v/%v, want 1700000010000/1700000012500", ev["thoughtStartMs"], ev["thoughtEndMs"])
+	}
+}
+
 // ── session/resume ──────────────────────────────────────────────────
 
 // session/resume must mirror LoadSession: same wire params (plus

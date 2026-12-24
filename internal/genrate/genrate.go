@@ -79,6 +79,8 @@ type Segment struct {
 	// 节流（per-session，跨段保留）：上次 active:true 广播的时间戳；
 	// -1 = 从未广播过。
 	lastPublishTs int64
+	// 切换生成段不会清掉前端已显示的速率，直到显式 Reset。
+	published bool
 	// agentClock：本段当前的时间源。chunk 与段不一致时 reseed
 	// （跨时钟差值无意义）。
 	agentClock bool
@@ -91,7 +93,8 @@ func New() *Segment {
 
 // Reset 清空段状态，保留节流时间戳。返回值表示前端是否需要清除速率。
 func (s *Segment) Reset() bool {
-	active := s.lastTs >= 0 && !s.firstPending
+	active := s.published
+	s.published = false
 	s.lastTs = -1
 	s.ema = nil
 	s.firstPending = false
@@ -224,6 +227,7 @@ func (s *Segment) publish(rate float64, now int64) (float64, bool) {
 		return 0, false
 	}
 	s.lastPublishTs = now
+	s.published = true
 	return rate, true
 }
 

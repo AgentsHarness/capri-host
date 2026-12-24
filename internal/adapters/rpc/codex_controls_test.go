@@ -23,6 +23,25 @@ func TestCodexReasoningNotifications(t *testing.T) {
 	}
 }
 
+func TestCodexStreamStartAndReasoningTextDelta(t *testing.T) {
+	var events []protocol.Event
+	p := &peer{sink: protocol.Sink{Emit: func(e protocol.Event) { events = append(events, e) }}}
+	p.codexEvent("item/started", object{"turnId": "t1", "item": object{"id": "r1", "type": "reasoning"}, "startedAtMs": float64(1000)}, nil)
+	p.codexEvent("item/reasoning/textDelta", object{"turnId": "t1", "itemId": "r1", "delta": "raw"}, nil)
+	p.codexEvent("item/started", object{"turnId": "t1", "item": object{"id": "m1", "type": "agentMessage"}, "startedAtMs": float64(2500)}, nil)
+	p.codexEvent("item/agentMessage/delta", object{"turnId": "t1", "itemId": "m1", "delta": "answer"}, nil)
+	p.codexEvent("item/completed", object{"turnId": "t1", "item": object{"id": "m1", "type": "agentMessage"}, "completedAtMs": float64(3100)}, nil)
+	if len(events) != 2 {
+		t.Fatalf("events = %+v, want 2", events)
+	}
+	if events[0].Type != protocol.StreamDelta || events[0].Text != "raw" || events[0].StreamStartMs != 1000 {
+		t.Fatalf("event[0] = %+v", events[0])
+	}
+	if events[1].Type != protocol.Text || events[1].Text != "answer" || events[1].StreamStartMs != 2500 {
+		t.Fatalf("event[1] = %+v", events[1])
+	}
+}
+
 func TestCodexArchiveUnfinishedTail(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string

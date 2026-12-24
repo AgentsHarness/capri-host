@@ -27,6 +27,22 @@ func TestGenRateAgentPathBurstNoExplosion(t *testing.T) {
 	}
 }
 
+func TestResetClearsPublishedRateAfterShortStream(t *testing.T) {
+	s := New()
+	if _, ok := s.Observe("reasoning", 1600, true, 1000); !ok {
+		t.Fatal("first stream did not publish")
+	}
+	if _, ok := s.Observe("ok", 1900, true, 1800); ok {
+		t.Fatal("short answer published before the gate")
+	}
+	if !s.Reset() || s.Reset() {
+		t.Fatal("tool start must clear the previous rate exactly once")
+	}
+	if _, ok := s.Observe("throttled", 1800, true, 1100); ok || s.Reset() {
+		t.Fatal("a throttled sample must not reactivate the display")
+	}
+}
+
 // 单包段也能发布（旧 gap 口径下 102 段中 37 段是单包、整段无显示）：
 // 首包字符的生成时长 = 首包时间 − streamStart，分子分母同时含首包。
 func TestGenRateAgentPathSingleChunkPublishes(t *testing.T) {

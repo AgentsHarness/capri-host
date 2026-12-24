@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -20,6 +21,7 @@ type codexState struct {
 	noLiveReviewer bool
 	planItem       string
 	reasoning      map[codexReasoningKey]codexReasoningItem
+	streamStarts   map[codexReasoningKey]int64
 	reviewRoot     string
 	reviewStarting bool
 	completedTurn  string
@@ -336,17 +338,33 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 		connection.codexUsage(params)
 	case "item/plan/delta":
 		if delta := stdio.Text(params["delta"]); delta != "" {
+			key := codexReasoningKey{stdio.Text(params["turnId"]), stdio.Text(params["itemId"])}
 			connection.mu.Lock()
-			connection.codex.planItem = stdio.Text(params["itemId"])
+			connection.codex.planItem = key.item
+			startMs := connection.codex.streamStarts[key]
 			connection.mu.Unlock()
-			connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: delta})
+			connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: delta, StreamStartMs: startMs})
 		}
 	case "item/agentMessage/delta":
-		connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: stdio.Text(params["delta"])})
+		if delta := stdio.Text(params["delta"]); delta != "" {
+			key := codexReasoningKey{stdio.Text(params["turnId"]), stdio.Text(params["itemId"])}
+			connection.mu.Lock()
+			startMs := connection.codex.streamStarts[key]
+			connection.mu.Unlock()
+			connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: delta, StreamStartMs: startMs})
+		}
 	case "item/commandExecution/outputDelta":
 		connection.codexTerminalDelta(stdio.Text(params["itemId"]), stdio.Text(params["delta"]))
 	case "item/reasoning/summaryTextDelta":
 		connection.codexReasoning(method, params)
+	case "item/reasoning/textDelta":
+		if delta := stdio.Text(params["delta"]); delta != "" {
+			key := codexReasoningKey{stdio.Text(params["turnId"]), stdio.Text(params["itemId"])}
+			connection.mu.Lock()
+			startMs := connection.codex.reasoning[key].startMs
+			connection.mu.Unlock()
+			connection.sink.Emit(protocol.Event{Type: protocol.StreamDelta, Text: delta, StreamStartMs: startMs})
+		}
 	case "error":
 		connection.codexReviewError(params)
 	case "turn/started":
@@ -355,12 +373,35 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 		connection.mu.Lock()
 		connection.tools = nil
 		connection.codex.reasoning = nil
+		connection.codex.streamStarts = nil
 		connection.mu.Unlock()
 		connection.codexReviewTurnCompleted(stdio.Map(params["turn"]))
 	case "item/started", "item/completed":
 		item := stdio.Map(params["item"])
 		if item["type"] == "reasoning" {
 			connection.codexReasoning(method, params)
+			return true
+		}
+		if item["type"] == "agentMessage" || item["type"] == "plan" {
+			key := codexReasoningKey{stdio.Text(params["turnId"]), stdio.Text(item["id"])}
+			var startMs int64
+			connection.mu.Lock()
+			if method == "item/started" {
+				if connection.codex.streamStarts == nil {
+					connection.codex.streamStarts = make(map[codexReasoningKey]int64)
+				}
+				connection.codex.streamStarts[key] = cmp.Or(number(params["startedAtMs"]), time.Now().UnixMilli())
+			} else {
+				startMs = connection.codex.streamStarts[key]
+				delete(connection.codex.streamStarts, key)
+			}
+			streamed := item["type"] == "plan" && connection.codex.planItem != "" && connection.codex.planItem == item["id"]
+			connection.mu.Unlock()
+			if item["type"] == "plan" && method == "item/completed" {
+				if text := stdio.Text(item["text"]); !streamed && text != "" {
+					connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: text, StreamStartMs: startMs})
+				}
+			}
 			return true
 		}
 		if item["type"] == "userMessage" && method == "item/started" {
@@ -373,15 +414,6 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 		}
 		if item["type"] == "contextCompaction" {
 			connection.codexCompactionItem(method, stdio.Text(params["turnId"]))
-			return true
-		}
-		if item["type"] == "plan" && method == "item/completed" {
-			connection.mu.Lock()
-			streamed := connection.codex.planItem != "" && connection.codex.planItem == item["id"]
-			connection.mu.Unlock()
-			if text := stdio.Text(item["text"]); !streamed && text != "" {
-				connection.sink.Emit(protocol.Event{Type: protocol.Text, Text: text})
-			}
 			return true
 		}
 		connection.observeCodexItem(item, method == "item/completed")
@@ -424,10 +456,13 @@ func (connection *peer) codexReasoning(method string, params object) {
 	state := connection.codex.reasoning[key]
 	switch method {
 	case "item/started":
-		state.startMs = number(params["startedAtMs"])
+		state.startMs = cmp.Or(number(params["startedAtMs"]), time.Now().UnixMilli())
 		connection.codex.reasoning[key] = state
 	case "item/reasoning/summaryTextDelta":
 		if stdio.Text(params["delta"]) != "" {
+			if state.startMs == 0 {
+				state.startMs = time.Now().UnixMilli()
+			}
 			state.streamed = true
 			connection.codex.reasoning[key] = state
 		}
@@ -439,7 +474,11 @@ func (connection *peer) codexReasoning(method string, params object) {
 	span := protocol.ThoughtSpan{ID: id, StartMs: state.startMs}
 	text := stdio.Text(params["delta"])
 	if method == "item/completed" {
-		span.EndMs = number(params["completedAtMs"])
+		endMs := number(params["completedAtMs"])
+		if endMs == 0 && state.startMs > 0 {
+			endMs = time.Now().UnixMilli()
+		}
+		span.EndMs = endMs
 		// A streamed summary needs only a timing update. Some app-server
 		// versions deliver the summary exclusively on completion.
 		if !state.streamed {
@@ -451,6 +490,6 @@ func (connection *peer) codexReasoning(method string, params object) {
 		}
 	}
 	if text != "" || method == "item/completed" && state.streamed && id != "" {
-		connection.sink.Emit(protocol.Event{Type: protocol.Thought, Text: text, Thought: span})
+		connection.sink.Emit(protocol.Event{Type: protocol.Thought, Text: text, Thought: span, StreamStartMs: state.startMs})
 	}
 }
