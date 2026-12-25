@@ -15,7 +15,7 @@ import (
 // Drivers with a configured command only run when that command resolves.
 func Builtins(cfg config.Config, bus *eventbus.EventBus) []protocol.Driver {
 	var drivers []protocol.Driver
-	for _, id := range []string{"codex", "dsh", "grok", "pi"} {
+	for _, id := range []string{"agy", "codex", "dsh", "grok", "pi"} {
 		drivers = append(drivers, Builtin(cfg, bus, id))
 	}
 	return drivers
@@ -23,6 +23,8 @@ func Builtins(cfg config.Config, bus *eventbus.EventBus) []protocol.Driver {
 
 func Builtin(cfg config.Config, bus *eventbus.EventBus, id string) protocol.Driver {
 	switch id {
+	case "agy":
+		return &rpc.Driver{Kind: id, Bin: stdio.Find(cfg.AGYBin), Env: cfg.AgentEnv()}
 	case "codex":
 		return &rpc.Driver{Kind: id, Bin: stdio.Find(cfg.CodexBin), Env: cfg.AgentEnv()}
 	case "dsh":

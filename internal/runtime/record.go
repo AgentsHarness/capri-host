@@ -1,20 +1,27 @@
 package runtime
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // Record is the on-disk Host index. Keep its JSON keys stable across upgrades.
 type Record struct {
-	NativeReplay bool                `json:"nativeReplay,omitempty"`
-	ID           string              `json:"sessionId"`
-	Runtime      string              `json:"runtimeId"`
-	Cwd          string              `json:"cwd"`
+	NativeReplay bool   `json:"nativeReplay,omitempty"`
+	ID           string `json:"sessionId"`
+	Runtime      string `json:"runtimeId"`
+	Cwd          string `json:"cwd"`
+	*protocol.WorkspaceRoots
 	NativeID     string              `json:"nativeId"`
 	File         string              `json:"file,omitempty"`
 	Persisted    bool                `json:"persisted,omitempty"`
 	Title        string              `json:"title,omitempty"`
+	LocalTitle   bool                `json:"localTitle,omitempty"`
 	Created      int64               `json:"created"`
 	Updated      int64               `json:"updated"`
 	Model        string              `json:"model,omitempty"`
@@ -29,8 +36,36 @@ type Record struct {
 	StatsBytes   int64               `json:"statsBytes,omitempty"`
 }
 
+func workspaceRoots(cwd string, directories []string) (*protocol.WorkspaceRoots, error) {
+	primary, err := os.Stat(cwd)
+	if err != nil {
+		return nil, err
+	}
+	seen := []os.FileInfo{primary}
+	var roots protocol.WorkspaceRoots
+	for _, dir := range directories {
+		if !filepath.IsAbs(dir) {
+			return nil, fmt.Errorf("%w，附加工作目录必须是绝对路径", protocol.ErrInvalid)
+		}
+		dir = filepath.Clean(dir)
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("%w，附加工作目录不可用 %s", protocol.ErrInvalid, dir)
+		}
+		if slices.ContainsFunc(seen, func(other os.FileInfo) bool { return os.SameFile(other, info) }) {
+			continue
+		}
+		seen = append(seen, info)
+		roots.AdditionalDirectories = append(roots.AdditionalDirectories, dir)
+	}
+	if len(roots.AdditionalDirectories) == 0 {
+		return nil, nil
+	}
+	return &roots, nil
+}
+
 func (r Record) source(limit int64) protocol.HistorySource {
-	return protocol.HistorySource{ID: r.ID, Cwd: r.Cwd, NativeID: r.NativeID, File: r.File, Limit: limit}
+	return protocol.HistorySource{Roots: r.WorkspaceRoots, ID: r.ID, Cwd: r.Cwd, NativeID: r.NativeID, File: r.File, Limit: limit}
 }
 
 func (r *Record) applyNative(title string, updated, size int64) {
@@ -42,8 +77,12 @@ func (r *Record) applyNative(title string, updated, size int64) {
 }
 
 func (r Record) options() protocol.OpenOptions {
-	return protocol.OpenOptions{ID: r.ID, Cwd: r.Cwd, NativeID: r.NativeID, File: r.File,
+	opts := protocol.OpenOptions{ID: r.ID, Cwd: r.Cwd, NativeID: r.NativeID, File: r.File,
 		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Permission: r.Permission, Plan: r.Plan}
+	if r.WorkspaceRoots != nil {
+		opts.AdditionalDirectories = append([]string(nil), r.AdditionalDirectories...)
+	}
+	return opts
 }
 
 func (r *Record) attach(result protocol.OpenResult) {

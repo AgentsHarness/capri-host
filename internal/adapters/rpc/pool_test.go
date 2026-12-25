@@ -2,11 +2,13 @@ package rpc
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -29,8 +31,34 @@ func serveRPC(kind string, resume bool) {
 		os.Stdout.WriteString("codex-cli 0.123.0-beta.2\n")
 		return
 	}
-	const native = "same-native-id"
+	native := "same-native-id"
+	if kind == "agy" && os.Getenv("CAPRI_TEST_AGY_CHILD") == "1" {
+		native = "forked-native-id"
+	}
+	if kind == "agy" && os.Getenv("CAPRI_TEST_AGY_NATIVE") != "" {
+		native = os.Getenv("CAPRI_TEST_AGY_NATIVE")
+	}
+	if kind == "agy" && os.Getenv("CAPRI_TEST_AGY_DELETE") != "" {
+		serveAGYDelete()
+		return
+	}
+	if kind == "agy" && len(os.Args) == 2 && os.Args[1] == "models" {
+		if trace := os.Getenv("CAPRI_TEST_PREVIEW_TRACE"); trace != "" {
+			if file, err := os.OpenFile(trace, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
+				file.WriteString("models\n")
+				file.Close()
+			}
+		}
+		time.Sleep(80 * time.Millisecond)
+		os.Stdout.WriteString("alpha-high\tAlpha (High)\nalpha-low\tAlpha (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\n")
+		return
+	}
+	if kind == "agy" && !reflect.DeepEqual(os.Args[1:], []string{"acp"}) {
+		return
+	}
 	const selected = "alpha"
+	agyModel, agyLevel, agyMode := "alpha", "high", "default"
+	agyNextSeq := 0
 	readRevision := ""
 	out := json.NewEncoder(os.Stdout)
 	scanner := bufio.NewScanner(os.Stdin)
@@ -48,6 +76,18 @@ func serveRPC(kind string, resume bool) {
 			file.Close()
 		}
 		params, _ := frame["params"].(object)
+		if kind == "agy" && params["cwd"] != nil {
+			dir, err := os.Getwd()
+			if err != nil || !protocol.SameWorkspace(dir, params["cwd"].(string)) {
+				return
+			}
+		}
+		if kind == "agy" && params["cwd"] != nil && os.Getenv("CAPRI_TEST_AGY_EXTRA") != "" {
+			dirs, ok := params["additionalDirectories"].([]any)
+			if !ok || len(dirs) != 1 || dirs[0] != os.Getenv("CAPRI_TEST_AGY_EXTRA") {
+				return
+			}
+		}
 		result := object{}
 		switch frame["method"] {
 		case "fixture/ask":
@@ -67,7 +107,7 @@ func serveRPC(kind string, resume bool) {
 				continue
 			}
 			result["protocolVersion"] = 1
-			result["agentCapabilities"] = object{"promptCapabilities": object{"image": true}}
+			result["agentCapabilities"] = object{"promptCapabilities": object{"image": true}, "sessionCapabilities": object{"fork": object{}, "additionalDirectories": object{}}}
 		case "initialized":
 			continue
 		case "thread/search/stream":
@@ -138,14 +178,118 @@ func serveRPC(kind string, resume bool) {
 			}
 			result = object{"thread": object{"id": native}, "model": "alpha", "reasoningEffort": "high"}
 		case "session/new", "session/resume":
-			if kind != "dsh" || resume != (frame["method"] == "session/resume") || resume && params["sessionId"] != native {
+			if (kind != "dsh" && kind != "agy") || resume != (frame["method"] == "session/resume") || resume && params["sessionId"] != native {
 				return
 			}
+			sid := native
+			if kind == "agy" && os.Getenv("CAPRI_TEST_AGY_MULTI") == "1" {
+				if frame["method"] == "session/new" {
+					agyNextSeq++
+					sid = "multi-" + strconv.Itoa(agyNextSeq)
+				} else if reqID, _ := params["sessionId"].(string); reqID != "" {
+					sid = reqID
+				}
+			}
 			models := []any{object{"value": "alpha", "name": "Alpha"}, object{"value": "beta", "name": "Alpha"}}
-			result = object{"sessionId": native, "configOptions": []any{
+			result = object{"sessionId": sid, "configOptions": []any{
 				object{"id": "model", "currentValue": "alpha", "options": []any{object{"group": "p", "options": models}}},
 				object{"id": "reasoning_effort", "currentValue": "high", "options": []any{object{"value": "high", "name": "High"}}},
 			}}
+			if kind == "agy" {
+				if os.Getenv("CAPRI_TEST_AGY_FULL") == "1" {
+					result["models"] = agyFullAvailableModels()
+					result["configOptions"] = agyFullOptions(agyModel, agyLevel, agyMode)
+				} else {
+					result["configOptions"] = agyOptions("high", "default")
+				}
+				if os.Getenv("CAPRI_TEST_AGY_OPS") == "1" {
+					commands := object{"sessionUpdate": "available_commands_update", "availableCommands": []object{{"name": "compact"}}}
+					out.Encode(object{"method": "session/update", "params": object{"sessionId": sid, "update": commands}})
+				}
+				if os.Getenv("CAPRI_TEST_AGY_MULTI") == "1" {
+					commands := object{"sessionUpdate": "available_commands_update", "availableCommands": []object{{"name": "cmd-" + sid}}}
+					out.Encode(object{"method": "session/update", "params": object{"sessionId": sid, "update": commands}})
+				}
+			}
+		case "session/close":
+			if kind != "dsh" && kind != "agy" {
+				return
+			}
+		case "session/set_config_option":
+			if kind != "agy" || params["sessionId"] != native {
+				return
+			}
+			if os.Getenv("CAPRI_TEST_AGY_FULL") == "1" {
+				val, _ := params["value"].(string)
+				switch params["configId"] {
+				case "model":
+					agyModel = val
+					if agyModel == "gemini-pro-orchestrator-neon" {
+						agyLevel = ""
+					} else if agyLevel == "" {
+						agyLevel = "medium"
+					}
+				case "thought_level":
+					agyLevel = val
+				case "mode":
+					agyMode = val
+				default:
+					return
+				}
+				result["configOptions"] = agyFullOptions(agyModel, agyLevel, agyMode)
+			} else {
+				switch params["configId"] {
+				case "thought_level":
+					result["configOptions"] = agyOptions(params["value"], "default")
+				case "mode":
+					result["configOptions"] = agyOptions("low", params["value"])
+				default:
+					return
+				}
+			}
+		case "session/list":
+			if kind != "agy" {
+				return
+			}
+			result["sessions"] = []any{object{"sessionId": native, "cwd": os.Getenv("CAPRI_TEST_AGY_CWD"), "title": "Example", "updatedAt": "2026-03-02T10:00:00Z"}}
+		case "session/load":
+			if kind != "agy" || params["sessionId"] != native || params["cwd"] != os.Getenv("CAPRI_TEST_AGY_CWD") {
+				return
+			}
+			if os.Getenv("CAPRI_TEST_AGY_OPS") == "1" {
+				compact := object{"sessionUpdate": "user_message_chunk", "content": object{"type": "text", "text": "/compact"}}
+				out.Encode(object{"method": "session/update", "params": object{"sessionId": native, "update": compact}})
+			}
+			firstUser := true
+			for i, role := range []string{"user", "agent", "user", "agent"} {
+				cursor := "cursor-1"
+				if i > 1 {
+					cursor = "cursor-2"
+				}
+				text := role
+				if role == "user" && firstUser {
+					text = cmp.Or(os.Getenv("CAPRI_TEST_AGY_USER_TEXT"), role)
+					firstUser = false
+				}
+				update := object{"messageId": cursor + "-message", "sessionUpdate": role + "_message_chunk", "content": object{"type": "text", "text": text}}
+				if os.Getenv("CAPRI_TEST_AGY_FORK_LATEST") == "1" {
+					update["messageId"] = cursor + "-" + strconv.Itoa(os.Getpid())
+				}
+				out.Encode(object{"method": "session/update", "params": object{"sessionId": native, "update": update}})
+				if os.Getenv("CAPRI_TEST_AGY_FORK") == "1" && role == "agent" {
+					out.Encode(object{"method": "session/update", "params": object{"sessionId": native, "update": object{
+						"sessionUpdate": "cursor_update", "cursorId": cursor,
+						"capabilities": object{"fork": object{}},
+						"anchor":       object{"type": "agent_message", "messageId": cursor + "-message", "position": "after"},
+					}}})
+				}
+			}
+			result["sessionId"] = native
+		case "session/fork":
+			if kind != "agy" || params["sessionId"] != native || params["cwd"] != os.Getenv("CAPRI_TEST_AGY_CWD") || os.Getenv("CAPRI_TEST_AGY_FORK") == "1" && params["cursorId"] != "cursor-1" || os.Getenv("CAPRI_TEST_AGY_FORK_LATEST") == "1" && params["cursorId"] != nil {
+				return
+			}
+			result["sessionId"] = "forked-native-id"
 		case "turn/start":
 			if params["threadId"] != native || params["model"] != "alpha" {
 				return
@@ -168,6 +312,10 @@ func serveRPC(kind string, resume bool) {
 		case "session/prompt":
 			if params["sessionId"] != native {
 				return
+			}
+			if os.Getenv("CAPRI_TEST_AGY_OPS") == "1" {
+				serveAGYPrompt(scanner, out, frame, native)
+				continue
 			}
 			if os.Getenv("CAPRI_TEST_RPC_CANCEL") == "1" {
 				var cancel object
@@ -212,39 +360,44 @@ func TestLocalPreviewDoesNotStartAgent(t *testing.T) {
 	}
 }
 
-func TestDSHImmediateCancel(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	bin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	driver := &Driver{Kind: "dsh", Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=dsh", "CAPRI_TEST_RPC_CANCEL=1"}}
-	events := make(chan protocol.Event, 1)
-	peer, _, err := driver.Open(ctx, protocol.OpenOptions{Cwd: t.TempDir()}, protocol.Sink{Emit: func(event protocol.Event) { events <- event }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peer.Close()
-	prompt := protocol.Prompt{ID: "cancel-me", Blocks: []capri.ContentBlock{{"type": "text", "text": "wait"}}}
-	if err := peer.Start(ctx, prompt); err != nil {
-		t.Fatal(err)
-	}
-	if err := peer.Cancel(ctx); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-events:
-		if got.Type != protocol.Cancelled || got.TurnID != prompt.ID {
-			t.Fatal(got)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+func TestACPImmediateCancel(t *testing.T) {
+	for _, kind := range []string{"dsh", "agy"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			bin, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			driver := &Driver{Kind: kind, Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=" + kind, "CAPRI_TEST_RPC_CANCEL=1"}}
+			events := make(chan protocol.Event, 1)
+			peer, _, err := driver.Open(ctx, protocol.OpenOptions{Cwd: t.TempDir()}, protocol.Sink{Emit: func(event protocol.Event) { events <- event }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			prompt := protocol.Prompt{ID: "cancel-me", Blocks: []capri.ContentBlock{{"type": "text", "text": "wait"}}}
+			if err := peer.Start(ctx, prompt); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.Cancel(ctx); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-events:
+				if got.Type != protocol.Cancelled || got.TurnID != prompt.ID {
+					t.Fatal(got)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+
+		})
 	}
 }
 
 func TestNativeRPCInteractions(t *testing.T) {
-	for _, kind := range []string{"codex", "dsh"} {
+	for _, kind := range []string{"codex", "dsh", "agy"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
@@ -260,7 +413,7 @@ func TestNativeRPCInteractions(t *testing.T) {
 				if req.Kind == protocol.Question {
 					answer = protocol.Answer{Value: "custom"}
 				}
-				if kind == "dsh" {
+				if kind != "codex" {
 					answer = protocol.Answer{OptionID: req.Options[1].ID}
 				}
 				if err := reply(answer); err != nil {
@@ -282,7 +435,7 @@ func TestNativeRPCInteractions(t *testing.T) {
 					request("7", "item/tool/requestUserInput", object{"threadId": opened.NativeID, "questions": []object{{"id": "q", "question": "which?"}}}, object{"answers": object{"q": object{"answers": []string{"custom"}}}}),
 				}
 			}
-			if _, err := call(driver.client, ctx, "fixture/ask", object{"requests": requests}); err != nil {
+			if _, err := call(p.(*peer).client, ctx, "fixture/ask", object{"requests": requests}); err != nil {
 				t.Fatal(err)
 			}
 			if len(asked) != len(requests) {
@@ -326,7 +479,7 @@ func TestCodexFastAndPersistent(t *testing.T) {
 }
 
 func TestNativeRPCResumeAndTurn(t *testing.T) {
-	for _, kind := range []string{"codex", "dsh"} {
+	for _, kind := range []string{"codex", "dsh", "agy"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
@@ -362,7 +515,11 @@ func TestNativeRPCResumeAndTurn(t *testing.T) {
 				t.Fatal(catalog, err)
 			}
 			firstModel := catalog.AvailableModels[0]
-			if firstModel.ModelID != "alpha" || len(firstModel.ReasoningEfforts) != 1 || firstModel.ReasoningEfforts[0] != "high" {
+			wantLevels := 1
+			if kind == "agy" {
+				wantLevels = 2
+			}
+			if firstModel.ModelID != "alpha" || len(firstModel.ReasoningEfforts) != wantLevels || firstModel.ReasoningEfforts[0] != "high" {
 				t.Fatal(firstModel)
 			}
 			if kind == "codex" && (len(catalog.AvailableModels) != 1 || firstModel.SupportsImages == nil || *firstModel.SupportsImages) {

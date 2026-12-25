@@ -194,15 +194,17 @@ func codexUserBlock(block object) object {
 	case "text":
 		return archiveText(stdio.Text(block["text"]))
 	case "image":
-		typ, data, ok := strings.Cut(stdio.Text(block["url"]), ";base64,")
-		switch typ {
-		case "data:image/png", "data:image/jpeg", "data:image/gif", "data:image/webp":
-			if ok && data != "" {
-				return object{"type": "image", "mimeType": strings.TrimPrefix(typ, "data:"), "data": data}
-			}
+		if image := codexDataImageBlock(codexImageURL(block)); image != nil {
+			return image
 		}
 		return archiveText("[图片]")
-	case "localImage", "localAudio":
+	case "localImage":
+		path := stdio.Text(block["path"])
+		if image := codexLocalImageBlock(path); image != nil {
+			return image
+		}
+		return archiveText("[" + filepath.Base(path) + "]")
+	case "localAudio":
 		return archiveText("[" + filepath.Base(stdio.Text(block["path"])) + "]")
 	case "audio":
 		return archiveText("[音频]")

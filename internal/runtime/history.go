@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -90,9 +91,9 @@ func (current *session) saveLocked() error {
 	}
 	defer os.Remove(file.Name())
 	record := current.record
-	if (current.nativeHistory != nil || record.NativeReplay) && record.Persisted {
-		// Native titles can contain the first prompt. Only an explicitly
-		// named draft needs a title before the provider creates its file.
+	if (current.nativeHistory != nil || record.NativeReplay) && record.Persisted && !record.LocalTitle {
+		// Native titles can contain the first prompt. Only persist explicit
+		// local names and drafts without a native transcript.
 		record.Title = ""
 	}
 	err = json.NewEncoder(file).Encode(record)
@@ -359,6 +360,15 @@ func (current *session) RenameSession(ctx context.Context, _, title string) (map
 	}
 	defer current.endOp()
 	renamer, native := current.driver.(protocol.NativeRenamer)
+	local, ok := current.driver.(interface{ UseHostTitles() bool })
+	hostTitle := ok && local.UseHostTitles()
+	if hostTitle {
+		title = strings.Join(strings.Fields(title), " ")
+		if title == "" {
+			return nil, protocol.ErrInvalid
+		}
+		native = false
+	}
 	if native {
 		deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -384,6 +394,7 @@ func (current *session) RenameSession(ctx context.Context, _, title string) (map
 		current.refreshNativeSize()
 	}
 	current.record.Title = title
+	current.record.LocalTitle = hostTitle
 	current.record.Updated = time.Now().UnixMilli()
 	if err := current.saveLocked(); err != nil {
 		current.record = previous

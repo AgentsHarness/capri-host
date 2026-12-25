@@ -78,6 +78,12 @@ func (connection *peer) codexTurnStarted(turn string) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	connection.turn = turn
+	if cancel := connection.codex.cancelSample; cancel != nil {
+		cancel()
+		connection.codex.cancelSample = nil
+	}
+	connection.codex.predictionTurn = ""
+	connection.codex.predictionText = ""
 	connection.codex.planItem = ""
 	connection.codex.readRevision = ""
 	if goal := connection.codex.goal; goal != nil {
@@ -173,6 +179,9 @@ func (connection *peer) codexTurnCompleted(turn object) {
 	}
 	auto := connection.codex.autoCompact
 	connection.codex.autoCompact = nil
+	if turn["status"] == "completed" && goal == nil && auto == nil && connection.codex.canPredict() {
+		event.PredictionTurnID = id
+	}
 	connection.mu.Unlock()
 	// A failed or interrupted turn can end without item/completed. Settle
 	// its automatic compression before the Host hands off to a follow-up.

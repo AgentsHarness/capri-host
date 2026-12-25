@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"encoding/json"
 
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -45,3 +46,42 @@ type TerminalBackgrounder interface {
 // Native backends may verify a non-resident session against their own
 // storage for read-only probes and logs, without attaching it.
 type StoredActivity interface{ HasStoredActivity(id, cwd string) bool }
+
+// ActivityUpdate uses the same owner checks and wire format for live and replayed activity.
+func ActivityUpdate(sessionID string, event Event) map[string]any {
+	var payload any
+	switch event.Type {
+	case TaskBackgrounded, TaskCompleted:
+		task := event.Task
+		if task == nil || task.TaskID == "" || task.SessionID != "" && task.SessionID != sessionID {
+			return nil
+		}
+		row := *task
+		row.SessionID = sessionID
+		row.Running = event.Type == TaskBackgrounded
+		payload = row
+	case SubagentSpawned, SubagentProgress, SubagentFinished:
+		agent := event.Subagent
+		if agent == nil || agent.SubagentID == "" || agent.ParentSessionID != "" && agent.ParentSessionID != sessionID || agent.ChildSessionID == sessionID {
+			return nil
+		}
+		row := *agent
+		row.ParentSessionID = sessionID
+		payload = row
+	default:
+		return nil
+	}
+	raw, err := json.Marshal(payload)
+	var update map[string]any
+	if err != nil || json.Unmarshal(raw, &update) != nil {
+		return nil
+	}
+	update["sessionUpdate"] = string(event.Type)
+	if event.Type == SubagentFinished {
+		update["status"] = event.SubagentStatus
+	}
+	if (event.Type == SubagentFinished || event.Type == TaskCompleted) && event.Text != "" {
+		update["output"] = event.Text
+	}
+	return update
+}

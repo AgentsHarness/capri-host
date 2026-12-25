@@ -275,6 +275,9 @@ func (p *peer) HoldsArchiveWriter() bool {
 }
 
 func (driver *Driver) ArchiveChanges() <-chan string {
+	if driver.Kind == "agy" {
+		return driver.agyArchiveChanges()
+	}
 	if driver.Kind != "dsh" {
 		return nil
 	}
@@ -287,6 +290,9 @@ func (driver *Driver) ArchiveChanges() <-chan string {
 }
 
 func (driver *Driver) ArchiveSession(ctx context.Context, id string) (protocol.DiscoveredSession, error) {
+	if driver.Kind == "agy" {
+		return driver.agyArchiveSession(ctx, id)
+	}
 	var empty protocol.DiscoveredSession
 	if driver.Kind != "dsh" || id == "" {
 		return empty, protocol.ErrUnsupported
@@ -375,7 +381,7 @@ func (driver *Driver) restoreControls(ctx context.Context, source protocol.Histo
 		if state, err := connection.Modes(ctx, capri.ModePatch{}); err == nil {
 			mode.Permission, mode.Plan = state.Permission, state.Plan
 		}
-		return connection.dshModels(), mode
+		return connection.acpModels(), mode
 	}
 	home, err := driver.archiveHome()
 	if err != nil {

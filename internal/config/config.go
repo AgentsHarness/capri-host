@@ -26,6 +26,7 @@ type Config struct {
 	DefaultRuntime      string
 	WorkspaceReadOnly   bool
 	WorkspaceOffline    bool
+	AGYBin              string
 	CodexBin            string
 	DSHBin              string
 	// Hub relay mode: set HUB_URL to pair with capri-hub and serve
@@ -138,6 +139,7 @@ func merge(file File) Config {
 		WorkspaceReadOnly:   envFlag("CAPRI_WORKSPACE_READ_ONLY", false),
 		WorkspaceOffline:    envFlag("CAPRI_WORKSPACE_OFFLINE", false),
 		DefaultRuntime:      envOr("CAPRI_DEFAULT_RUNTIME", strings.TrimSpace(file.DefaultRuntime)),
+		AGYBin:              envOr("CAPRI_AGY_BIN", strOr(strings.TrimSpace(file.AGYBin), "agy")),
 		CodexBin:            envOr("CAPRI_CODEX_BIN", strOr(strings.TrimSpace(file.CodexBin), "codex")),
 		DSHBin:              envOr("CAPRI_DSH_BIN", strOr(strings.TrimSpace(file.DSHBin), "dsh")),
 		HubURL:              envOr("HUB_URL", strings.TrimSpace(file.HubURL)),

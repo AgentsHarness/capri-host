@@ -18,6 +18,11 @@ func (driver *Driver) Preview(ctx context.Context) (capri.ModelCatalog, error) {
 	if err := ctx.Err(); err != nil {
 		return capri.ModelCatalog{}, err
 	}
+	// agy has no local model cache file. Keep Preview non-spawning; the Host
+	// merges the cached snapshot and falls back to DiscoverModels when empty.
+	if driver.Kind == "agy" {
+		return capri.ModelCatalog{}, nil
+	}
 	home, err := driver.archiveHome()
 	if err != nil {
 		return capri.ModelCatalog{}, err
@@ -125,6 +130,9 @@ func (connection *peer) dshCatalog(ctx context.Context) (capri.ModelCatalog, err
 func (driver *Driver) CompleteModelPreview() bool { return driver.Kind == "codex" }
 
 func (driver *Driver) PreviewSources() []string {
+	if driver.Kind == "agy" {
+		return []string{driver.Bin}
+	}
 	home, err := driver.archiveHome()
 	if err != nil {
 		return nil

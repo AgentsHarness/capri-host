@@ -15,6 +15,7 @@ struct ConfigFile: Codable, Equatable {
     var piSessionsDir: String?
     var piApprovalExtension: String?
     var defaultRuntime: String?
+    var agyBin: String?
     var codexBin: String?
     var dshBin: String?
     /// 后端专用：传给 grok agent 子进程的额外环境变量。
@@ -49,6 +50,7 @@ struct ConfigFile: Codable, Equatable {
         case piSessionsDir = "pi_sessions_dir"
         case piApprovalExtension = "pi_approval_extension"
         case defaultRuntime = "default_runtime"
+        case agyBin = "agy_bin"
         case codexBin = "codex_bin"
         case dshBin = "dsh_bin"
         case agentEnv = "agent_env"

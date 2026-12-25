@@ -20,14 +20,15 @@ type metricsCache struct {
 	path     string
 	size     int64
 	modified time.Time
+	revision string
 	metrics  protocol.Metrics
 }
 
-func (current *session) storedMetrics(ctx context.Context, record Record, from, to int64) (protocol.Metrics, error) {
-	if record.NativeReplay {
+func (current *session) storedMetrics(ctx context.Context, record Record, driver protocol.NativeStats, from, to int64) (protocol.Metrics, error) {
+	if record.NativeReplay && driver == nil {
 		return current.historyMetrics(ctx, from, to)
 	}
-	driver, native := current.driver.(protocol.NativeStats)
+	native := driver != nil
 	path := record.File
 	if current.nativeHistory != nil && path == "" {
 		return protocol.NewMetrics(from, to), nil
@@ -37,6 +38,13 @@ func (current *session) storedMetrics(ctx context.Context, record Record, from, 
 		native = false
 	}
 	info, err := os.Stat(path)
+	if record.NativeReplay && errors.Is(err, os.ErrNotExist) {
+		// A new session has no transcript yet. Older CLI versions may only
+		// provide turns and tools through ACP replay.
+		m, err := current.historyMetrics(ctx, from, to)
+		m.Incomplete = m.Incomplete || record.Persisted && m.Stats.Turns > 0
+		return m, err
+	}
 	if errors.Is(err, os.ErrNotExist) && native && current.nativeHistory == nil {
 		path, native = filepath.Join(current.manager.dir, record.ID+".jsonl"), false
 		info, err = os.Stat(path)
@@ -48,7 +56,11 @@ func (current *session) storedMetrics(ctx context.Context, record Record, from, 
 		return protocol.Metrics{}, err
 	}
 	size := info.Size()
-	if cached := current.cached; from == 0 && to == 0 && cached != nil && cached.path == path && cached.size == size && cached.modified.Equal(info.ModTime()) {
+	var revision string
+	if source, ok := driver.(interface{ StatsRevision() string }); native && ok {
+		revision = source.StatsRevision()
+	}
+	if cached := current.cached; from == 0 && to == 0 && cached != nil && cached.path == path && cached.size == size && cached.modified.Equal(info.ModTime()) && cached.revision == revision {
 		return cached.metrics, nil
 	}
 	var m protocol.Metrics
@@ -58,7 +70,7 @@ func (current *session) storedMetrics(ctx context.Context, record Record, from, 
 		m, err = current.historyMetrics(ctx, from, to)
 	}
 	if err == nil && from == 0 && to == 0 {
-		current.cached = &metricsCache{path, size, info.ModTime(), m}
+		current.cached = &metricsCache{path, size, info.ModTime(), revision, m}
 	}
 	return m, err
 }
@@ -180,7 +192,15 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	if closed || cwd != "" && filepath.Clean(cwd) != record.Cwd {
 		return protocol.Metrics{}, record, missing
 	}
-	m, err := current.storedMetrics(ctx, record, from, to)
+	source := record
+	statsReader, _ := current.driver.(protocol.NativeStats)
+	if record.NativeReplay {
+		statsReader = nil
+		if archive, ok := current.driver.(protocol.ArchiveStats); ok {
+			source.File, statsReader = archive.ArchiveStats(record.source(0))
+		}
+	}
+	m, err := current.storedMetrics(ctx, source, statsReader, from, to)
 	if !live {
 		return m, record, err
 	}
@@ -228,8 +248,7 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	// Native append and live delivery are independent during a turn. Only
 	// publish a delta boundary when no call crossed the read and the source
 	// is synchronized. A terminal refresh establishes the next baseline.
-	_, nativeStats := current.driver.(protocol.NativeStats)
-	if err == nil && usageSeq == current.usageSeq && (!nativeStats && reader == nil || !busy && current.active == nil && current.compactAt.IsZero()) {
+	if err == nil && usageSeq == current.usageSeq && (statsReader == nil && reader == nil || !busy && current.active == nil && current.compactAt.IsZero()) {
 		m.Stats.UsageSeq = &usageSeq
 	}
 	m.Incomplete = m.Incomplete || err != nil

@@ -18,17 +18,25 @@ import (
 type object = map[string]any
 
 type Driver struct {
-	Kind      string
-	Bin       string
-	Env       []string
-	start     sync.Mutex
-	mu        sync.RWMutex
-	client    *stdio.Client
-	peers     map[string]*peer
-	search    *codexSearch // only one catalog operation holds start at a time
-	images    bool
-	scheduler dshScheduler
+	Kind        string
+	Bin         string
+	Env         []string
+	startDir    string
+	start       sync.Mutex
+	mu          sync.RWMutex
+	client      *stdio.Client
+	peers       map[string]*peer
+	search      *codexSearch // only one catalog operation holds start at a time
+	images      bool
+	sessionCaps object
+	agyCommands *agyCommands
+	scheduler   dshScheduler
 
+	agyPoolMu sync.Mutex
+	agyPool   map[string]*Driver
+
+	agyArchiveMu  sync.Mutex
+	agyArchiveCh  chan string
 	archiveClosed atomic.Bool
 }
 
@@ -49,6 +57,9 @@ type peer struct {
 	turn          string
 	permission    string
 	options       []any
+	agyEfforts    map[string]agyModelEfforts
+	agyContext    *capri.ContextUsage
+	agyWake       chan struct{}
 	images        bool
 	tools         map[string]*pendingTool
 	dshBudget     *dshTurnBudget
@@ -58,15 +69,46 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 	caps := map[string]bool{
 		capri.ModelPreview: true, capri.ModelPreference: true, capri.SessionModes: true,
 		capri.ModelCatalogCap: true, capri.ClientResponseCap: true, capri.FileReferences: true,
-		capri.SessionInfo: true, capri.SessionStats: true, capri.ModelSwitch: true,
+		capri.SessionInfo: true, capri.ContextUsageCap: true, capri.ModelSwitch: true,
 		capri.ReasoningEffort: true, capri.Permissions: true, capri.Images: true,
-		capri.ContextUsageCap: true, capri.InteractiveQuestions: true,
-		capri.SessionUsage: true, capri.Compact: true, capri.CompactNoArgs: true, capri.Shell: true,
-		capri.NativeHistorySearch: true, capri.NativeArchive: true,
-		capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true,
-		capri.Steer: true, capri.QueueInterject: true,
 		capri.FollowUp: true, capri.HostQueue: true, capri.QueueEdit: true,
 		capri.QueueClear: true, capri.QueueReorder: true, capri.QueueRemove: true,
+	}
+	if driver.Kind == "agy" {
+		caps[capri.ImageHandshake] = true
+		caps[capri.SessionStats] = true
+		caps[capri.SessionUsage] = true
+		caps[capri.Commands] = true
+		caps[capri.TaskList] = true
+		caps[capri.TaskOutput] = true
+		caps[capri.TaskProbe] = true
+		caps[capri.SubagentList] = true
+		// ACP exposes session/fork through session cursors. The branch adapter
+		// loads those cursors from the native session before forking.
+		caps[capri.Fork] = true
+		caps[capri.ForkIncludesTurn] = true
+		caps[capri.Clone] = true
+		caps[capri.AdditionalDirectories] = true
+		caps[capri.NativeHistorySearch] = true
+		caps[capri.AGYMcp] = true
+		caps[capri.AGYMcpManage] = true
+		caps[capri.AGYPlugins] = true
+		caps[capri.AGYPluginsManage] = true
+		caps[capri.AGYSkills] = true
+		caps[capri.AGYHooks] = true
+		caps[capri.NativeDirectDelete] = true
+		caps[capri.Compact] = true
+		caps[capri.CompactNoArgs] = true
+		caps[capri.Steer] = true
+		caps[capri.QueueInterject] = true
+		return capri.RuntimeInfo{ID: driver.Kind, Name: "Antigravity CLI", Available: driver.Bin != "", Capabilities: caps}
+	}
+	for _, key := range []string{
+		capri.SessionStats, capri.SessionUsage, capri.InteractiveQuestions,
+		capri.Compact, capri.CompactNoArgs, capri.Shell, capri.NativeHistorySearch, capri.NativeArchive,
+		capri.Clone, capri.Fork, capri.ForkIncludesTurn, capri.Steer, capri.QueueInterject,
+	} {
+		caps[key] = true
 	}
 	name := "Codex"
 	if driver.Kind == "dsh" {
@@ -119,7 +161,7 @@ func (driver *Driver) connect(ctx context.Context) (*stdio.Client, error) {
 		releasePatch = cleanup
 		args = append(args, "--patch", patch)
 	}
-	client, images, err := driver.spawn(ctx, args...)
+	client, reply, err := driver.spawnInitialized(ctx, driver.receive, args...)
 	if err != nil {
 		if releasePatch != nil {
 			releasePatch()
@@ -138,16 +180,15 @@ func (driver *Driver) connect(ctx context.Context) (*stdio.Client, error) {
 	driver.client = client
 	driver.scheduler.active = false
 	driver.scheduler.targets = nil
-	driver.images = images
+	if driver.agyCommands != nil {
+		driver.agyCommands.reset()
+	}
+	caps := stdio.Map(reply["agentCapabilities"])
+	driver.images = stdio.Map(caps["promptCapabilities"])["image"] == true
+	driver.sessionCaps = stdio.Map(caps["sessionCapabilities"])
 	driver.peers = map[string]*peer{}
 	driver.mu.Unlock()
 	return client, nil
-}
-
-func (driver *Driver) spawn(ctx context.Context, extra ...string) (*stdio.Client, bool, error) {
-	client, reply, err := driver.spawnInitialized(ctx, extra...)
-	images := stdio.Map(stdio.Map(reply["agentCapabilities"])["promptCapabilities"])["image"] == true
-	return client, images, err
 }
 
 func (driver *Driver) codexClientInfo(ctx context.Context, home string) object {
@@ -163,24 +204,31 @@ func (driver *Driver) codexClientInfo(ctx context.Context, home string) object {
 	return object{"name": "codex-tui", "version": version}
 }
 
-func (driver *Driver) spawnInitialized(ctx context.Context, extra ...string) (*stdio.Client, object, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, nil, err
+func (driver *Driver) spawnInitialized(ctx context.Context, receive func(*stdio.Client, object), extra ...string) (*stdio.Client, object, error) {
+	dir := driver.startDir
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		dir = home
 	}
 	args := append([]string{"--profile", "acp"}, extra...)
 	initialize := object{"protocolVersion": 1, "clientCapabilities": object{}}
-	if driver.Kind == "codex" {
+	if driver.Kind == "agy" {
+		args = []string{"acp"}
+		initialize["clientCapabilities"] = object{"session": object{"cursors": object{}}}
+	} else if driver.Kind == "codex" {
 		args = []string{"app-server"}
 		initialize = object{
-			"clientInfo":   driver.codexClientInfo(ctx, home),
+			"clientInfo":   driver.codexClientInfo(ctx, dir),
 			"capabilities": object{"experimentalApi": true},
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	client, err := stdio.Spawn(driver.Bin, home, driver.Env, args, driver.receive)
+	client, err := stdio.Spawn(driver.Bin, dir, driver.Env, args, receive)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -188,8 +236,8 @@ func (driver *Driver) spawnInitialized(ctx context.Context, extra ...string) (*s
 	if err == nil && driver.Kind == "codex" {
 		err = notify(client, "initialized", object{})
 	}
-	if err == nil && driver.Kind == "dsh" && reply["protocolVersion"] != float64(1) {
-		err = errors.New("DSH 未协商 ACP v1")
+	if err == nil && driver.Kind != "codex" && reply["protocolVersion"] != float64(1) {
+		err = fmt.Errorf("%s 未协商 ACP v1", driver.Kind)
 	}
 	if err != nil {
 		client.Close()
@@ -199,13 +247,29 @@ func (driver *Driver) spawnInitialized(ctx context.Context, extra ...string) (*s
 }
 
 func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
-	driver.start.Lock()
+	if driver.Kind == "agy" {
+		bin, env := driver.Bin, driver.Env
+		driver = driver.agyWorkspacePool(record.Cwd, record.AdditionalDirectories)
+		driver.start.Lock()
+		driver.Bin, driver.Env = bin, env
+	} else {
+		driver.start.Lock()
+	}
 	defer driver.start.Unlock()
+	if record.NativeID != "" {
+		driver.mu.RLock()
+		exists := driver.peers[record.NativeID] != nil
+		driver.mu.RUnlock()
+		if exists {
+			return nil, protocol.OpenResult{}, errors.New("原生会话已打开")
+		}
+	}
 	client, err := driver.connect(ctx)
 	if err != nil {
 		return nil, protocol.OpenResult{}, err
 	}
 	connection := &peer{publicID: record.ID, cwd: record.Cwd, driver: driver, client: client, sink: sink, id: record.NativeID, model: record.Model, effort: record.Effort, images: driver.images}
+	openedACP := false
 	if driver.Kind == "codex" {
 		connection.codex.fast = record.Fast
 		connection.permission = defaultCodexPermission
@@ -216,7 +280,19 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 			err = connection.openCodex(ctx, record.Cwd)
 		}
 	} else {
-		err = connection.openDSH(ctx, record.Cwd, record.AgentPreset)
+		err = connection.openACP(ctx, record)
+		openedACP = err == nil
+		if err == nil && driver.Kind == "agy" && (record.Permission != "" || record.Plan != nil) {
+			_, err = connection.agyModes(ctx, capri.ModePatch{Permission: record.Permission, Plan: record.Plan})
+		}
+		if err == nil && driver.Kind == "agy" && record.NativeID != "" && record.Model != "" {
+			connection.mu.Lock()
+			needModel := record.Model != connection.model || (record.Effort != "" && record.Effort != connection.effort)
+			connection.mu.Unlock()
+			if needModel {
+				_ = connection.setACPModel(ctx, record.Model, record.Effort)
+			}
+		}
 	}
 	if err == nil && (connection.id == "" || record.NativeID != "" && record.NativeID != connection.id) {
 		err = errors.New("Agent 返回的原生会话 ID 不匹配")
@@ -224,8 +300,21 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 	if err != nil {
 		if driver.unused() {
 			client.Close()
+		} else if openedACP && driver.Kind == "agy" && connection.id != "" {
+			driver.mu.RLock()
+			owned := driver.peers[connection.id] != nil
+			driver.mu.RUnlock()
+			if !owned {
+				driver.agyCommands.delete(connection.id)
+				closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = call(client, closeCtx, "session/close", object{"sessionId": connection.id})
+				cancel()
+			}
 		}
 		return nil, protocol.OpenResult{}, err
+	}
+	if driver.Kind == "agy" && agyConversationID.MatchString(connection.id) && sink.Emit != nil {
+		connection.startAGYActivity(ctx, record.NativeID != "")
 	}
 	result := protocol.OpenResult{NativeID: connection.id, Model: connection.model, Effort: connection.effort, Fast: connection.codex.fast}
 	driver.mu.Lock()
@@ -245,6 +334,13 @@ func (driver *Driver) receive(client *stdio.Client, frame object) {
 		return
 	}
 	id := stdio.Text(params["sessionId"])
+	if driver.agyCommands != nil && frame["method"] == "session/update" {
+		update := stdio.Map(params["update"])
+		if update["sessionUpdate"] == "available_commands_update" {
+			driver.agyCommands.set(id, update)
+			return
+		}
+	}
 	if driver.Kind == "codex" {
 		id = stdio.Text(params["threadId"])
 		if frame["method"] == "thread/search/partial" {
@@ -272,7 +368,7 @@ func (driver *Driver) receive(client *stdio.Client, frame object) {
 			if connection.codexEvent(stdio.Text(frame["method"]), params, frame["id"]) {
 				return
 			}
-		} else if connection.dshEvent(stdio.Text(frame["method"]), params, frame["id"]) {
+		} else if connection.acpEvent(stdio.Text(frame["method"]), params, frame["id"]) {
 			return
 		}
 	}
@@ -325,7 +421,11 @@ func (connection *peer) Close() {
 	}
 	delete(driver.peers, connection.id)
 	driver.mu.Unlock()
+	driver.agyCommands.delete(connection.id)
 	connection.mu.Lock()
+	if cancel := connection.codex.cancelSample; cancel != nil {
+		cancel()
+	}
 	if connection.dshBudget != nil {
 		connection.dshBudget.cancel(context.Canceled)
 	}
@@ -346,6 +446,9 @@ func (connection *peer) Close() {
 
 func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
 	if command, shell := prompt.ShellCommand(); shell {
+		if connection.driver.Kind == "agy" {
+			return protocol.ErrUnsupported
+		}
 		if command == "" || prompt.Behavior != "" {
 			return protocol.ErrInvalid
 		}
@@ -354,7 +457,7 @@ func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error
 			_, err := call(connection.client, ctx, "thread/shellCommand", object{"threadId": connection.id, "command": command})
 			return err
 		}
-		return connection.beginDSH(ctx, prompt.ID, "_capri/shell", object{"command": command})
+		return connection.beginACP(ctx, prompt.ID, "_capri/shell", object{"command": command})
 	}
 	if connection.driver.Kind == "codex" {
 		return connection.startCodex(ctx, prompt)
@@ -362,11 +465,11 @@ func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error
 	if prompt.Behavior != "" {
 		return protocol.ErrUnsupported
 	}
-	return connection.startDSH(ctx, prompt)
+	return connection.startACP(ctx, prompt)
 }
 
 func (connection *peer) Cancel(ctx context.Context) error {
-	if connection.driver.Kind == "dsh" {
+	if connection.driver.Kind != "codex" {
 		return notify(connection.client, "session/cancel", object{"sessionId": connection.id})
 	}
 	if handled, err := connection.cancelCodexGoal(ctx); handled {
@@ -386,6 +489,9 @@ func (connection *peer) Models(ctx context.Context) (capri.ModelCatalog, error) 
 	if connection.driver.Kind == "codex" {
 		return connection.codexModels(ctx)
 	}
+	if connection.driver.Kind == "agy" {
+		return connection.acpModels(), ctx.Err()
+	}
 	return connection.dshCatalog(ctx)
 }
 
@@ -398,8 +504,8 @@ func (connection *peer) SetModelOptions(ctx context.Context, choice capri.SetMod
 	if choice.ContextWindow != 0 || choice.Fast != nil && connection.driver.Kind != "codex" {
 		return "", protocol.ErrUnsupported
 	}
-	if connection.driver.Kind == "dsh" {
-		return "", connection.setDSHModel(ctx, choice.ModelID, choice.ReasoningEffort)
+	if connection.driver.Kind != "codex" {
+		return "", connection.setACPModel(ctx, choice.ModelID, choice.ReasoningEffort)
 	}
 	connection.mu.Lock()
 	connection.model, connection.effort = choice.ModelID, choice.ReasoningEffort

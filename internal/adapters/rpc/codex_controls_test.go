@@ -8,6 +8,33 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
+func TestCodexPredictionSample(t *testing.T) {
+	var events []protocol.Event
+	p := &peer{id: "thread", sink: protocol.Sink{Emit: func(e protocol.Event) { events = append(events, e) }}}
+	p.codex.completedTurn = "latest"
+	p.codex.modelProvider = "openai"
+	update := func(text string) {
+		p.emitPrediction("latest", object{"sourceTurnId": "latest", "text": text})
+	}
+	const suggested = `{"suggestion":" run tests ","confidence_score":0.8}`
+	update(suggested)
+	p.codex.predictionTurn = "latest"
+	p.emitPrediction("latest", object{"sourceTurnId": "older", "text": suggested})
+	update("plain text")
+	update(`{"suggestion":null}`)
+	update(`{"suggestion":true}`)
+	update(`{"suggestion":" "}`)
+	p.codex.plan = new(true)
+	update(suggested)
+	p.codex.plan = new(false)
+	update(suggested)
+	p.codexTurnStarted("next")
+	update(suggested)
+	if len(events) != 1 || events[0].Type != protocol.Prediction || events[0].PredictionTurnID != "latest" || events[0].Text != "run tests" {
+		t.Fatal(events)
+	}
+}
+
 func TestCodexReasoningNotifications(t *testing.T) {
 	var events []protocol.Event
 	p := &peer{sink: protocol.Sink{Emit: func(e protocol.Event) { events = append(events, e) }}}

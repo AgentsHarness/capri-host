@@ -13,7 +13,7 @@
   <a href="docs/capri-protocol.md">开发协议</a>
 </p>
 
-**Capri 是轻量级的多 Agent 远程协作平台。** Host 是运行在你电脑上的执行端，已支持 **Pi、Grok Build、Codex 和 DeepSeek Harness**。一个 Host 进程、一个端口就能同时提供网页和 API。本机使用无需另装前端、数据库或中继服务。
+**Capri 是轻量级的多 Agent 远程协作平台。** Host 是运行在你电脑上的执行端，已支持 **Pi、Grok Build、Codex、DeepSeek Harness 和 Antigravity CLI**。一个 Host 进程、一个端口就能同时提供网页和 API。本机使用无需另装前端、数据库或中继服务。
 
 <p align="center">
   <img src="docs/screenshot.png" width="76%" alt="Codex 浅色主题：项目会话、并行子 Agent 与搜索防抖代码差异">
@@ -33,9 +33,10 @@
 | **Pi** | 自动查找 `pi`，可用 `PI_BIN` 指定 | 查看原生会话树、从历史提问分叉、调用扩展命令 |
 | **Grok Build** | 自动探测 `grok`，可用 `GROK_BIN` 指定 | 跟进子 Agent、管理后台任务、查看工作流 |
 | **Codex** | 自动查找 `codex`，可用 `CAPRI_CODEX_BIN` 指定 | 搜索原生历史、审批命令和文件变更、引导运行中的任务 |
+| **Antigravity CLI** | 自动查找 `agy`，可用 `CAPRI_AGY_BIN` 指定 | 继续原生会话、切换模型和思考档位、审批工具调用 |
 | **DeepSeek Harness** | 自动查找 `dsh`，可用 `CAPRI_DSH_BIN` 指定 | 切换模型及推理强度、查看后台任务和子 Agent |
 
-安装新的 Agent 后，点击「设置 → Agent 运行时 → 刷新能力」，Host 会重新读取 PATH 并启用新发现的 Agent。要固定某个版本，可在运行时设置中填写可执行文件的绝对路径，保存并重启。Host 会自行添加 `app-server` 或 `--profile acp` 参数。
+安装新的 Agent 后，点击「设置 → Agent 运行时 → 刷新能力」，Host 会重新读取 PATH 并启用新发现的 Agent。要固定某个版本，可在运行时设置中填写可执行文件的绝对路径，保存并重启。Host 会自行添加 `acp`、`app-server` 或 `--profile acp` 参数。
 
 ### 2. 下载并启动 Host
 
@@ -103,7 +104,7 @@
 | `BIND` / `PORT` | 默认 `127.0.0.1:8765`。监听非回环地址时必须设置访问令牌，否则拒绝启动。 |
 | `FE_TOKEN` | 保护本机接口。与 Hub 的同名令牌相互独立，不必相同。 |
 | `CAPRI_HOME` | 配置与状态目录，默认 `~/.capri-host`。可用于隔离开发实例。 |
-| `CAPRI_DEFAULT_RUNTIME` | 首选 `pi`、`grok`、`codex` 或 `dsh`。浏览器已有的设备偏好优先。 |
+| `CAPRI_DEFAULT_RUNTIME` | 首选 `agy`、`pi`、`grok`、`codex` 或 `dsh`。浏览器已有的设备偏好优先。 |
 | `HOST_ID` / `HOST_NAME` | 设备标识和显示名称。多台设备不要复用标识。 |
 | `HUB_URL` / `HUB_PAIR_CODE` | 自建 Hub 地址和首次配对码。留空 Hub 地址即可仅使用本机模式。 |
 | `HUB_QUIC_HOST` / `HUB_QUIC_PIN` / `HUB_QUIC_DISABLE` | 指定 QUIC 目的地址、证书公钥指纹，或设 `HUB_QUIC_DISABLE=1` 只用 WebSocket。 |

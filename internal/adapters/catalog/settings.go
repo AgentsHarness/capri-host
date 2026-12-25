@@ -13,6 +13,7 @@ import (
 
 type RuntimePatch struct {
 	DefaultRuntime *string `json:"default_runtime"`
+	AGYBin         *string `json:"agy_bin"`
 	CodexBin       *string `json:"codex_bin"`
 	DSHBin         *string `json:"dsh_bin"`
 	GrokBin        *string `json:"grok_bin"`
@@ -20,6 +21,7 @@ type RuntimePatch struct {
 }
 
 var commands = map[string]func() string{
+	"agy":   func() string { return stdio.Find("agy") },
 	"codex": func() string { return stdio.Find("codex") },
 	"dsh":   func() string { return stdio.Find("dsh") },
 	"grok": func() string {
@@ -44,7 +46,7 @@ func Detect(id string) (string, bool) {
 // reuse the same installation, including a custom binary outside PATH.
 func Configured(id string, cfg config.Config) (string, bool) {
 	bin, known := map[string]string{
-		"codex": cfg.CodexBin, "dsh": cfg.DSHBin, "grok": cfg.GrokBin, "pi": cfg.PiBin,
+		"agy": cfg.AGYBin, "codex": cfg.CodexBin, "dsh": cfg.DSHBin, "grok": cfg.GrokBin, "pi": cfg.PiBin,
 	}[id]
 	return stdio.Find(bin), known
 }
@@ -63,6 +65,7 @@ func (p RuntimePatch) Apply(f *config.File) error {
 		id          string
 		value, dest *string
 	}{
+		{"agy", p.AGYBin, &next.AGYBin},
 		{"codex", p.CodexBin, &next.CodexBin},
 		{"dsh", p.DSHBin, &next.DSHBin},
 		{"grok", p.GrokBin, &next.GrokBin},

@@ -33,6 +33,16 @@ func (driver *Driver) SessionExtensions() []protocol.Extension {
 	if driver.Kind == "codex" {
 		return driver.addManagement(driver.codexCatalogExtensions())
 	}
+	if driver.Kind == "agy" {
+		return []protocol.Extension{
+			{Name: "mcp/list", Capability: capri.AGYMcp, Timeout: 15 * time.Second, Run: driver.agyMCPList},
+			{Name: "mcp/manage", Capability: capri.AGYMcpManage, Idle: true, Timeout: 25 * time.Second, Run: driver.agyMCPManage},
+			{Name: "plugins/list", Capability: capri.AGYPlugins, Timeout: 20 * time.Second, Run: driver.agyPluginsList},
+			{Name: "plugins/manage", Capability: capri.AGYPluginsManage, Idle: true, Timeout: 25 * time.Second, Run: driver.agyPluginsManage},
+			{Name: "skills/list", Capability: capri.AGYSkills, Timeout: 15 * time.Second, Run: driver.agySkillsList},
+			{Name: "hooks/list", Capability: capri.AGYHooks, Timeout: 15 * time.Second, Run: driver.agyHooksList},
+		}
+	}
 	if driver.Kind != "dsh" {
 		return nil
 	}
@@ -110,6 +120,9 @@ func (driver *Driver) teamState(ctx context.Context, source protocol.HistorySour
 }
 
 func (connection *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
+	if connection.driver.Kind == "agy" {
+		return connection.readAGYCommands(ctx)
+	}
 	if connection.driver.Kind == "codex" {
 		skills, err := connection.codexSkillCommands(ctx)
 		if err != nil && ctx.Err() != nil {
@@ -138,6 +151,9 @@ func (connection *peer) Commands(ctx context.Context) ([]protocol.Command, error
 func (connection *peer) Compact(ctx context.Context, instructions string) (object, error) {
 	if connection.driver.Kind == "codex" {
 		return connection.compactCodex(ctx, instructions)
+	}
+	if connection.driver.Kind == "agy" {
+		return connection.compactAGY(ctx, instructions)
 	}
 	if connection.driver.Kind != "dsh" {
 		return nil, protocol.ErrUnsupported

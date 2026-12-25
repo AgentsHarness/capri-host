@@ -213,6 +213,12 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 // Caller holds op and mu.
 func (current *session) mergeArchiveRecord(source protocol.DiscoveredSession) bool {
 	record := &current.record
+	if record.WorkspaceRoots == nil && source.Roots != nil && current.peer == nil {
+		record.WorkspaceRoots = source.Roots
+	}
+	if record.LocalTitle {
+		source.Title = record.Title
+	}
 	previous := current.archiveUpdated
 	current.archiveUpdated = source.Updated
 	newer := source.Updated > record.Updated

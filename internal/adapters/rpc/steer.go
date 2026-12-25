@@ -21,6 +21,9 @@ func (connection *peer) Steer(ctx context.Context, prompt protocol.Prompt) (bool
 			return false, protocol.ErrInvalid
 		}
 	}
+	if connection.driver.Kind == "agy" {
+		return false, connection.steerAGY(ctx, prompt)
+	}
 	reply, err := call(connection.client, ctx, "_capri/steer", object{"sessionId": connection.id, "prompt": prompt.Blocks})
 	if err != nil {
 		return false, steerError(err)
@@ -40,7 +43,7 @@ func steerError(err error) error {
 }
 
 func (connection *peer) ClearQueue(ctx context.Context) (int, error) {
-	if connection.driver.Kind == "codex" {
+	if connection.driver.Kind != "dsh" {
 		// turn/steer transfers ownership immediately. Only the Host's
 		// follow-up queue remains editable.
 		return 0, nil

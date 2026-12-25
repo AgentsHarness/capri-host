@@ -232,7 +232,8 @@ func (manager *Manager) registerArchiveBranch(parent Record, child *protocol.Dis
 	record := Record{
 		ID: child.ID, NativeID: child.NativeID, Runtime: parent.Runtime, Cwd: child.Cwd,
 		Created: created, Updated: max(created, child.Updated), Title: child.Title, NativeReplay: true, Persisted: true,
-		Model: parent.Model, Effort: parent.Effort, Fast: parent.Fast, API: parent.API, Permission: parent.Permission, Plan: parent.Plan,
+		WorkspaceRoots: parent.WorkspaceRoots,
+		Model:          parent.Model, Effort: parent.Effort, Fast: parent.Fast, API: parent.API, Permission: parent.Permission, Plan: parent.Plan,
 	}
 	if record.Title == "" {
 		record.Title = parent.Title
@@ -267,6 +268,7 @@ func (manager *Manager) registerBranch(branch *session, data capri.BranchResult)
 		}
 		if existing.generation == 0 {
 			existing.record.Model, existing.record.Effort, existing.record.API = child.Model, child.Effort, child.API
+			existing.record.WorkspaceRoots = child.WorkspaceRoots
 			existing.record.Fast = child.Fast
 			existing.record.Permission, existing.record.Plan = child.Permission, child.Plan
 			existing.record.Context = child.Context

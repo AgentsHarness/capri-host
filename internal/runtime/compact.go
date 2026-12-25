@@ -151,6 +151,7 @@ func (current *session) compactionLocked(event protocol.Event) {
 			current.beginReplay()
 		}
 		current.compactAt = now
+		current.predictionTurn = ""
 		if window := current.record.Context; window != nil && window.Size > 0 && window.Used != nil {
 			update["percentage"] = *window.Used * 100 / window.Size
 		}

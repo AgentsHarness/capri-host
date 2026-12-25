@@ -96,6 +96,9 @@ func activityRows[T any](ctx context.Context, driver *Driver, src protocol.Histo
 }
 
 func (driver *Driver) ActivityTasks(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityTask], error) {
+	if driver.Kind == "agy" {
+		return driver.agyTasks(ctx, src)
+	}
 	if driver.Kind == "codex" {
 		return driver.codexTasks(ctx, src)
 	}
@@ -103,15 +106,28 @@ func (driver *Driver) ActivityTasks(ctx context.Context, src protocol.HistorySou
 }
 
 func (driver *Driver) ActivitySubagents(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivitySubagent], error) {
+	if driver.Kind == "agy" {
+		return driver.agySubagents(ctx, src)
+	}
 	if driver.Kind == "codex" {
 		return driver.codexChildren(ctx, src)
 	}
 	return activityRows(ctx, driver, src, capri.SubagentList, harnessSubagent)
 }
 
+func (driver *Driver) ActivityProbe(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityProcess], error) {
+	if driver.Kind == "agy" {
+		return driver.agyProbe(ctx, src)
+	}
+	return protocol.ActivityRows[capri.ActivityProcess]{}, protocol.ErrUnsupported
+}
+
 func (driver *Driver) ActivityLog(ctx context.Context, src protocol.HistorySource, id string) (*capri.TaskLog, error) {
 	if id == "" {
 		return nil, protocol.ErrInvalid
+	}
+	if driver.Kind == "agy" {
+		return driver.agyTaskLog(ctx, src, id)
 	}
 	if driver.Kind == "codex" {
 		return driver.codexTaskLog(ctx, src, id)

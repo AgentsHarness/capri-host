@@ -33,8 +33,8 @@ func TestToolDescriptionsLiveAndReplay(t *testing.T) {
 				if tc.name == "bash" {
 					args["command"] = "ls"
 				}
-				p.dshTool(object{"sessionUpdate": "tool_call", "toolCallId": "t", "title": tc.name, "kind": "other", "rawInput": args})
-				p.dshTool(object{"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"})
+				p.acpTool(object{"sessionUpdate": "tool_call", "toolCallId": "t", "title": tc.name, "kind": "other", "rawInput": args})
+				p.acpTool(object{"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"})
 				replay.dshEvents([]any{object{"type": "tool/call", "id": "t", "name": tc.name, "args": tc.args}, object{"type": "tool/result", "id": "t"}})
 			} else {
 				item := object{"id": "t", "type": tc.name, "arguments": tc.args, "tool": tc.title, "status": "completed"}
@@ -174,8 +174,8 @@ func TestDSHCommandResult(t *testing.T) {
 		{"non-shell", "read", "document\n[exit code: 7]", "completed", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p.dshTool(object{"sessionUpdate": "tool_call", "toolCallId": "id", "kind": "other", "title": tc.title, "status": "in_progress"})
-			p.dshTool(object{"sessionUpdate": "tool_call_update", "toolCallId": "id", "status": "completed", "content": toolText(tc.text)})
+			p.acpTool(object{"sessionUpdate": "tool_call", "toolCallId": "id", "kind": "other", "title": tc.title, "status": "in_progress"})
+			p.acpTool(object{"sessionUpdate": "tool_call_update", "toolCallId": "id", "status": "completed", "content": toolText(tc.text)})
 			wire := got.Tool.Update(got.Type)
 			out := stdio.Map(wire["rawOutput"])
 			if wire["status"] != tc.status || out["exitCode"] != tc.code || out["signal"] != tc.signal || wire["title"] != tc.title || len(p.tools) != 0 {

@@ -73,6 +73,21 @@ func (m *Manager) visibleHits(req capri.NativeSearchRequest, matches []protocol.
 		}
 		current.mu.Unlock()
 	}
+	// Explicit Host titles are absent from native search, including for
+	// sessions outside the browser's currently loaded page.
+	var local []protocol.HistoryMatch
+	query := strings.ToLower(req.Query)
+	for _, r := range visible {
+		if r.LocalTitle && strings.Contains(strings.ToLower(r.Title), query) {
+			local = append(local, protocol.HistoryMatch{DiscoveredSession: protocol.DiscoveredSession{
+				HistorySource: r.source(0), Title: r.Title, Updated: r.Updated,
+			}})
+		}
+	}
+	if len(local) > 0 {
+		matches = append(local, matches...)
+		slices.SortStableFunc(matches, func(a, b protocol.HistoryMatch) int { return cmp.Compare(b.Updated, a.Updated) })
+	}
 	hits := []capri.NativeSessionHit{}
 	for _, match := range matches {
 		r, ok := visible[match.NativeID]
@@ -243,7 +258,7 @@ func (m *Manager) restoreRecord(kind string, s protocol.DiscoveredSession) (Reco
 	path := filepath.Join(m.dir, s.ID+".archived")
 	r, err := readRecord(path)
 	if os.IsNotExist(err) {
-		r = Record{ID: s.ID, NativeID: s.NativeID, Runtime: kind, Cwd: filepath.Clean(s.Cwd), Title: s.Title, NativeReplay: true, Persisted: true, Created: s.Created, Updated: s.Updated}
+		r = Record{ID: s.ID, NativeID: s.NativeID, WorkspaceRoots: s.Roots, Runtime: kind, Cwd: filepath.Clean(s.Cwd), Title: s.Title, NativeReplay: true, Persisted: true, Created: s.Created, Updated: s.Updated}
 	} else if err != nil {
 		return Record{}, err
 	}

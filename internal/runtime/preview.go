@@ -13,9 +13,18 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+type previewFlight struct {
+	done    chan struct{}
+	catalog capri.ModelCatalog
+	err     error
+}
+
+const previewSchemaVersion = 2
+
 // Only public capabilities belong here. Current selections and grants belong
 // to the session. Use file metadata, never the contents of credential files.
 type previewSnapshot struct {
+	Schema      int
 	Source      string
 	Models      []capri.CatalogModel
 	Images      *bool
@@ -44,11 +53,11 @@ func (manager *Manager) previewSnapshot(driver protocol.Driver) (previewSnapshot
 	path := filepath.Join(filepath.Dir(manager.dir), "cache", "runtimes", filepath.Base(driver.Info().ID)+".json")
 	var data previewSnapshot
 	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < 7*24*time.Hour {
-		if raw, err := os.ReadFile(path); err == nil && json.Unmarshal(raw, &data) == nil && data.Source == key {
+		if raw, err := os.ReadFile(path); err == nil && json.Unmarshal(raw, &data) == nil && data.Schema == previewSchemaVersion && data.Source == key {
 			return data, path
 		}
 	}
-	return previewSnapshot{Source: key}, path
+	return previewSnapshot{Schema: previewSchemaVersion, Source: key}, path
 }
 
 func (manager *Manager) rememberPreview(driver protocol.Driver, models *capri.ModelCatalog, modes *capri.RuntimeModes) {
@@ -111,7 +120,55 @@ func (manager *Manager) previewModels(ctx context.Context, driver protocol.Drive
 	if data.Images != nil {
 		models.SupportsImages = data.Images
 	}
+	if len(models.AvailableModels) == 0 {
+		if fallback, ok := driver.(interface {
+			DiscoverModels(context.Context) (capri.ModelCatalog, error)
+		}); ok {
+			discovered, err := manager.discoverModels(ctx, driver, fallback)
+			if err != nil {
+				return capri.ModelCatalog{}, err
+			}
+			models = discovered
+		}
+	}
 	return normalizeCatalog(models), nil
+}
+
+func (manager *Manager) discoverModels(ctx context.Context, driver protocol.Driver, fallback interface {
+	DiscoverModels(context.Context) (capri.ModelCatalog, error)
+}) (capri.ModelCatalog, error) {
+	id := driver.Info().ID
+	manager.previewMu.Lock()
+	if flight := manager.previewFlights[id]; flight != nil {
+		manager.previewMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return capri.ModelCatalog{}, ctx.Err()
+		case <-flight.done:
+			return flight.catalog, flight.err
+		}
+	}
+	flight := &previewFlight{done: make(chan struct{})}
+	if manager.previewFlights == nil {
+		manager.previewFlights = make(map[string]*previewFlight)
+	}
+	manager.previewFlights[id] = flight
+	manager.previewMu.Unlock()
+
+	defer func() {
+		manager.previewMu.Lock()
+		delete(manager.previewFlights, id)
+		close(flight.done)
+		manager.previewMu.Unlock()
+	}()
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	catalog, err := fallback.DiscoverModels(fetchCtx)
+	if err == nil && len(catalog.AvailableModels) > 0 {
+		manager.rememberPreview(driver, &catalog, nil)
+	}
+	flight.catalog, flight.err = catalog, err
+	return catalog, err
 }
 
 func (manager *Manager) previewModes(ctx context.Context, driver protocol.Driver) (capri.RuntimeModes, error) {
@@ -149,7 +206,7 @@ func (manager *Manager) capturePreview(ctx context.Context, driver protocol.Driv
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if reader, ok := peer.(protocol.Models); ok && models == nil && len(data.Models) == 0 {
+	if reader, ok := peer.(protocol.Models); ok && models == nil && (len(data.Models) == 0 || data.Images == nil && driver.Info().Capabilities[capri.ImageHandshake]) {
 		if catalog, err := reader.Models(ctx); err == nil {
 			models = &catalog
 		}

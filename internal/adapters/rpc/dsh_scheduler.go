@@ -108,6 +108,10 @@ func (d *Driver) startScheduler(ctx context.Context) error {
 // Startup and last-session close share the same process. A scheduled turn
 // can wake a cold session without keeping every conversation attached.
 func (d *Driver) RunBackground(ctx context.Context) {
+	if d.Kind == "agy" {
+		d.watchAGYArchive(ctx, 0)
+		return
+	}
 	if d.Kind != "dsh" {
 		return
 	}

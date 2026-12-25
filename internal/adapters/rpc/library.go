@@ -34,6 +34,9 @@ func (d *Driver) SearchHistory(ctx context.Context, query string, limit int, par
 	if strings.TrimSpace(query) == "" || limit < 1 || limit > 100 {
 		return nil, protocol.ErrInvalid
 	}
+	if d.Kind == "agy" {
+		return d.searchAGYHistory(ctx, query, limit)
+	}
 	var hits []protocol.HistoryMatch
 	err := d.withCatalog(ctx, func(client *stdio.Client) error {
 		if d.Kind == "dsh" {
@@ -88,6 +91,9 @@ func (d *Driver) codexLibraryRow(thread object) (protocol.DiscoveredSession, boo
 }
 
 func (d *Driver) ArchivedSessions(ctx context.Context) ([]protocol.DiscoveredSession, error) {
+	if d.Kind == "agy" {
+		return nil, protocol.ErrUnsupported
+	}
 	if d.Kind == "dsh" {
 		home, err := d.archiveHome()
 		if err != nil {
@@ -114,6 +120,9 @@ func (d *Driver) ArchivedSessions(ctx context.Context) ([]protocol.DiscoveredSes
 func (d *Driver) ChangeArchive(ctx context.Context, source protocol.HistorySource, action string) error {
 	if source.NativeID == "" || !filepath.IsAbs(source.Cwd) {
 		return protocol.ErrInvalid
+	}
+	if d.Kind == "agy" {
+		return protocol.ErrUnsupported
 	}
 	method := ""
 	switch action {

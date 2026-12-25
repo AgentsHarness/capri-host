@@ -104,7 +104,7 @@ func describeDSHTool(tool *protocol.Tool) {
 	}
 }
 
-func (connection *peer) dshTool(update object) {
+func (connection *peer) acpTool(update object) {
 	tool := &protocol.Tool{
 		ID: stdio.Text(update["toolCallId"]), Kind: stdio.Text(update["kind"]),
 		Title: stdio.Text(update["title"]), Status: stdio.Text(update["status"]),
@@ -116,7 +116,21 @@ func (connection *peer) dshTool(update object) {
 	if kind == protocol.ToolUpdate {
 		connection.updateTool(tool, out)
 	}
-	describeDSHTool(tool)
+	if connection.driver != nil && connection.driver.Kind == "agy" {
+		tool.Extra["runtimeId"] = "agy"
+		if agyNormalizeEditDiffBlocks(tool.Extra, out) {
+			if content, ok := tool.Extra["content"].([]any); ok {
+				tool.Content = content
+				delete(tool.Extra, "content")
+			}
+		}
+		if len(out) > 0 {
+			tool.RawOutput = out
+		}
+	} else {
+		describeDSHTool(tool)
+		setDSHToolOutput(tool, out)
+	}
 	if kind == protocol.ToolCall && tool.Status != "completed" && tool.Status != "failed" {
 		parts := []string{tool.Title}
 		input := stdio.Map(tool.RawInput)
@@ -127,7 +141,6 @@ func (connection *peer) dshTool(update object) {
 		}
 		connection.startTool(tool, strings.Join(parts, "\n"))
 	}
-	setDSHToolOutput(tool, out)
 	connection.sink.Emit(protocol.Event{Type: kind, Tool: tool})
 }
 

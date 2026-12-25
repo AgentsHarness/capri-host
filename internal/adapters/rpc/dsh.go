@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strconv"
@@ -12,8 +13,15 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-func (connection *peer) openDSH(ctx context.Context, cwd, agentPreset string) error {
-	params := object{"cwd": cwd, "mcpServers": []any{}}
+func (connection *peer) openACP(ctx context.Context, record protocol.OpenOptions) error {
+	agentPreset := record.AgentPreset
+	params := object{"cwd": record.Cwd, "mcpServers": []any{}}
+	if connection.driver.Kind == "agy" && len(record.AdditionalDirectories) > 0 {
+		if stdio.Map(connection.driver.sessionCaps["additionalDirectories"]) == nil {
+			return protocol.ErrUnsupported
+		}
+		params["additionalDirectories"] = record.AdditionalDirectories
+	}
 	method := "session/new"
 	if connection.id != "" {
 		method = "session/resume"
@@ -23,7 +31,13 @@ func (connection *peer) openDSH(ctx context.Context, cwd, agentPreset string) er
 	}
 	result, err := call(connection.client, ctx, method, params)
 	if err != nil {
+		if connection.driver.Kind == "agy" {
+			return agyError(err)
+		}
 		return err
+	}
+	if returned := stdio.Text(result["sessionId"]); method == "session/resume" && returned != "" && returned != connection.id {
+		return protocol.ErrConflict
 	}
 	if method == "session/new" {
 		connection.id = stdio.Text(result["sessionId"])
@@ -41,16 +55,26 @@ func (connection *peer) openDSH(ctx context.Context, cwd, agentPreset string) er
 func (connection *peer) setOptions(result object) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
+	if connection.driver != nil && connection.driver.Kind == "agy" {
+		if parsed := parseAGYACPModels(result["models"]); len(parsed) > 0 {
+			connection.agyEfforts = parsed
+		}
+	}
 	options, ok := result["configOptions"].([]any)
 	if !ok {
 		return
 	}
 	connection.options = options
-	connection.model = stdio.Text(dshConfig(options, "model")["currentValue"])
+	connection.model = stdio.Text(acpConfig(options, "model")["currentValue"])
 	connection.effort, _ = dshEfforts(options)
+	if connection.driver != nil && connection.driver.Kind == "agy" && connection.permission != agyFullAccessMode {
+		if native := stdio.Text(acpConfig(options, "mode")["currentValue"]); native != "" {
+			connection.permission = native
+		}
+	}
 }
 
-func dshConfig(options []any, id string) object {
+func acpConfig(options []any, id string) object {
 	for _, raw := range options {
 		entry := stdio.Map(raw)
 		if entry["id"] == id {
@@ -75,31 +99,33 @@ func selectOptions(entry object) []object {
 	return out
 }
 
-func (connection *peer) dshModels() capri.ModelCatalog {
+func (connection *peer) acpModels() capri.ModelCatalog {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	rows := []capri.CatalogModel{}
-	for _, option := range selectOptions(dshConfig(connection.options, "model")) {
+	for _, option := range selectOptions(acpConfig(connection.options, "model")) {
 		model := stdio.Text(option["value"])
 		if model == "" {
 			continue
 		}
 		row := capri.CatalogModel{
 			ModelID: model, Name: stdio.Text(option["name"]),
-			Description: stdio.Text(option["description"]), SupportsImages: new(false),
+			Description: stdio.Text(option["description"]), SupportsImages: new(connection.driver != nil && connection.driver.Kind == "agy" && connection.images),
 		}
 		if row.ModelID == connection.model {
 			readDSHEfforts(&row, connection.options)
+		} else if connection.driver != nil && connection.driver.Kind == "agy" {
+			applyAGYEfforts(&row, connection.agyEfforts)
 		}
 		rows = append(rows, row)
 	}
 	return capri.ModelCatalog{SupportsImages: new(connection.images), AvailableModels: rows, CurrentModelID: connection.model, ReasoningEffort: connection.effort}
 }
 
-// The ACP reader also calls dshModels while dispatching notifications.
+// The ACP reader also calls acpModels while dispatching notifications.
 // Keep the additional request on the caller side of that reader.
 func (connection *peer) currentDSHModels(ctx context.Context) (capri.ModelCatalog, error) {
-	catalog := connection.dshModels()
+	catalog := connection.acpModels()
 	for i := range catalog.AvailableModels {
 		row := &catalog.AvailableModels[i]
 		if row.ModelID == catalog.CurrentModelID {
@@ -144,7 +170,10 @@ type dshEffort struct {
 // protocol reserves empty for an omitted choice. Allocate a distinct value
 // only within this model's selector, retaining the native value for writes.
 func dshEfforts(options []any) (string, []dshEffort) {
-	entry := dshConfig(options, "reasoning_effort")
+	entry := acpConfig(options, "reasoning_effort")
+	if entry == nil {
+		entry = acpConfig(options, "thought_level")
+	}
 	current, hasCurrent := entry["currentValue"].(string)
 	var levels []dshEffort
 	seen := make(map[string]bool)
@@ -209,22 +238,26 @@ func (connection *peer) dshEffortValue(model, effort string) (string, error) {
 	return "", protocol.ErrInvalid
 }
 
-func (connection *peer) setDSHModel(ctx context.Context, model, effort string) error {
-	set := func(id, value string) error {
-		result, err := call(connection.client, ctx, "session/set_config_option", object{"sessionId": connection.id, "configId": id, "value": value})
-		if err != nil {
-			return err
+func (connection *peer) setACPOption(ctx context.Context, id, value string) error {
+	result, err := call(connection.client, ctx, "session/set_config_option", object{"sessionId": connection.id, "configId": id, "value": value})
+	if err != nil {
+		if connection.driver != nil && connection.driver.Kind == "agy" {
+			return agyError(err)
 		}
-		connection.setOptions(result)
-		return nil
+		return err
 	}
+	connection.setOptions(result)
+	return nil
+}
+
+func (connection *peer) setACPModel(ctx context.Context, model, effort string) error {
 	connection.mu.Lock()
 	current := connection.model
 	connection.mu.Unlock()
 	if model == "" {
 		model = current
 	} else if model != current || effort == "" {
-		if err := set("model", model); err != nil {
+		if err := connection.setACPOption(ctx, "model", model); err != nil {
 			return err
 		}
 	}
@@ -237,25 +270,32 @@ func (connection *peer) setDSHModel(ctx context.Context, model, effort string) e
 	if err != nil {
 		return err
 	}
-	return set("reasoning_effort", value)
+	if connection.driver.Kind == "agy" {
+		return connection.setACPOption(ctx, "thought_level", value)
+	}
+	return connection.setACPOption(ctx, "reasoning_effort", value)
 }
 
-func (connection *peer) startDSH(ctx context.Context, prompt protocol.Prompt) error {
+func (connection *peer) startACP(ctx context.Context, prompt protocol.Prompt) error {
 	for _, block := range prompt.Blocks {
 		if block["type"] == "image" && !connection.images {
-			return errors.New("DSH 未声明图片输入能力")
+			return errors.New("Agent 未声明图片输入能力")
 		}
 	}
-	return connection.beginDSH(ctx, prompt.ID, "session/prompt", object{"prompt": prompt.Blocks})
+	return connection.beginACP(ctx, prompt.ID, "session/prompt", object{"prompt": prompt.Blocks})
 }
 
 type dshTurnBudget struct {
-	cancel    context.CancelCauseFunc
-	timer     *time.Timer
-	started   time.Time
-	remaining time.Duration
-	dialogs   map[string]bool
-	waiting   int
+	agySteers   chan agySteer
+	agyUsage    capri.Tokens
+	agyThoughts agyThoughtStream
+	done        <-chan struct{}
+	cancel      context.CancelCauseFunc
+	timer       *time.Timer
+	started     time.Time
+	remaining   time.Duration
+	dialogs     map[string]bool
+	waiting     int
 }
 
 func newDSHTurnBudget() (context.Context, *dshTurnBudget) {
@@ -302,8 +342,8 @@ func (connection *peer) endDSHBudget(budget *dshTurnBudget) {
 	}
 }
 
-func (connection *peer) beginDSH(ctx context.Context, turn, method string, params object) error {
-	// DSH replies only at turn end. Write first so an immediate cancel
+func (connection *peer) beginACP(ctx context.Context, turn, method string, params object) error {
+	// ACP replies only at turn end. Write first so an immediate cancel
 	// cannot overtake the prompt, then wait independently of Start's context.
 	params["sessionId"] = connection.id
 	connection.mu.Lock()
@@ -312,21 +352,41 @@ func (connection *peer) beginDSH(ctx context.Context, turn, method string, param
 		return protocol.ErrBusy
 	}
 	turnCtx, budget := newDSHTurnBudget()
+	if connection.driver.Kind == "agy" {
+		budget.agySteers = make(chan agySteer)
+		budget.agyThoughts = agyThoughtStream{turn: turn, since: budget.started.UnixMilli()}
+		budget.done = turnCtx.Done()
+	}
 	connection.dshBudget = budget
 	connection.mu.Unlock()
 	wait, err := connection.client.BeginCall(ctx, object{"jsonrpc": "2.0", "method": method, "params": params})
 	if err != nil {
 		connection.endDSHBudget(budget)
+		if connection.driver.Kind == "agy" {
+			return agyError(err)
+		}
 		return err
 	}
 	go func() {
-		result, err := wait(turnCtx)
+		var result object
+		var err error
+		if budget.agySteers != nil {
+			result, err = connection.waitAGYTurn(turnCtx, budget.agySteers, wait)
+		} else {
+			result, err = wait(turnCtx)
+		}
 		if errors.Is(err, context.Canceled) {
 			err = context.Cause(turnCtx)
 		}
 		connection.endDSHBudget(budget)
+		if budget.agySteers != nil {
+			budget.agyThoughts.finish(connection)
+		}
 		event := protocol.Event{Type: protocol.Done}
 		if err != nil {
+			if connection.driver.Kind == "agy" {
+				err = agyError(err)
+			}
 			event = protocol.Event{Type: protocol.Failed, Text: err.Error()}
 		} else if result["stopReason"] == "cancelled" {
 			event.Type = protocol.Cancelled
@@ -337,7 +397,10 @@ func (connection *peer) beginDSH(ctx context.Context, turn, method string, param
 	return nil
 }
 
-func (connection *peer) dshEvent(method string, params object, id any) bool {
+func (connection *peer) acpEvent(method string, params object, id any) bool {
+	if connection.driver.Kind == "agy" && method != "session/update" && method != "session/request_permission" {
+		return false
+	}
 	if strings.HasPrefix(method, "_capri/activity/") {
 		connection.harnessActivity(method, params)
 		return true
@@ -372,21 +435,33 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 		}
 	case "session/update":
 		update := stdio.Map(params["update"])
+		meta := stdio.Map(params["_meta"])
+		stamp := number(meta["agentTimestampMs"])
 		switch update["sessionUpdate"] {
 		case "usage_update":
 			used, hasUsed := update["used"].(float64)
 			size, _ := update["size"].(float64)
 			if hasUsed && used >= 0 {
 				n := int64(used)
-				connection.sink.Emit(protocol.Event{Type: protocol.Usage, Context: &capri.ContextUsage{Used: &n, Size: int64(size)}})
+				window := &capri.ContextUsage{Used: &n, Size: int64(size)}
+				event := protocol.Event{Type: protocol.Usage, Context: window}
+				if connection.driver.Kind == "agy" {
+					connection.mu.Lock()
+					connection.agyContext = window
+					event.Usage = connection.dshBudget.agyUsageDelta(update)
+					connection.mu.Unlock()
+					if event.Usage != nil {
+						connection.closeAGYThought(stamp)
+					}
+				}
+				connection.sink.Emit(event)
 			}
 		case "agent_message_chunk", "agent_thought_chunk":
-			meta := stdio.Map(params["_meta"])
 			event := protocol.Event{
 				Type:          protocol.Text,
 				Text:          stdio.Text(stdio.Map(update["content"])["text"]),
 				StreamStartMs: number(meta["streamStartMs"]),
-				TimestampMs:   number(meta["agentTimestampMs"]),
+				TimestampMs:   stamp,
 			}
 			if update["sessionUpdate"] == "agent_thought_chunk" {
 				event.Type = protocol.Thought
@@ -394,36 +469,67 @@ func (connection *peer) dshEvent(method string, params object, id any) bool {
 					event.Thought = dshSpan(stdio.Text(update["messageId"]), int(number(span["index"])), number(span["startMs"]), number(span["endMs"]))
 				}
 			}
+			if connection.driver.Kind == "agy" && event.Text != "" {
+				connection.agyChunk(&event)
+			}
 			connection.sink.Emit(event)
 		case "tool_call", "tool_call_update":
-			connection.dshTool(update)
+			if connection.driver.Kind == "agy" && update["sessionUpdate"] == "tool_call" {
+				connection.closeAGYThought(stamp)
+			}
+			connection.acpTool(update)
+			if connection.agyWake != nil {
+				switch update["name"] {
+				case "run_command", "invoke_subagent", "send_message":
+					select {
+					case connection.agyWake <- struct{}{}:
+					default:
+					}
+				}
+			}
 		case "config_option_update":
 			connection.setOptions(update)
-			data := connection.dshModels()
-			connection.sink.Emit(protocol.Event{Type: protocol.Model, Model: data.CurrentModelID})
+			data := connection.acpModels()
+			connection.sink.Emit(protocol.Event{Type: protocol.Model, Model: data.CurrentModelID, Effort: &data.ReasoningEffort})
 		}
 	case "session/request_permission":
+		if connection.driver.Kind == "agy" {
+			connection.closeAGYThought(number(stdio.Map(params["_meta"])["agentTimestampMs"]))
+		}
 		call := stdio.Map(params["toolCall"])
 		title, record := connection.approval(stdio.Text(call["toolCallId"]))
 		if title == "" {
 			title = stdio.Text(call["title"])
 		}
 		if title == "" {
-			title = "DSH 请求执行工具"
+			title = "Agent 请求执行工具"
 		}
 		req := protocol.Interaction{Kind: protocol.Permission, Title: title}
 		denials := make(map[string]bool)
+		var allowOnce, allowAlways string
 		for _, raw := range stdio.List(params["options"]) {
 			item := stdio.Map(raw)
 			option := protocol.Option{ID: stdio.Text(item["optionId"]), Label: stdio.Text(item["name"])}
 			switch item["kind"] {
 			case "allow_once":
 				option.Label = "仅允许本次"
+				if allowOnce == "" && option.ID != "" {
+					allowOnce = option.ID
+				}
+			case "allow_always":
+				if allowAlways == "" && option.ID != "" {
+					allowAlways = option.ID
+				}
 			case "reject_once":
 				option.Label = "拒绝"
 			}
 			denials[option.ID] = item["kind"] == "reject_once" || item["kind"] == "reject_always"
 			req.Options = append(req.Options, option)
+		}
+		if autoAllow := cmp.Or(allowOnce, allowAlways); connection.agyAutoApprove() && autoAllow != "" {
+			record(false, false)
+			_ = connection.reply(id, object{"outcome": object{"outcome": "selected", "optionId": autoAllow}})
+			return true
 		}
 		connection.ask(id, req, func(answer protocol.Answer) error {
 			outcome := object{"outcome": "cancelled"}

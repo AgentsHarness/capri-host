@@ -33,7 +33,7 @@ func TestRuntimeSettingsSaveClearAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]string{
-		"default_runtime": " pi ", "pi_bin": " " + bin, "codex_bin": bin, "dsh_bin": bin,
+		"default_runtime": " pi ", "pi_bin": " " + bin, "codex_bin": bin, "dsh_bin": bin, "agy_bin": bin,
 		"pi_sessions_dir": dir, "pi_approval_extension": extension,
 	})
 	rec := postJSON(t, s, "/api/host/config", string(body))
@@ -48,7 +48,7 @@ func TestRuntimeSettingsSaveClearAndRestart(t *testing.T) {
 		t.Fatalf("missing settings metadata: %s", rec.Body.String())
 	}
 	f := response.Config
-	if f.PiBin != bin || f.DefaultRuntime != "pi" || f.CodexBin != bin || f.DSHBin != bin || f.PiSessionsDir != dir || f.PiApprovalExtension != extension {
+	if f.PiBin != bin || f.DefaultRuntime != "pi" || f.CodexBin != bin || f.DSHBin != bin || f.AGYBin != bin || f.PiSessionsDir != dir || f.PiApprovalExtension != extension {
 		t.Fatalf("incomplete response: %+v", f)
 	}
 	if loaded := config.Load(); loaded.DefaultRuntime != "codex" || loaded.PiBin != bin || loaded.PiApprovalExtension != extension {
@@ -67,7 +67,7 @@ func TestRuntimeSettingsSaveClearAndRestart(t *testing.T) {
 		t.Fatal(clear.Body.String())
 	}
 	saved, err := config.LoadFile()
-	if err != nil || saved.DefaultRuntime != "" || saved.PiApprovalExtension != "" || saved.CodexBin != "" || saved.PiSessionsDir != dir || saved.DSHBin != bin || saved.AgentEnv["OTHER"] != "keep" || !saved.ShouldKeepAwake() {
+	if err != nil || saved.DefaultRuntime != "" || saved.PiApprovalExtension != "" || saved.CodexBin != "" || saved.PiSessionsDir != dir || saved.DSHBin != bin || saved.AGYBin != bin || saved.AgentEnv["OTHER"] != "keep" || !saved.ShouldKeepAwake() {
 		t.Fatalf("incorrect partial update: %+v, %v", saved, err)
 	}
 	raw, err := os.ReadFile(config.Path())

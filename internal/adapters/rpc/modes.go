@@ -14,18 +14,34 @@ import (
 const defaultCodexPermission = "workspace-write"
 
 func (driver *Driver) RestoredMode(saved capri.ModePatch) capri.ModePatch {
-	if driver.Kind != "codex" {
+	switch driver.Kind {
+	case "codex":
+		if saved.Permission == "" {
+			saved.Permission = defaultCodexPermission
+		}
+		return saved
+	case "agy":
+		if saved.Permission == "" {
+			saved.Permission = "default"
+		}
+		return saved
+	default:
 		return capri.ModePatch{}
 	}
-	if saved.Permission == "" {
-		saved.Permission = defaultCodexPermission
-	}
-	return saved
 }
 
 func (driver *Driver) PreviewModes(ctx context.Context) (capri.RuntimeModes, error) {
 	if err := ctx.Err(); err != nil {
 		return capri.RuntimeModes{}, err
+	}
+	if driver.Kind == "agy" {
+		return capri.RuntimeModes{Permission: "default", Options: []capri.ModeOption{
+			{Value: "default", Name: "Default", Description: "Ask before edits and commands, per your permission settings."},
+			{Value: "accept-edits", Name: "Accept edits", Description: "Approve file edits in the workspace without asking."},
+			{Value: "auto", Name: "Auto", Description: "Approve edits and safe commands; ask before irreversible actions."},
+			{Value: "plan", Name: "Plan", Description: "Plan carefully before executing a task."},
+			agyFullAccessOption(),
+		}}, nil
 	}
 	modes := permissionOptions()
 	modes.Plan = new(false)
@@ -77,17 +93,27 @@ func codexModes(ctx context.Context, client *stdio.Client) (capri.RuntimeModes, 
 }
 
 func (connection *peer) ModeOverrides() capri.ModePatch {
-	if connection.driver.Kind != "codex" {
-		return capri.ModePatch{}
-	}
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
-	return capri.ModePatch{Permission: connection.permission, Plan: connection.codex.plan}
+	if connection.driver.Kind == "codex" {
+		return capri.ModePatch{Permission: connection.permission, Plan: connection.codex.plan}
+	}
+	if connection.driver.Kind == "agy" {
+		permission := connection.permission
+		if permission == "" {
+			permission = stdio.Text(acpConfig(connection.options, "mode")["currentValue"])
+		}
+		return capri.ModePatch{Permission: permission}
+	}
+	return capri.ModePatch{}
 }
 
 func (connection *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri.RuntimeModes, error) {
 	if err := ctx.Err(); err != nil {
 		return capri.RuntimeModes{}, err
+	}
+	if connection.driver.Kind == "agy" {
+		return connection.agyModes(ctx, patch)
 	}
 	if connection.driver.Kind == "codex" {
 		state, err := codexModes(ctx, connection.client)

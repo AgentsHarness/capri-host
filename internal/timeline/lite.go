@@ -99,6 +99,8 @@ var liteKeepKeys = map[string]bool{
 	"exitCode":     true,
 	"entry_count":  true,
 	"entryCount":   true,
+	"insertions":   true,
+	"deletions":    true,
 }
 
 // liteHardKeepKeys：一字不动（含 command——回放行头要完整命令，不截头）。
@@ -124,6 +126,7 @@ var liteHardKeepKeys = map[string]bool{
 // liteRawInputKeep：折叠卡行头用到的 rawInput 键，其余整键删除。
 var liteRawInputKeep = map[string]bool{
 	"path":             true,
+	"Path":             true,
 	"file_path":        true,
 	"filePath":         true,
 	"target_file":      true,

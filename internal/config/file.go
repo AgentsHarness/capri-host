@@ -33,6 +33,7 @@ type File struct {
 	PiSessionsDir       string `json:"pi_sessions_dir,omitempty"`
 	PiApprovalExtension string `json:"pi_approval_extension,omitempty"`
 	DefaultRuntime      string `json:"default_runtime,omitempty"`
+	AGYBin              string `json:"agy_bin,omitempty"`
 	CodexBin            string `json:"codex_bin,omitempty"`
 	DSHBin              string `json:"dsh_bin,omitempty"`
 	// AgentEnv 是额外传给本机 grok agent 子进程的环境变量。代理变量由

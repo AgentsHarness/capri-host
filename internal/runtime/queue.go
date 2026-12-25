@@ -142,7 +142,7 @@ func (current *session) dequeue(event protocol.Event) {
 		if next.Behavior == capri.FollowUp {
 			if !event.BatchMember {
 				pending := current.drainedInputs
-				current.completeTurn("end_turn", "")
+				current.completeTurn(protocol.Event{Type: protocol.Done})
 				current.drainedInputs = pending
 				next.Behavior = ""
 				current.begin(next)
@@ -166,7 +166,7 @@ func (current *session) dequeue(event protocol.Event) {
 		current.queueChanged()
 		current.publishInput(next, time.Now().UnixMilli())
 	} else {
-		current.completeTurn("end_turn", "")
+		current.completeTurn(protocol.Event{Type: protocol.Done})
 		current.begin(next)
 	}
 }
@@ -205,7 +205,7 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 		}
 		n = current.submittedCount()
 		if err != nil || removed != n {
-			current.finish("error", "无法确认排队消息是否已送达，已暂停后续队列")
+			current.finish(protocol.Event{Type: protocol.Failed, Text: "无法确认排队消息是否已送达，已暂停后续队列"})
 			current.mu.Unlock()
 			if err != nil {
 				current.stop()
@@ -213,7 +213,7 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 			return
 		}
 		if n > 0 && !current.queueCapabilities()[capri.FollowUp] {
-			current.finish("error", "引导未送达，当前运行时不支持后续排队")
+			current.finish(protocol.Event{Type: protocol.Failed, Text: "引导未送达，当前运行时不支持后续排队"})
 			current.mu.Unlock()
 			return
 		}
@@ -226,13 +226,13 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 		event.Type = protocol.Cancelled
 	}
 	current.settling, current.cancelSettled = false, false
-	reason, message := terminalResult(event)
 	if event.Type != protocol.Done || len(current.queue) == 0 {
-		current.finish(reason, message)
+		current.finish(event)
 		current.mu.Unlock()
 		return
 	}
-	current.completeTurn(reason, message)
+	// The next prompt is already queued, so there is nothing to predict.
+	current.completeTurn(protocol.Event{Type: protocol.Done})
 	current.startQueued(0)
 }
 

@@ -16,6 +16,7 @@ import (
 
 // Accessed under peer.mu, including from the asynchronous notification reader.
 type codexState struct {
+	modelProvider  string
 	fast           *bool
 	plan           *bool
 	noLiveReviewer bool
@@ -25,6 +26,9 @@ type codexState struct {
 	reviewRoot     string
 	reviewStarting bool
 	completedTurn  string
+	predictionTurn string
+	predictionText string
+	cancelSample   context.CancelFunc
 	readTurn       string
 	readRevision   string
 	totalTokens    int64
@@ -70,6 +74,7 @@ func (connection *peer) openCodex(ctx context.Context, cwd string) error {
 		return err
 	}
 	connection.id = stdio.Text(stdio.Map(result["thread"])["id"])
+	connection.codex.modelProvider = stdio.Text(result["modelProvider"])
 	if connection.codex.fast == nil && codexFastTier(result["serviceTier"]) {
 		connection.codex.fast = new(true)
 	}

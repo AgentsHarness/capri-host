@@ -224,12 +224,12 @@ process.stdout.write(JSON.stringify(deliveries))`
 	var prompt *protocol.Prompt
 	driver := &Driver{Kind: "dsh", Env: []string{"DSH_HOME=" + home}}
 	p := peer{driver: driver, sink: protocol.Sink{Emit: func(event protocol.Event) { prompt = event.Submission }}}
-	p.dshEvent("_capri/delivery", rows[0], nil)
+	p.acpEvent("_capri/delivery", rows[0], nil)
 	if prompt == nil || prompt.ID != "native-message" || len(prompt.Blocks) != 2 || prompt.Blocks[0]["data"] != "aW1hZ2U=" || prompt.Blocks[1]["text"] != "[文件：document.txt]" {
 		t.Fatal(prompt)
 	}
 	archiveFile(t, path, []byte("other"))
-	p.dshEvent("_capri/delivery", rows[0], nil)
+	p.acpEvent("_capri/delivery", rows[0], nil)
 	if prompt.Blocks[0]["type"] != "text" || prompt.Blocks[0]["data"] != nil {
 		t.Fatal("attachment digest mismatch was ignored")
 	}

@@ -46,6 +46,7 @@ type session struct {
 	lastTurnAt      int64
 	lastTurnFailed  bool
 	lastPromptID    string
+	predictionTurn  string
 	lastAction      string
 	lastActionAt    int64
 	started         int64
@@ -143,6 +144,7 @@ func (current *session) openWithPreset(ctx context.Context, agentPreset string) 
 		current.genRate = genrate.New()
 	}
 	current.generation++
+	current.predictionTurn = ""
 	current.dialogIDs = nil
 	current.replying = 0
 	generation := current.generation
@@ -255,7 +257,7 @@ func (current *session) detachLocked(reason string) protocol.Peer {
 		current.detach = nil
 	}
 	current.interruptCompactionLocked(reason)
-	current.finish("error", reason)
+	current.finish(protocol.Event{Type: protocol.Failed, Text: reason})
 	current.endReplay()
 	current.clearPending()
 	return peer
@@ -292,6 +294,7 @@ func (current *session) queueChanged() {
 }
 
 func (current *session) begin(prompt protocol.Prompt) {
+	current.predictionTurn = ""
 	current.lastAction, current.lastActionAt = "user_message_chunk", time.Now().UnixMilli()
 	current.beginReplay()
 	if current.record.NativeReplay {
@@ -351,11 +354,11 @@ func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
 	}
 }
 
-func (current *session) finish(reason, message string) {
+func (current *session) finish(event protocol.Event) {
 	if current.active == nil {
 		return
 	}
-	current.completeTurn(reason, message)
+	current.completeTurn(event)
 	current.settling, current.cancelSettled = false, false
 	if !current.hosted {
 		current.queue = nil
@@ -371,7 +374,8 @@ func (current *session) finish(reason, message string) {
 }
 
 // A follow-up closes the previous turn without discarding the remaining queue.
-func (current *session) completeTurn(reason, message string) {
+func (current *session) completeTurn(event protocol.Event) {
+	reason, message := terminalResult(event)
 	current.flush()
 	current.resetGenRate()
 	current.clearPending()
@@ -388,7 +392,12 @@ func (current *session) completeTurn(reason, message string) {
 		current.publish(capri.Event{"type": "error", "message": message, "source": "agent", "meta": meta})
 	}
 	current.appendUpdate(update, now.UnixMilli())
-	current.publish(capri.Event{"type": "turn_completed", "update": update, "meta": meta, "stopReason": reason})
+	completed := capri.Event{"type": "turn_completed", "update": update, "meta": meta, "stopReason": reason}
+	if event.Type == protocol.Done && event.PredictionTurnID != "" {
+		current.predictionTurn = event.PredictionTurnID
+		completed["predictionTurnId"] = event.PredictionTurnID
+	}
+	current.publish(completed)
 	current.publish(capri.Event{"type": "done", "stopReason": reason, "meta": meta})
 	current.active = nil
 	current.drainedInputs = nil
@@ -455,6 +464,14 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		return
 	}
 	switch event.Type {
+	case protocol.Prediction:
+		if current.active == nil && !current.closed && event.PredictionTurnID != "" &&
+			event.PredictionTurnID == current.predictionTurn && event.Text != "" {
+			current.publish(capri.Event{"type": "follow_ups", "params": map[string]any{
+				"sourceTurnId": event.PredictionTurnID, "prediction": event.Text,
+			}})
+		}
+		return
 	case protocol.RetryStatus:
 		if current.active != nil {
 			current.publish(capri.Event{"type": "status", "text": "", "retrying": event.Retrying})
@@ -612,8 +629,7 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 			go current.advance(generation, current.active.ID, event)
 			return
 		}
-		reason, text := terminalResult(event)
-		current.finish(reason, text)
+		current.finish(event)
 	}
 }
 
@@ -722,7 +738,7 @@ func (current *session) submit(ctx context.Context, peer protocol.Peer, prompt p
 			delete(current.seen, prompt.ID)
 		}
 		if current.active != nil && current.active.ID == prompt.ID {
-			current.finish("error", err.Error())
+			current.finish(protocol.Event{Type: protocol.Failed, Text: err.Error()})
 		} else {
 			for index, next := range current.queue {
 				if next.ID == prompt.ID {

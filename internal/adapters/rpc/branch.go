@@ -51,6 +51,9 @@ func (driver *Driver) Branch(ctx context.Context, source protocol.HistorySource,
 	if (action == capri.BranchActionFork) != (entryID != "") {
 		return out, protocol.ErrInvalid
 	}
+	if driver.Kind == "agy" {
+		return driver.branchAGY(ctx, source, action, entryID)
+	}
 	p, err := driver.branchPeer(source)
 	if err != nil {
 		return out, err
@@ -141,6 +144,9 @@ func (p *peer) forkDSH(ctx context.Context, action, promptID string) (*protocol.
 		Title:         data.Title, Created: data.Created, Updated: data.Created,
 	}, nil
 }
+
+// agy ACP exposes titles for reading only.
+func (driver *Driver) UseHostTitles() bool { return driver.Kind == "agy" }
 
 func (driver *Driver) Rename(ctx context.Context, session protocol.Peer, title string) (string, error) {
 	p, ok := session.(*peer)

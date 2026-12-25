@@ -168,7 +168,7 @@ func (p *peer) changeCodexTurn(ctx context.Context, input object) (any, error) {
 		params["turnId"] = turn
 		return p.threadCall(ctx, "turn/settings/update", params)
 	case "prediction":
-		return p.threadCall(ctx, "thread/prediction/request", fields(input, "sourceTurnId"))
+		return p.requestPrediction(ctx, stdio.Text(input["sourceTurnId"]), input["generationTrigger"] == "catch_up")
 	case "clean":
 		p.codex.terminalWatch.read.Lock()
 		defer p.codex.terminalWatch.read.Unlock()

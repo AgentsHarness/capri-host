@@ -79,6 +79,9 @@ func (driver *Driver) discovered(id, cwd, name, preview string, created, updated
 }
 
 func (driver *Driver) ArchiveSessions(ctx context.Context) ([]protocol.DiscoveredSession, error) {
+	if driver.Kind == "agy" {
+		return driver.agySessions(ctx)
+	}
 	home, err := driver.archiveHome()
 	if err != nil {
 		return nil, err
@@ -95,6 +98,9 @@ func (driver *Driver) ArchiveSessions(ctx context.Context) ([]protocol.Discovere
 func (driver *Driver) Replay(ctx context.Context, source protocol.HistorySource) ([]object, error) {
 	if source.ID == "" || source.NativeID == "" || !filepath.IsAbs(source.Cwd) {
 		return nil, protocol.ErrInvalid
+	}
+	if driver.Kind == "agy" {
+		return driver.replayAGY(ctx, source)
 	}
 	home, err := driver.archiveHome()
 	if err != nil {

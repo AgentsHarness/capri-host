@@ -34,6 +34,7 @@ type Manager struct {
 	registry       atomic.Pointer[driverRegistry]
 	refreshMu      sync.Mutex
 	previewMu      sync.Mutex
+	previewFlights map[string]*previewFlight
 	discover       func(string) protocol.Driver
 	preferred      string
 	driverCtx      context.Context
@@ -350,6 +351,12 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	}
 	now := time.Now().UnixMilli()
 	record := Record{ID: uniqueID(kind), Runtime: kind, Cwd: cwd, Created: now, Updated: now}
+	if len(cfg.AdditionalDirectories) > 0 && driver.Info().Capabilities[capri.AdditionalDirectories] {
+		record.WorkspaceRoots, err = workspaceRoots(cwd, cfg.AdditionalDirectories)
+		if err != nil {
+			return "", result, err
+		}
+	}
 	if provider, ok := driver.(protocol.RestoredMode); ok && cfg.RuntimeMode != nil {
 		mode := provider.RestoredMode(*cfg.RuntimeMode)
 		record.Permission, record.Plan = mode.Permission, mode.Plan
@@ -544,6 +551,10 @@ func (current *session) LoadSession(ctx context.Context, id, cwd string, _ ...ma
 	}
 	result := map[string]any{"busy": current.active != nil || !current.compactAt.IsZero(),
 		"compacting": current.manual != nil && !current.compactAt.IsZero(), "runtimeId": current.record.Runtime}
+	// Only a resident peer can resume a prediction without opening an archive writer.
+	if current.peer != nil && current.active == nil && current.predictionTurn != "" {
+		result["predictionTurnId"] = current.predictionTurn
+	}
 	// Restoring the caption from the index must not open an idle peer. The
 	// session's live catalog is fetched separately when controls are ready.
 	if models.CurrentModelID != "" {

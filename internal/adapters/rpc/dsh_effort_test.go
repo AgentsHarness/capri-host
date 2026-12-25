@@ -17,7 +17,7 @@ func TestDSHProviderDefaultIsScopedToTheActiveSelector(t *testing.T) {
 			object{"id": "model", "currentValue": model, "options": []any{object{"value": ""}, object{"value": "alpha"}, object{"value": "beta"}}},
 			object{"id": "reasoning_effort", "currentValue": current, "options": options},
 		}})
-		return connection.dshModels()
+		return connection.acpModels()
 	}
 	provider := object{"value": "", "name": "Provider default"}
 	catalog := selectModel("alpha", "", provider, object{"group": "levels", "options": []any{

@@ -70,7 +70,8 @@ func TestLiteEditFoldCountsFollowFrontendDiffSemantics(t *testing.T) {
 		{"公共行只数真正变化的", "a\nb\nc", "a\nx\nc", 1, 1},
 		{"整段重写", "a\nb", "c\nd\ne", 3, 2},
 		{"行尾换行不算多一行", "x\ny\n", "x\nz\n", 1, 1},
-		{"超 400 行退回整段口径", strings.Repeat("u\n", 300), strings.Repeat("v\n", 200), 200, 300},
+		{"整段超 400 行全部变化", strings.Repeat("u\n", 300), strings.Repeat("v\n", 200), 200, 300},
+		{"大文件超 400 行仅局部改动", strings.Repeat("same\n", 300) + "old1\n" + strings.Repeat("mid\n", 300) + "old2\n", strings.Repeat("same\n", 300) + "new1\nnew1b\n" + strings.Repeat("mid\n", 300) + "new2\n", 3, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

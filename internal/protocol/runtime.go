@@ -126,9 +126,15 @@ type Models interface {
 	SetModel(context.Context, string, string) error
 }
 
+// WorkspaceRoots stays immutable across snapshots. HistorySource is also a map key.
+type WorkspaceRoots struct {
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+}
+
 // Limit bounds a single read (e.g. the prefix before an in-flight turn).
 // Zero means read the complete source.
 type HistorySource struct {
+	Roots                   *WorkspaceRoots
 	ID, Cwd, NativeID, File string
 	Limit                   int64
 }
@@ -229,6 +235,12 @@ type Metrics struct {
 
 type NativeStats interface {
 	Statistics(context.Context, HistorySource, int64, int64) (Metrics, error)
+}
+
+// ArchiveStats locates a native metrics log when the ACP replay itself
+// omits usage. Returning a nil reader selects normal history aggregation.
+type ArchiveStats interface {
+	ArchiveStats(HistorySource) (string, NativeStats)
 }
 
 type LiveStats interface {

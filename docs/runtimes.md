@@ -17,7 +17,7 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 ## 配置与选择
 
-从托盘打开「设置」，或在这台 Host 的网页打开 `/settings`。通过 Hub 访问时，使用 `/settings?host=设备ID` 指定目标设备。在「Agent 运行时」选择默认运行时、填写命令名或绝对路径。四种运行时留空时均自动寻找。「探测」在 Host 上查找可执行文件，找到后只填入表单。Pi 历史目录可选，须填写已存在的绝对目录路径。已有浏览器偏好优先于 Host 默认值。
+从托盘打开「设置」，或在这台 Host 的网页打开 `/settings`。通过 Hub 访问时，使用 `/settings?host=设备ID` 指定目标设备。在「Agent 运行时」选择默认运行时、填写命令名或绝对路径。路径留空时由 Host 自动查找。「探测」在 Host 上查找可执行文件，找到后只填入表单。Pi 历史目录可选，须填写已存在的绝对目录路径。已有浏览器偏好优先于 Host 默认值。
 
 Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设置页的「Agent 运行时」中点击「刷新能力」。Host 会重新读取 macOS、Linux 登录 Shell 的 PATH 或 Windows 系统和用户的 Path。命令名会先按 PATH 查找，再尝试 `NVM_BIN`、Volta、asdf、`~/.nvm/versions/node/*/bin` 等目录。刷新只启用新发现的 Agent，已有会话继续使用原进程。
 
@@ -25,17 +25,18 @@ Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设
 
 要逐次确认 Pi 模型工具调用，点击「填入随包扩展」，保存并重启。该扩展默认关闭。macOS 应用的文件位于 `Capri.app/Contents/Resources/pi-approval.ts`，Windows 托盘包位于 `Capri/bin/pi-approval.ts`，macOS 和 Linux 命令行 zip 中位于 `capri-host` 旁。单独下载的裸二进制需要另行提供扩展文件，源码位置为 `extensions/pi-approval.ts`。
 
-`GET /api/host/config` 和 `POST /api/host/config` 返回 `capabilityVersion: 11`、`running.instanceId`，以及存在覆盖时的 `runtimeEnv` 变量名。保存只提交改动字段，传空字符串可清除运行时覆盖。`GET /api/runtimes` 的 `instanceId` 随 Host 进程重启变化。`POST /api/host/detect-runtime` 的 `target` 支持 `grok`、`pi`、`codex`、`dsh` 和 `pi_approval_extension`，成功返回 `ok` 和 `path`。这些设备设置仅供有权管理该设备的用户使用。
+`GET /api/host/config` 和 `POST /api/host/config` 返回 `capabilityVersion: 11`、`running.instanceId`，以及存在覆盖时的 `runtimeEnv` 变量名。保存只提交改动字段，传空字符串可清除运行时覆盖。`GET /api/runtimes` 的 `instanceId` 随 Host 进程重启变化。`POST /api/host/detect-runtime` 的 `target` 支持 `agy`、`grok`、`pi`、`codex`、`dsh` 和 `pi_approval_extension`，成功返回 `ok` 和 `path`。这些设备设置仅供有权管理该设备的用户使用。
 
 可在 `CAPRI_HOME` 下的 `config.json` 中合并以下字段。默认目录是 `~/.capri-host`。修改后重启 Host。环境变量优先，省略未使用的字段。
 
 | 配置字段 | 环境变量 | 含义 |
 | --- | --- | --- |
-| `default_runtime` | `CAPRI_DEFAULT_RUNTIME` | `grok`、`pi`、`dsh` 或 `codex`。已有浏览器偏好优先。Host 首选项为空或不可用时，按运行时 ID 升序选择第一个可用项 |
+| `default_runtime` | `CAPRI_DEFAULT_RUNTIME` | `agy`、`grok`、`pi`、`dsh` 或 `codex`。已有浏览器偏好优先。Host 首选项为空或不可用时，按运行时 ID 升序选择第一个可用项 |
 | `pi_bin` | `PI_BIN` | 默认自动寻找 `pi`。托盘环境找不到时指定绝对路径 |
 | `grok_bin` | `GROK_BIN` | 自动探测 Grok Build，也可指定命令名或绝对路径 |
 | `pi_sessions_dir` | `CAPRI_PI_SESSIONS_DIR` | 可选。启动时发现这个绝对路径下的 Pi 原生 JSONL 历史，如 `~/.pi/agent/sessions` 展开后的路径 |
 | `pi_approval_extension` | `CAPRI_PI_APPROVAL_EXTENSION` | 可选。指定随附的 `pi-approval.ts` 绝对路径 |
+| `agy_bin` | `CAPRI_AGY_BIN` | 自动查找 `agy`。填写命令名或绝对路径，Host 自动追加 `acp` |
 | `dsh_bin` | `CAPRI_DSH_BIN` | 自动查找 `dsh`，可指定命令名或绝对路径 |
 | `codex_bin` | `CAPRI_CODEX_BIN` | 自动查找 `codex`，可指定命令名或绝对路径 |
 
@@ -61,7 +62,21 @@ Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设
 | Grok | `x.ai/models/list`，支持浏览器偏好 | 根据目标 ACP 快照提供档位和可选窗口。菜单的原生默认配置按钮单独写入，设置中的「模型」管理自定义条目和过滤 |
 | Pi | `--no-session` 离线预览，支持浏览器偏好 | 当前模型读取 `get_available_thinking_levels`，其他条目按各自映射，切换后回读。图片按模型输入类型限制 |
 | Codex | 创建前可预览 | `model/list` 分页读取可见模型、输入类型和档位，选择作为下一次 `turn/start` 的参数。`model/rerouted` 更新当前值 |
+| Antigravity CLI | 首次建会话后，草稿可预览缓存的模型目录 | 从 ACP `configOptions` 读取模型、思考档位和模式。可用档位以当前模型为准 |
 | DSH | 创建前可预览 | `configOptions` 支持提供者分组，先选模型再按当前选择器设置强度。图片取自 ACP 握手 |
+
+Antigravity CLI 支持用 `/clone` 复制完整对话，用 `/fork` 选择分叉点。Host 通过独立 ACP 连接回放原生历史并调用 `session/fork`。agy 1.6.3 仅提供最新进度。支持分叉游标的版本可以选择带有可用游标的回复。子会话沿用主目录与附加目录。
+
+- `/rename 标题` 将自定义标题保存在当前 Capri Host，侧栏和搜索都使用该标题。agy 终端仍显示原生标题。
+- 运行中可直接引导，也可以对排队消息点击「立即发送」。agy 在接收新输入时可以提前结束前一个 ACP 请求，Host 会继续接收后续回复。
+- `/compact` 在空闲时压缩当前上下文，使用 agy 提供的无参数命令。上下文用量以 agy 返回的数值为准。
+- agy 1.6.3 的 `ask_question` 工具失败并返回选项时，可选择答案并点击「填入回复」，编辑后再发送。
+- 输入框下方显示会话轮次、工具调用步数、缓存命中率和输入输出 Token。用 `/usage` 查看调用次数、总量和多模型明细。统计范围为当前会话，子 Agent 有独立记录。输入包含缓存读取和写入，输出已包含推理 Token。Host 将 agy 每轮累计值转为增量，回合结束后按原生 `transcript.jsonl` 校准。历史日志缺少单独的推理用量和费用，记录有缺口时会提示用量不完整。
+- 可在对话中要求 agy 派出子 Agent 或在后台运行命令。点击子 Agent 卡片查看任务说明、进度及发给父会话的最近一条回复。点击后台任务卡片查看实时日志，长日志显示末尾 256 KiB。重新打开会话可查看原生记录中保留的结果。
+- agy 1.6.3 接入了 `subagentList`、`taskList` 和 `taskOutput`。当前 ACP 接口缺少向单个子 Agent 投递消息、取消单个子 Agent 和终止单个任务的控制方法。
+- 侧栏「永久删除」会调用 `agy conversations clean` 删除原生会话。Host 核对完整会话 ID、主目录以及删除后的原生索引。
+
+在新对话中选好主目录，点击输入框上方的「添加附加目录」即可让 agy 同时访问其他项目。发送前可以点目录标签移除。Git、`@` 路径补全和 `/search` 仍使用主目录。
 
 普通驱动在 Peer 实现 `Models`，并声明 `modelCatalog`。只读驱动将 `modelSwitch` 设为假，写方法返回 `ErrUnsupported`。支持切换的驱动应在写入后返回实际目录，即使只成功了一部分。若支持无会话预览，由 Driver 实现 `ModelPreviewer` 并声明 `modelPreview`。按需声明 `reasoningEffort` 和 `modelPreference`。能力版本、作用域及确认方式见[模型协议](capri-protocol.md#模型目录与选择)。
 
@@ -85,7 +100,7 @@ Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设
 
 ## 设备工作区
 
-同一设备上的 Grok、Pi、Codex、DSH 和最小驱动共用目录选择、`@` 路径补全、`/search` 正文检索与 Git 面板。在空对话先选目录，已有会话沿用该会话的目录。Host 按本机 Git 可用性和授权发布能力。桌面和移动端均可查看状态、两种差异、提交历史、分支及 stash。获取远端状态需手动点击 Fetch。
+同一设备上的 Grok、Pi、Codex、DSH、Antigravity CLI 和最小驱动共用目录选择、`@` 路径补全、`/search` 正文检索与 Git 面板。在空对话先选目录，已有会话沿用该会话的目录。Host 按本机 Git 可用性和授权发布能力。桌面和移动端均可查看状态、两种差异、提交历史、分支及 stash。获取远端状态需手动点击 Fetch。
 
 `CAPRI_WORKSPACE_READ_ONLY=1` 禁用新建目录、Git 写入、同步及工作树创建。`CAPRI_WORKSPACE_OFFLINE=1` 单独禁用 Git 同步。两项均为启动 Host 时的环境变量，默认关闭。它们约束工作区 API，运行时工具和命令仍由各自的权限策略管理。访客只看授权会话的分支和工作树标记。
 
@@ -112,6 +127,7 @@ Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均�
 - 点击底栏运行时名称进入会话信息。`/clone` 复制当前分支，`/fork` 选择历史提问并在新会话回填草稿，`/tree` 查看分支树并可从提问派生新会话。源会话保持原位置。`/compact [说明]` 手动压缩，`/rename 标题` 同步原生名称。`/export` 沿用已加载内容的 Markdown 导出。
 - 每个活跃 Pi 会话占用一个进程。Host 最多保留最近使用的 2 个空闲 Pi 进程，空闲满 2 分钟后也会回收。运行中、压缩中、等待应答、有排队消息或仍有未落盘历史的会话单独保留。回收后可直接查看历史，下次发送消息时按原会话恢复。浏览器断开不会停止任务。Host 退出会停止子进程，之后可恢复已保存的上下文，不能从中断的工具调用中间继续。
 - 使用本机 Pi 1.10.0 验证。需要支持 `--session-id`、`get_available_thinking_levels` 和 `agent_settled` 的版本。图片和思考等级还取决于当前模型。
+- 使用 Antigravity CLI 时，先在 Host 终端运行 `agy` 完成登录，用 `agy acp --help` 确认版本支持 ACP。选择「Antigravity CLI」新建对话，或从侧栏打开原生会话。侧栏可搜索本地索引中的会话标题和摘要。索引不可用时，Host 通过 `session/list` 搜索标题。打开会话时通过 `session/load` 回放历史，发送时用 `session/resume` 继续对话。
 - DSH 使用 `dsh --profile acp`。Codex 使用 `codex app-server`，启用工作区写入和按需审批。两者各自复用一个进程，支持创建、恢复、发送、取消和基本模型控制。DSH 图片按握手能力判断。Codex 支持单问题交互、命令和文件变更审批，额外权限申请默认不授予。两者尚未用真实付费模型验证完整回合。
 - Pi 对话只保存在 Pi 的原生 JSONL 文件里。Host 用 Pi 返回的文件路径恢复本机创建的会话。配置 `pi_sessions_dir` 后，启动时还会发现该目录下的会话，包括由其他 Host 创建的 Pi 会话。终端追加的消息在下次读取空闲会话历史时可见。避免两个进程同时写同一份会话。
 - `CAPRI_HOME/sessions` 下的 Pi 索引保存会话 ID、工作目录、原生文件路径、模型和统计等元数据。已保存会话的标题从 Pi 文件恢复。生成期间，Host 在内存中暂存当前回合，供断线重连。重启后可回放 Pi 已写入的内容。旧版 `pi_*.jsonl` 副本仍留在原处，Host 回放时忽略它们。
@@ -176,7 +192,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 
 在驱动 `Info()` 中声明 `capri.Compact: true`，让 `Open` 返回的 Peer 实现 `protocol.Compactor`。`Compact(ctx, instructions)` 应响应取消并等到原生操作完成后返回。托管会话由 Manager 发布手动压缩的开始、终态和用量。原生终态可在 RPC 返回前通过 `Sink.Emit` 补充用量等细节。仅返回 RPC 结果也能使用同一流程。最小驱动见 `internal/server/http_compact_test.go`。
 
-Pi 将非空说明传给原生 `compact.customInstructions`。Grok 通过已有会话 ID 绑定原生 Peer，由 Bridge 独占事件发布权，并把非空说明映射为 `_x.ai/compact_conversation` 的 `userContext`。Grok CLI 对说明的采纳取决于版本，本地隔离验证中 CLI 发给模型的请求未包含该说明。Codex 和 DSH 都支持无参数的 `/compact`。
+Pi 将非空说明传给原生 `compact.customInstructions`。Grok 通过已有会话 ID 绑定原生 Peer，由 Bridge 独占事件发布权，并把非空说明映射为 `_x.ai/compact_conversation` 的 `userContext`。Grok CLI 对说明的采纳取决于版本，本地隔离验证中 CLI 发给模型的请求未包含该说明。Codex、DSH 和 Antigravity CLI 都支持无参数的 `/compact`。
 
 ### Pi 的数据口径
 

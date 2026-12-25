@@ -28,6 +28,7 @@ const (
 	MCPServersUpdated Kind = "mcp_servers_updated"
 	Dequeue           Kind = "dequeue"
 	NativeInput       Kind = "native_input"
+	Prediction        Kind = "prediction"
 	SteerDrained      Kind = "steer_drained"
 	FollowUpDrained   Kind = "followup_drained"
 	Failed            Kind = "error"
@@ -60,6 +61,8 @@ type Event struct {
 	Model          string
 	Effort         *string // Optional replacement when cycling the native model or thinking level.
 	API            string
+
+	PredictionTurnID string // Native source ID shared by Done and its asynchronous Prediction.
 }
 
 // ThoughtSpan identifies a single reasoning item within a generation stream.

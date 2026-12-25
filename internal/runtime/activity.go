@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"sync"
@@ -269,41 +268,9 @@ func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest,
 // Background work may outlive a prompt. Use the attachment generation and
 // publish on the existing task carriers, even between turns.
 func (current *session) activityEvent(event protocol.Event) {
-	// Use the public activity rows for both the live update and its replay.
-	// Native drivers that own their history retain their own format.
-	var payload any
-	switch event.Type {
-	case protocol.TaskBackgrounded, protocol.TaskCompleted:
-		task := event.Task
-		if task == nil || task.TaskID == "" || task.SessionID != "" && task.SessionID != current.record.ID {
-			return
-		}
-		row := *task
-		row.SessionID = current.record.ID
-		row.Running = event.Type == protocol.TaskBackgrounded
-		payload = row
-	case protocol.SubagentSpawned, protocol.SubagentProgress, protocol.SubagentFinished:
-		agent := event.Subagent
-		if agent == nil || agent.SubagentID == "" || agent.ParentSessionID != "" && agent.ParentSessionID != current.record.ID || agent.ChildSessionID == current.record.ID {
-			return
-		}
-		row := *agent
-		row.ParentSessionID = current.record.ID
-		payload = row
-	default:
+	update := protocol.ActivityUpdate(current.record.ID, event)
+	if update == nil {
 		return
-	}
-	raw, err := json.Marshal(payload)
-	var update map[string]any
-	if err != nil || json.Unmarshal(raw, &update) != nil {
-		return
-	}
-	update["sessionUpdate"] = string(event.Type)
-	if event.Type == protocol.SubagentFinished {
-		update["status"] = event.SubagentStatus
-	}
-	if (event.Type == protocol.SubagentFinished || event.Type == protocol.TaskCompleted) && event.Text != "" {
-		update["output"] = event.Text
 	}
 	current.flush()
 	current.appendUpdate(update, time.Now().UnixMilli())

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -107,7 +108,13 @@ func (s *Server) handleMagpieUsage(w http.ResponseWriter, r *http.Request) {
 			Provider, Account string
 		}
 	}
+	var agyRow *capri.MagpieQuota
 	var group sync.WaitGroup
+	if bin := stdio.Find(s.cfg.AGYBin); bin != "" {
+		group.Go(func() {
+			agyRow = s.agyQuota.get(r.Context(), bin, s.cfg.AgentEnv())
+		})
+	}
 	group.Go(func() {
 		var reply struct {
 			Data []struct {
@@ -163,7 +170,7 @@ func (s *Server) handleMagpieUsage(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	if out.UsageError != "" && out.QuotaError != "" {
+	if out.UsageError != "" && out.QuotaError != "" && agyRow == nil {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": out.QuotaError})
 		return
 	}
@@ -183,6 +190,9 @@ func (s *Server) handleMagpieUsage(w http.ResponseWriter, r *http.Request) {
 			}
 			quota.Usage = &row.MagpieTotals
 		}
+	}
+	if agyRow != nil {
+		out.Quotas = append(out.Quotas, *agyRow)
 	}
 	writeJSON(w, 200, out)
 }

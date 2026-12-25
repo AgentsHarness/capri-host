@@ -54,6 +54,8 @@ type Server struct {
 	// The idle check and refusal of new work must happen together.
 	work     sync.RWMutex
 	updating bool
+
+	agyQuota agyQuotaCache
 }
 
 func New(cfg config.Config, bridge coreAPI) *Server {

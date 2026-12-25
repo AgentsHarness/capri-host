@@ -159,65 +159,10 @@ func liteUnwrapTagged(v any) (string, any) {
 	return "", nil
 }
 
-// liteDiffLineCounts 端口 simpleDiffLines 的计数规则：只有一侧有文本时整段
-// 计增或删；两侧都有则走同一条 LCS（超过 400 行退回「整段全算」的同一路径）。
+// liteDiffLineCounts computes exact insertion/deletion line counts matching
+// frontend simpleDiffLines (prefix/suffix trim + Myers diff).
 func liteDiffLineCounts(oldText, newText string) (int, int) {
-	switch {
-	case oldText == "" && newText == "":
-		return 0, 0
-	case oldText == "":
-		return len(liteSplitDiffLines(newText)), 0
-	case newText == "":
-		return 0, len(liteSplitDiffLines(oldText))
-	}
-	oldLines := liteSplitDiffLines(oldText)
-	newLines := liteSplitDiffLines(newText)
-	if len(oldLines)+len(newLines) <= 400 {
-		return liteLCSCounts(oldLines, newLines)
-	}
-	return len(newLines), len(oldLines)
-}
-
-func liteSplitDiffLines(s string) []string {
-	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-}
-
-// liteLCSCounts 与前端 diffLines 同一条 LCS（等长时优先删），只数增删行数。
-func liteLCSCounts(a, b []string) (int, int) {
-	m, n := len(a), len(b)
-	dp := make([][]int, m+1)
-	for i := range dp {
-		dp[i] = make([]int, n+1)
-	}
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			if a[i] == b[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
-		}
-	}
-	i, j := 0, 0
-	ins, del := 0, 0
-	for i < m && j < n {
-		switch {
-		case a[i] == b[j]:
-			i++
-			j++
-		case dp[i+1][j] >= dp[i][j+1]:
-			i++
-			del++
-		default:
-			j++
-			ins++
-		}
-	}
-	del += m - i
-	ins += n - j
-	return ins, del
+	return DiffCounts(oldText, newText)
 }
 
 func liteFirstStr(m map[string]any, keys ...string) string {
