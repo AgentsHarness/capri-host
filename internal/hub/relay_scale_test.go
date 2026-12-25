@@ -106,7 +106,7 @@ func TestWSRelay28MB(t *testing.T) {
 	body := maxRelayBody(t)
 	hub := newWSHub(t, watchingAudience(1))
 	c := NewClient(Config{
-		URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123", DisableQUIC: true,
+		URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123",
 		Local: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(body)
 		}),

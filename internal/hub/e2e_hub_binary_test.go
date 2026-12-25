@@ -256,10 +256,11 @@ func TestE2EHubBinaryHostClientQUIC(t *testing.T) {
 		HostID:    "e2e",
 		HostName:  "E2E",
 		PairCode:  code,
-		LocalBase: local.URL,
-		QUICPort:  quicPort,
-		QUICHost:  "127.0.0.1",
-		QUICPin:   pin,
+		LocalBase:  local.URL,
+		EnableQUIC: true,
+		QUICPort:   quicPort,
+		QUICHost:   "127.0.0.1",
+		QUICPin:    pin,
 		StateFile: filepath.Join(dir, "host-state.json"),
 	})
 	go client.Run(ctx, bridge)
@@ -434,9 +435,8 @@ func TestE2EHubBinaryHostClientWS(t *testing.T) {
 		HostID:      "e2e",
 		HostName:    "E2E",
 		PairCode:    code,
-		LocalBase:   local.URL,
-		DisableQUIC: true,
-		StateFile:   filepath.Join(dir, "host-state.json"),
+		LocalBase: local.URL,
+		StateFile: filepath.Join(dir, "host-state.json"),
 	})
 	go client.Run(ctx, bridge)
 

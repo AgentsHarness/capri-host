@@ -13,7 +13,7 @@ import (
 // peers being opened. An unloaded session by itself does not hold up a restart.
 func (manager *Manager) IdleForUpdate() bool {
 	for _, store := range manager.registry.Load().stores {
-		if probe, ok := store.(interface{ IdleForUpdate() bool }); ok {
+		if probe, ok := store.(protocol.UpdateIdleProber); ok {
 			if !probe.IdleForUpdate() {
 				return false
 			}
@@ -52,7 +52,7 @@ func (current *session) noWorkLocked() bool {
 }
 
 func (current *session) hasLiveResources() bool {
-	provider, ok := current.peer.(interface{ KeepAlive() bool })
+	provider, ok := current.peer.(protocol.KeepAlivePeer)
 	return ok && provider.KeepAlive()
 }
 

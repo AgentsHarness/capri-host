@@ -57,7 +57,7 @@ func (current *session) storedMetrics(ctx context.Context, record Record, driver
 	}
 	size := info.Size()
 	var revision string
-	if source, ok := driver.(interface{ StatsRevision() string }); native && ok {
+	if source, ok := driver.(protocol.StatsRevisioner); native && ok {
 		revision = source.StatsRevision()
 	}
 	if cached := current.cached; from == 0 && to == 0 && cached != nil && cached.path == path && cached.size == size && cached.modified.Equal(info.ModTime()) && cached.revision == revision {

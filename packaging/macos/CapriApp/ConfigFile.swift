@@ -26,7 +26,9 @@ struct ConfigFile: Codable, Equatable {
     /// hub_quic_host 指向源站；自签证书用 hub_quic_pin 固定指纹）。
     var hubQUICPin: String?
     var hubQUICHost: String?
-    /// 后端专用：true 时强制 WebSocket（hub_quic_disable）。
+    /// 后端专用：true 时优先尝试 QUIC（hub_quic），默认 false 直连 WebSocket。
+    var hubQUIC: Bool?
+    /// 后端专用（旧字段兼容）：true 时强制 WebSocket（hub_quic_disable）。
     var hubQUICDisable: Bool?
     var proxy: String?
     var noProxy: String?
@@ -58,6 +60,7 @@ struct ConfigFile: Codable, Equatable {
         case agentEnv = "agent_env"
         case hubQUICPin = "hub_quic_pin"
         case hubQUICHost = "hub_quic_host"
+        case hubQUIC = "hub_quic"
         case hubQUICDisable = "hub_quic_disable"
         case proxy
         case noProxy = "no_proxy"

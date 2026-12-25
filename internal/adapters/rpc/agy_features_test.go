@@ -49,7 +49,7 @@ func TestAGYMCPListAndManage(t *testing.T) {
 	}
 	driver := &Driver{Kind: "agy", Bin: bin, Env: []string{"HOME=" + home}}
 	caps := driver.Info().Capabilities
-	if !caps[capri.AGYMcp] || !caps[capri.AGYMcpManage] {
+	if !caps[capri.CatalogMcp] || !caps[capri.CatalogMcpManage] {
 		t.Fatalf("missing agy mcp capabilities: %v", caps)
 	}
 	if caps[capri.HistorySummaryOnly] {

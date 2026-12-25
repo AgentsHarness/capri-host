@@ -462,7 +462,7 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 	if generation != current.generation {
 		return
 	}
-	if event.TurnID != "" && (current.active == nil || event.TurnID != current.active.ID) {
+	if event.Type != protocol.SteerCancelled && event.TurnID != "" && (current.active == nil || event.TurnID != current.active.ID) {
 		return
 	}
 	switch event.Type {
@@ -505,6 +505,23 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 			params["name"], params["status"], params["detail"] = state.Name, state.Status, state.Detail
 		}
 		current.publish(capri.Event{"type": string(event.Type), "params": params})
+		return
+	case protocol.CommandsUpdated:
+		cmds := event.Commands
+		if cmds == nil {
+			cmds = []protocol.Command{}
+		}
+		current.publish(capri.Event{"type": "commands_update", "commands": cmds})
+		return
+	case protocol.InboxUpdated:
+		items := event.InboxItems
+		if items == nil {
+			items = []protocol.InboxItem{}
+		}
+		current.publish(capri.Event{"type": "inbox_changed", "items": items})
+		return
+	case protocol.SteerCancelled:
+		current.cancelSteer(event.TurnID)
 		return
 	}
 	if event.Type == protocol.Notice {
@@ -903,7 +920,7 @@ func (manager *Manager) QueueStatus(id string) map[string]any {
 	if err != nil {
 		return nil
 	}
-	if queue, ok := owner.records.(interface{ QueueStatus(string) map[string]any }); ok {
+	if queue, ok := owner.records.(protocol.QueueStatusReader); ok {
 		return queue.QueueStatus(id)
 	}
 	return nil

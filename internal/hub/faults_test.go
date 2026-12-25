@@ -194,7 +194,7 @@ func TestRunReconnectsAfterBlackholedLink(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1, "s1"))
 	hub.live = wire.Liveness{Keepalive: 1, Idle: 2}
 	hub.blackholeFirst = true
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123"})
 	runClient(t, c, newTestBridge())
 
 	deadline := time.Now().Add(15 * time.Second)
@@ -503,7 +503,7 @@ func TestOutboxCriticalOverflowReplaysAfterReconnect(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1, "s1"))
 	hub.noAutoAck = true
 	hub.limits = &wire.Limits{MaxFrame: 1024, MaxRelayBody: wire.DefaultLimits.MaxRelayBody}
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123"})
 	bridge := newTestBridge()
 	runClient(t, c, bridge)
 	waitConnected(t, c)
@@ -608,7 +608,7 @@ func TestOverflowWhileDisconnectedKeepsCriticalEvents(t *testing.T) {
 func TestWSTextAndBinaryUplink(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1, "s1"))
 	bridge := newTestBridge()
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123"})
 	runClient(t, c, bridge)
 	waitConnected(t, c)
 

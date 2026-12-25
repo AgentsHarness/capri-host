@@ -23,6 +23,15 @@ func (m *Manager) library(kind, grant string) (protocol.SessionLibrary, error) {
 	return library, nil
 }
 
+func (m *Manager) storeArchive(kind, grant string) (protocol.StoreArchive, error) {
+	driver := m.registry.Load().drivers[kind]
+	archive, ok := driver.(protocol.StoreArchive)
+	if !ok || !m.runtimeInfo(driver).Capabilities[grant] {
+		return nil, protocol.ErrUnsupported
+	}
+	return archive, nil
+}
+
 func nativeHit(kind string, s protocol.DiscoveredSession) capri.NativeSessionHit {
 	return capri.NativeSessionHit{SessionID: s.ID, RuntimeID: kind, Cwd: s.Cwd, Summary: s.Title, UpdatedAt: time.UnixMilli(s.Updated).UTC().Format(time.RFC3339Nano)}
 }
@@ -108,6 +117,20 @@ func (m *Manager) visibleHits(req capri.NativeSearchRequest, matches []protocol.
 }
 
 func (m *Manager) ArchivedSessions(ctx context.Context, kind string) ([]capri.NativeSessionHit, error) {
+	if sa, err := m.storeArchive(kind, capri.NativeArchive); err == nil {
+		sources, err := sa.ArchivedSessions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rows := make([]capri.NativeSessionHit, 0, len(sources))
+		for _, s := range sources {
+			if s.ID != "" && filepath.IsAbs(s.Cwd) {
+				rows = append(rows, nativeHit(kind, s))
+			}
+		}
+		slices.SortStableFunc(rows, func(a, b capri.NativeSessionHit) int { return strings.Compare(b.UpdatedAt, a.UpdatedAt) })
+		return rows, nil
+	}
 	library, err := m.library(kind, capri.NativeArchive)
 	if err != nil {
 		return nil, err
@@ -142,6 +165,23 @@ func (m *Manager) ChangeArchive(ctx context.Context, req capri.ArchiveChange) (c
 	}
 	if req.Action == capri.DeleteVisibleSession {
 		return m.deleteVisible(ctx, req)
+	}
+	if sa, err := m.storeArchive(req.RuntimeID, capri.NativeArchive); err == nil {
+		switch req.Action {
+		case capri.ArchiveSession, capri.RestoreSession:
+		case capri.DeleteArchivedSession:
+			if _, err := m.storeArchive(req.RuntimeID, capri.NativeDelete); err != nil {
+				return empty, err
+			}
+		default:
+			return empty, protocol.ErrInvalid
+		}
+		updated, err := sa.ChangeArchive(ctx, protocol.HistorySource{ID: req.SessionID, NativeID: req.SessionID, Cwd: req.Cwd}, req.Action)
+		if err != nil {
+			return empty, err
+		}
+		m.bus.Publish(capri.Event{"type": "sessions_changed"})
+		return nativeHit(req.RuntimeID, updated), nil
 	}
 	library, err := m.library(req.RuntimeID, capri.NativeArchive)
 	if err != nil {

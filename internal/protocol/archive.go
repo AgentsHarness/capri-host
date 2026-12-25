@@ -43,6 +43,13 @@ type SessionLibrary interface {
 	ChangeArchive(context.Context, HistorySource, string) error
 }
 
+// StoreArchive lets a SessionStore-backed runtime expose archived conversations
+// and archive/restore/delete operations without joining Manager's file index.
+type StoreArchive interface {
+	ArchivedSessions(context.Context) ([]DiscoveredSession, error)
+	ChangeArchive(context.Context, HistorySource, string) (DiscoveredSession, error)
+}
+
 // Direct deletion is independent of archive support and legacy index hiding.
 type NativeDeleter interface {
 	DeleteNative(context.Context, HistorySource) error

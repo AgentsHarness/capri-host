@@ -27,11 +27,14 @@ const (
 	Modes             Kind = "modes_update"
 	MCPServerStatus   Kind = "mcp_server_status"
 	MCPServersUpdated Kind = "mcp_servers_updated"
+	CommandsUpdated   Kind = "commands_update"
 	Dequeue           Kind = "dequeue"
 	NativeInput       Kind = "native_input"
 	Prediction        Kind = "prediction"
 	SteerDrained      Kind = "steer_drained"
+	SteerCancelled    Kind = "steer_cancelled"
 	FollowUpDrained   Kind = "followup_drained"
+	InboxUpdated      Kind = "inbox_changed"
 	Failed            Kind = "error"
 	Cancelled         Kind = "cancelled"
 	Done              Kind = "done"
@@ -61,6 +64,8 @@ type Event struct {
 	Usage          *UsageDelta
 	Model          string
 	Modes          *capri.RuntimeModes
+	Commands       []Command
+	InboxItems     []InboxItem
 	Effort         *string // Optional replacement when cycling the native model or thinking level.
 	API            string
 
@@ -88,6 +93,16 @@ func (s ThoughtSpan) Attach(meta map[string]any) {
 
 type MCPStatus struct {
 	Name, Status, Detail string
+}
+
+type InboxItem struct {
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	Delivery   string `json:"delivery"`
+	Text       string `json:"text"`
+	ImageCount int    `json:"imageCount,omitempty"`
+	PromptID   string `json:"promptId,omitempty"`
+	CreatedAt  int64  `json:"createdAt,omitempty"`
 }
 
 // A delta cannot carry a cumulative model breakdown or another nested delta.

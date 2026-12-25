@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -151,10 +152,22 @@ type ocFileDiff struct {
 	Path      string `json:"path"`
 	OldPath   string `json:"oldPath"`
 	NewPath   string `json:"newPath"`
+	Status    string `json:"status,omitempty"`
 	Additions int    `json:"additions"`
 	Deletions int    `json:"deletions"`
 	Patch     string `json:"patch"`
 	Diff      string `json:"diff"`
+}
+
+type ocSavedPermission struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"projectID"`
+	Action    string `json:"action"`
+	Resource  string `json:"resource"`
+	Time      struct {
+		Created int64 `json:"created"`
+		Updated int64 `json:"updated"`
+	} `json:"time"`
 }
 
 func (d ocFileDiff) name() string {
@@ -226,14 +239,18 @@ type ocModelInfo struct {
 }
 
 type ocAgentInfo struct {
-	ID          string             `json:"id"`
-	Name        string             `json:"name"`
-	Description string             `json:"description,omitempty"`
-	Mode        string             `json:"mode"`
-	Hidden      bool               `json:"hidden"`
-	Disabled    bool               `json:"disabled,omitempty"`
-	Color       string             `json:"color,omitempty"`
-	Permissions []ocPermissionRule `json:"permissions,omitempty"`
+	ID           string             `json:"id"`
+	Name         string             `json:"name"`
+	Description  string             `json:"description,omitempty"`
+	Mode         string             `json:"mode"`
+	Hidden       bool               `json:"hidden"`
+	Disabled     bool               `json:"disabled,omitempty"`
+	Color        string             `json:"color,omitempty"`
+	Model        *ocModelRef        `json:"model,omitempty"`
+	System       string             `json:"system,omitempty"`
+	Instructions json.RawMessage    `json:"instructions,omitempty"`
+	Steps        int                `json:"steps,omitempty"`
+	Permissions  []ocPermissionRule `json:"permissions,omitempty"`
 }
 
 type ocCommandInfo struct {
@@ -311,6 +328,10 @@ type ocJob struct {
 	ChildSessionID string `json:"childSessionID,omitempty"`
 	Agent          string `json:"agent,omitempty"`
 	Description    string `json:"description,omitempty"`
+	Path           string `json:"path,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Output         string `json:"output,omitempty"`
+	Error          string `json:"error,omitempty"`
 	Time           struct {
 		Started   int64 `json:"started"`
 		Completed int64 `json:"completed,omitempty"`
@@ -431,7 +452,12 @@ type ocToolState struct {
 type ocPluginInfo struct {
 	ID     string `json:"id"`
 	Source struct {
-		Type string `json:"type"`
+		Type     string `json:"type"`
+		Target   string `json:"target,omitempty"`
+		Version  string `json:"version,omitempty"`
+		Path     string `json:"path,omitempty"`
+		Outdated bool   `json:"outdated,omitempty"`
+		Updating bool   `json:"updating,omitempty"`
 	} `json:"source"`
 	State struct {
 		Status string `json:"status"`
@@ -445,6 +471,7 @@ type ocSkillInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Path        string `json:"path,omitempty"`
+	Content     string `json:"content,omitempty"`
 }
 
 type ocMcpServer struct {
@@ -613,3 +640,93 @@ func exitCodeFloat(v any) (int, bool) {
 }
 
 func intPtr(v int64) *int64 { return &v }
+
+type ocInboxItem struct {
+	ID        string `json:"id"`
+	SessionID string `json:"sessionID"`
+	Type      string `json:"type"`
+	Delivery  string `json:"delivery"`
+	Time      struct {
+		Created int64 `json:"created"`
+	} `json:"time"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+func (item ocInboxItem) extractUser() (text string, imageCount int, blocks []capri.ContentBlock) {
+	if len(item.Payload) == 0 {
+		return "", 0, nil
+	}
+	switch item.Type {
+	case "user":
+		var payload struct {
+			Text  string `json:"text"`
+			Files []struct {
+				URI  string `json:"uri"`
+				Data string `json:"data"`
+				Mime string `json:"mime"`
+			} `json:"files"`
+		}
+		if json.Unmarshal(item.Payload, &payload) != nil {
+			return "", 0, nil
+		}
+		text = payload.Text
+		imageCount = len(payload.Files)
+		if text != "" {
+			blocks = append(blocks, capri.ContentBlock{"type": "text", "text": text})
+		}
+		for _, f := range payload.Files {
+			if f.Data != "" && f.Mime != "" {
+				blocks = append(blocks, capri.ContentBlock{
+					"type":     "image",
+					"data":     f.Data,
+					"mimeType": f.Mime,
+				})
+				continue
+			}
+			if strings.HasPrefix(f.URI, "data:") {
+				header, b64, ok := strings.Cut(strings.TrimPrefix(f.URI, "data:"), ";base64,")
+				if ok && header != "" && b64 != "" {
+					blocks = append(blocks, capri.ContentBlock{
+						"type":     "image",
+						"data":     b64,
+						"mimeType": header,
+					})
+				}
+			}
+		}
+		return text, imageCount, blocks
+	case "synthetic":
+		var payload struct {
+			Text        string `json:"text"`
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(item.Payload, &payload) == nil {
+			return cmp.Or(payload.Text, payload.Description), 0, nil
+		}
+	case "move":
+		var payload struct {
+			Location ocLocation `json:"location"`
+		}
+		if json.Unmarshal(item.Payload, &payload) == nil {
+			return payload.Location.Directory, 0, nil
+		}
+	}
+	return "", 0, nil
+}
+
+func (item ocInboxItem) toProtocol(promptID string) protocol.InboxItem {
+	text, imageCount, _ := item.extractUser()
+	delivery := item.Delivery
+	if delivery != "queue" {
+		delivery = "steer"
+	}
+	return protocol.InboxItem{
+		ID:         item.ID,
+		Type:       cmp.Or(item.Type, "user"),
+		Delivery:   delivery,
+		Text:       text,
+		ImageCount: imageCount,
+		PromptID:   promptID,
+		CreatedAt:  item.Time.Created,
+	}
+}

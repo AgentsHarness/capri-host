@@ -41,6 +41,7 @@ type hostConfigUpdate struct {
 	NoProxy            *string            `json:"no_proxy"`
 	AgentProxy         *bool              `json:"agent_proxy"`
 	HubProxy           *bool              `json:"hub_proxy"`
+	HubQUIC            *bool              `json:"hub_quic"`
 	StartHostOnLaunch  *bool              `json:"start_host_on_launch"`
 	StartAtLogin       *bool              `json:"start_at_login"`
 	KeepAwake          *bool              `json:"keep_awake"`
@@ -143,6 +144,12 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.HubProxy != nil {
 			f.HubProxy = body.HubProxy
+		}
+		if body.HubQUIC != nil {
+			f.HubQUIC = *body.HubQUIC
+			if *body.HubQUIC {
+				f.HubQUICDisable = false
+			}
 		}
 		if body.StartHostOnLaunch != nil {
 			f.StartHostOnLaunch = body.StartHostOnLaunch

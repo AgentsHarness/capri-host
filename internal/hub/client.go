@@ -59,10 +59,11 @@ type Config struct {
 	AccessToken string
 	StateFile   string // token persistence path (default ~/.capri-host/hub.json)
 	// QUICPort is the hub's QUIC UDP port for the host transport
-	// (default 8788). QUIC is tried first, WebSocket falls back.
+	// (default 8788). Used only when EnableQUIC is true; WebSocket falls back.
 	QUICPort int
-	// DisableQUIC forces WebSocket only (tests / debugging).
-	DisableQUIC bool
+	// EnableQUIC opts in to trying QUIC before WebSocket. Default false
+	// connects directly over WebSocket.
+	EnableQUIC bool
 	// QUICHost overrides the QUIC dial target (host[:port]) — handy when
 	// the hub domain resolves through a proxy/fake-ip that drops UDP.
 	// Default: the URL host + QUICPort.

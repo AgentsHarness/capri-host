@@ -36,6 +36,7 @@ func (driver Driver) Info() capri.RuntimeInfo {
 		capri.BranchTree: true, capri.HostQueue: true, capri.QueueEdit: true, capri.QueueClear: true,
 		capri.QueueRemove: true, capri.QueueReorder: true, capri.QueueInterject: true,
 		capri.NativeDirectDelete: true,
+		capri.CatalogChanges:     true,
 	}}
 	for _, route := range management {
 		info.Capabilities[route.grant] = true

@@ -177,7 +177,7 @@ func validIdemToken(v string, max int) bool {
 
 // Owner writes may arrive over either the direct or Hub connection.
 func idemOwnerRoute(path string) bool {
-	if strings.HasPrefix(path, capri.ExtensionPrefix) {
+	if strings.HasPrefix(path, capri.ExtensionPrefix) || strings.HasPrefix(path, capri.CatalogPrefix) {
 		return true
 	}
 	switch path {

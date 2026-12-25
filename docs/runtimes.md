@@ -40,6 +40,7 @@ Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设
 | `dsh_bin` | `CAPRI_DSH_BIN` | 自动查找 `dsh`，可指定命令名或绝对路径 |
 | `codex_bin` | `CAPRI_CODEX_BIN` | 自动查找 `codex`，可指定命令名或绝对路径 |
 | `opencode_bin` | `CAPRI_OPENCODE_BIN` | 自动查找 `opencode`，直连 OpenCode V2 原生 HTTP/SSE 服务 |
+| `hub_quic` | `HUB_QUIC` | 可选，默认 `false`（直连 WebSocket）。设为 `true` 后优先尝试 QUIC，失败自动回退 WebSocket |
 
 ```json
 {
@@ -168,7 +169,7 @@ Host 在 `internal/runtime` 管理会话，`internal/eventbus` 为直连和中�
 
 新增运行时优先复用已有的输入框、快捷键、队列和模型菜单。通过运行时能力声明支持的操作，只有现有交互无法表达的新功能才增加专用入口。
 
-1. 实现 `internal/protocol.Driver`、`Peer`，在 `Info()` 中声明可选能力。Host 从普通消息、工具开始和完成事件计算基础统计。模型控制实现 `Models`，支持离线模型目录时声明 `modelPreview` 并实现 `ModelPreviewer`。
+1. 实现 `internal/protocol.Driver`、`Peer`，在 `Info()` 中声明可选能力。Host 从普通消息、工具开始和完成事件计算基础统计。模型控制实现 `Models`，支持离线模型目录时声明 `modelPreview` 并实现 `ModelPreviewer`。通用扩展（MCP/Plugins/Skills/Agents/Hooks/Workflows）优先使用 `catalog.*` 能力与 `/api/session/catalog/*` 路由，无需新增供应商专属协议或前端装配。历史回放建议使用 `protocol.ReplayBuilder` 统一时间戳和 `elapsed_ms` 数值类型。
 2. ACP 的 `usage_update` 或 RPC 的回复结束事件均可发出 `protocol.Event{Type: protocol.Usage, Context: window, Usage: call, Model: modelID}`。`Context` 是窗口快照，`Usage` 是单次调用增量 `*protocol.UsageDelta`，两者可独立提供。Host 负责会话归属、广播和回放。压缩后未知的已用量传 `Used: nil`，零占用传指向 0 的指针。
 3. 具备累计快照的 RPC 实现 `LiveStats.RefreshStats`，用快照覆盖对应总量。具备原生历史的驱动实现 `NativeStats.Statistics`，按会话、时间范围聚合。相同消费只取一个来源。声明 `sessionUsage:true` 后才能读取会话用量，支持窗口详情时声明 `contextUsage:true`。驱动应在发出事件前按原生调用标识去重，保留已知零费用和估算标志。缺少实时统计接口时可由 Host 汇总标准历史。
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -191,7 +192,8 @@ func (d *Driver) Replay(ctx context.Context, source protocol.HistorySource) ([]m
 		if err != nil {
 			return nil, err
 		}
-		return buildReplayRows(source.ID, msgs), nil
+		rows := buildReplayRows(source.ID, msgs)
+		return d.mergeReplaySubagents(ctx, source, rows, true), nil
 	}
 	sess, err = d.sessionByIDSQLite(ctx, source.NativeID)
 	if err != nil {
@@ -204,53 +206,146 @@ func (d *Driver) Replay(ctx context.Context, source protocol.HistorySource) ([]m
 	if err != nil {
 		return nil, err
 	}
-	return buildReplayRows(source.ID, msgs), nil
+	rows := buildReplayRows(source.ID, msgs)
+	return d.mergeReplaySubagents(ctx, source, rows, false), nil
+}
+
+func (d *Driver) mergeReplaySubagents(ctx context.Context, source protocol.HistorySource, rows []map[string]any, online bool) []map[string]any {
+	type childRecord struct {
+		id      string
+		agent   string
+		title   string
+		created int64
+		updated int64
+		status  string
+		output  string
+	}
+	children := make(map[string]*childRecord)
+	if dbChildren, err := d.childSessionsSQLite(ctx, source.NativeID); err == nil {
+		for _, c := range dbChildren {
+			status := "completed"
+			switch c.Outcome {
+			case "failed", "error":
+				status = "failed"
+			case "interrupted", "cancelled":
+				status = "cancelled"
+			}
+			children[c.ID] = &childRecord{
+				id:      c.ID,
+				agent:   c.Agent,
+				title:   c.Title,
+				created: c.Time.Created,
+				updated: cmp.Or(c.Time.Updated, c.Time.Created),
+				status:  status,
+			}
+		}
+	}
+	if online {
+		if jobs, err := d.listJobs(ctx, source.NativeID, "subagent"); err == nil {
+			for _, job := range jobs {
+				if job.ChildSessionID == "" {
+					continue
+				}
+				rec, ok := children[job.ChildSessionID]
+				if !ok {
+					rec = &childRecord{id: job.ChildSessionID}
+					children[job.ChildSessionID] = rec
+				}
+				rec.agent = cmp.Or(job.Agent, rec.agent)
+				rec.title = cmp.Or(job.Title, job.Description, rec.title)
+				if job.Time.Started > 0 {
+					rec.created = job.Time.Started
+				}
+				if job.Time.Completed > 0 {
+					rec.updated = job.Time.Completed
+				}
+				if job.Status == "running" {
+					rec.status = "running"
+				} else if job.Status == "error" {
+					rec.status = "failed"
+					rec.output = job.Error
+				} else if job.Status == "cancelled" {
+					rec.status = "cancelled"
+				} else if job.Status == "completed" {
+					rec.status = "completed"
+					rec.output = cmp.Or(job.Output, rec.output)
+				}
+			}
+		}
+	}
+	if len(children) == 0 {
+		return rows
+	}
+	var extra []map[string]any
+	for _, rec := range children {
+		d.registerChild(rec.id, source.NativeID)
+		canMsg := true
+		sub := capri.ActivitySubagent{
+			SubagentID:       rec.id,
+			ParentSessionID:  source.ID,
+			SubagentType:     rec.agent,
+			Description:      rec.title,
+			StartedAtEpochMs: rec.created,
+			CanMessage:       &canMsg,
+		}
+		extra = append(extra, object{
+			"timestamp": rec.created,
+			"params": object{
+				"sessionId": source.ID,
+				"update":    protocol.ActivityUpdate(source.ID, protocol.Event{Type: protocol.SubagentSpawned, Subagent: &sub}),
+			},
+		})
+		if rec.status != "running" {
+			reply := rec.output
+			if reply == "" && rec.status == "completed" {
+				reply = d.latestChildReply(ctx, rec.id)
+			}
+			extra = append(extra, object{
+				"timestamp": cmp.Or(rec.updated, rec.created),
+				"params": object{
+					"sessionId": source.ID,
+					"update": protocol.ActivityUpdate(source.ID, protocol.Event{
+						Type:           protocol.SubagentFinished,
+						Subagent:       &sub,
+						SubagentStatus: cmp.Or(rec.status, "completed"),
+						Text:           reply,
+					}),
+				},
+			})
+		}
+	}
+	rowTimestamp := func(r map[string]any) int64 {
+		switch v := r["timestamp"].(type) {
+		case int64:
+			return v
+		case float64:
+			return int64(v)
+		case int:
+			return int64(v)
+		default:
+			return 0
+		}
+	}
+	merged := append(slices.Clone(rows), extra...)
+	slices.SortStableFunc(merged, func(a, b map[string]any) int {
+		return cmp.Compare(rowTimestamp(a), rowTimestamp(b))
+	})
+	return merged
 }
 
 func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
-	var rows []map[string]any
-	promptID := ""
-	turnStart := int64(0)
+	rb := protocol.NewReplayBuilder(publicID)
 	inTurn := false
-
-	emit := func(stamp int64, span protocol.ThoughtSpan, update object) {
-		meta := object{}
-		if promptID != "" {
-			meta["promptId"] = promptID
-		}
-		if stamp > 0 {
-			meta["agentTimestampMs"] = float64(stamp)
-		}
-		if turnStart > 0 {
-			meta["turnStartMs"] = float64(turnStart)
-			meta["streamStartMs"] = float64(turnStart)
-		}
-		span.Attach(meta)
-		row := object{
-			"timestamp": float64(stamp),
-			"method":    "session/update",
-			"params": object{
-				"sessionId": publicID,
-				"update":    update,
-				"_meta":     meta,
-			},
-		}
-		rows = append(rows, row)
-	}
 
 	finishTurn := func(stamp int64, stopReason string) {
 		if !inTurn {
 			return
 		}
-		update := object{
-			"sessionUpdate": "turn_completed",
-			"prompt_id":     promptID,
-			"stop_reason":   stopReason,
+		elapsed := int64(-1)
+		if start := rb.TurnStartMs(); start > 0 && stamp >= start {
+			elapsed = stamp - start
 		}
-		if turnStart > 0 && stamp >= turnStart {
-			update["elapsed_ms"] = float64(stamp - turnStart)
-		}
-		emit(stamp, protocol.ThoughtSpan{}, update)
+		rb.TurnCompleted(stamp, stopReason, elapsed, "")
 		inTurn = false
 	}
 
@@ -260,21 +355,14 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 			if inTurn {
 				finishTurn(m.Time.Created, "end_turn")
 			}
-			promptID = m.ID
-			turnStart = m.Time.Created
+			rb.BeginTurn(m.ID, m.Time.Created)
 			inTurn = true
 			if m.Text != "" {
-				emit(m.Time.Created, protocol.ThoughtSpan{}, object{
-					"sessionUpdate": "user_message_chunk",
-					"content":       object{"type": "text", "text": m.Text},
-				})
+				rb.UserText(m.Time.Created, m.Text)
 			}
 			for _, f := range m.Files {
 				if f.Data != "" && strings.HasPrefix(f.Mime, "image/") {
-					emit(m.Time.Created, protocol.ThoughtSpan{}, object{
-						"sessionUpdate": "user_message_chunk",
-						"content":       object{"type": "image", "data": f.Data, "mimeType": f.Mime},
-					})
+					rb.UserImage(m.Time.Created, f.Data, f.Mime)
 				}
 			}
 
@@ -282,22 +370,14 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 			shellPrompt := m.ID
 			shellStart := m.Time.Created
 			shellEnd := cmp.Or(m.Time.Completed, shellStart)
-			prevPrompt, prevStart, prevInTurn := promptID, turnStart, inTurn
+			prevPrompt, prevStart, prevInTurn := rb.PromptID(), rb.TurnStartMs(), inTurn
 			if !inTurn {
-				promptID = shellPrompt
-				turnStart = shellStart
+				rb.BeginTurn(shellPrompt, shellStart)
 				inTurn = true
-				emit(shellStart, protocol.ThoughtSpan{}, object{
-					"sessionUpdate": "user_message_chunk",
-					"content": object{
-						"type":  "text",
-						"text":  m.Command,
-						"_meta": object{"bash_command": m.Command},
-					},
-				})
+				rb.UserShell(shellStart, m.Command)
 			}
 			toolID := "shell-" + cmp.Or(m.ShellID, m.ID)
-			emit(shellStart, protocol.ThoughtSpan{}, buildTool(toolID, "shell", "in_progress", object{"command": m.Command}, nil, nil, "").Update(protocol.ToolCall))
+			rb.Emit(shellStart, protocol.ThoughtSpan{}, buildTool(toolID, "shell", "in_progress", object{"command": m.Command}, nil, nil, "").Update(protocol.ToolCall))
 			status := "completed"
 			if m.Status != "exited" && m.Status != "" {
 				status = "failed"
@@ -316,20 +396,20 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 			if m.Output != nil && m.Output.Output != "" {
 				content = []ocToolContent{{Type: "text", Text: m.Output.Output}}
 			}
-			emit(shellEnd, protocol.ThoughtSpan{}, buildTool(toolID, "shell", status, object{"command": m.Command}, content, meta, "").Update(protocol.ToolUpdate))
+			rb.Emit(shellEnd, protocol.ThoughtSpan{}, buildTool(toolID, "shell", status, object{"command": m.Command}, content, meta, "").Update(protocol.ToolUpdate))
 			if !prevInTurn {
 				stop := "end_turn"
 				if m.Status == "killed" {
 					stop = "cancelled"
 				}
 				finishTurn(shellEnd, stop)
-				promptID, turnStart, inTurn = prevPrompt, prevStart, false
+				rb.BeginTurn(prevPrompt, prevStart)
+				inTurn = false
 			}
 
 		case "assistant":
 			if !inTurn {
-				promptID = m.ID
-				turnStart = m.Time.Created
+				rb.BeginTurn(m.ID, m.Time.Created)
 				inTurn = true
 			}
 			for i, raw := range m.Content {
@@ -347,23 +427,17 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 						StartMs: part.Time.Created,
 						EndMs:   part.Time.Completed,
 					}
-					emit(cmp.Or(part.Time.Created, m.Time.Created), span, object{
-						"sessionUpdate": "agent_thought_chunk",
-						"content":       object{"type": "text", "text": part.Text},
-					})
+					rb.Thought(cmp.Or(part.Time.Created, m.Time.Created), part.Text, span)
 				case "text":
 					if part.Text == "" {
 						continue
 					}
-					emit(cmp.Or(part.Time.Completed, m.Time.Completed, m.Time.Created), protocol.ThoughtSpan{}, object{
-						"sessionUpdate": "agent_message_chunk",
-						"content":       object{"type": "text", "text": part.Text},
-					})
+					rb.AssistantText(cmp.Or(part.Time.Completed, m.Time.Completed, m.Time.Created), part.Text)
 				case "tool":
 					var st ocToolState
 					_ = json.Unmarshal(part.State, &st)
 					callStamp := cmp.Or(part.Time.Ran, part.Time.Created, m.Time.Created)
-					emit(callStamp, protocol.ThoughtSpan{}, buildTool(part.ID, part.Name, "in_progress", st.Input, nil, nil, "").Update(protocol.ToolCall))
+					rb.Emit(callStamp, protocol.ThoughtSpan{}, buildTool(part.ID, part.Name, "in_progress", st.Input, nil, nil, "").Update(protocol.ToolCall))
 					if st.Status == "completed" || st.Status == "error" {
 						status := "completed"
 						errText := ""
@@ -383,7 +457,7 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 								meta["durationMs"] = endStamp - callStamp
 							}
 						}
-						emit(endStamp, protocol.ThoughtSpan{}, buildTool(part.ID, part.Name, status, st.Input, st.Content, meta, errText).Update(protocol.ToolUpdate))
+						rb.Emit(endStamp, protocol.ThoughtSpan{}, buildTool(part.ID, part.Name, status, st.Input, st.Content, meta, errText).Update(protocol.ToolUpdate))
 					}
 				}
 			}
@@ -395,7 +469,7 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 				}
 				genDur := int64(0)
 				if m.Time.FirstToken > 0 && (m.Time.Created == 0 || m.Time.FirstToken >= m.Time.Created) && streamEnd > m.Time.FirstToken {
-					genDur = streamEnd - m.Time.FirstToken
+					genDur = streamedOrZero(streamEnd, m.Time.FirstToken)
 				}
 				ttft := int64(0)
 				if m.Time.Created > 0 && m.Time.FirstToken >= m.Time.Created {
@@ -408,11 +482,7 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 				if m.Model != nil {
 					modelID = m.Model.fullID()
 				}
-				emit(streamEnd, protocol.ThoughtSpan{}, object{
-					"sessionUpdate": "usage_update",
-					"modelId":       modelID,
-					"usage":         delta,
-				})
+				rb.Usage(streamEnd, modelID, delta)
 			}
 
 		case "compaction":
@@ -420,15 +490,9 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 			stamp := cmp.Or(m.Time.Completed, m.Time.Created)
 			switch m.Status {
 			case "completed":
-				emit(stamp, protocol.ThoughtSpan{}, object{
-					"sessionUpdate": "auto_compact_completed",
-					"reason":        reason,
-				})
+				rb.Compaction(stamp, protocol.CompactCompleted, reason)
 			case "failed":
-				emit(stamp, protocol.ThoughtSpan{}, object{
-					"sessionUpdate": "auto_compact_failed",
-					"reason":        reason,
-				})
+				rb.Compaction(stamp, protocol.CompactFailed, reason)
 			}
 			if (m.Tokens != nil && !m.Tokens.zero()) || (m.Cost != nil && *m.Cost > 0) {
 				var tok ocTokens
@@ -440,11 +504,7 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 				if m.Model != nil {
 					modelID = m.Model.fullID()
 				}
-				emit(stamp, protocol.ThoughtSpan{}, object{
-					"sessionUpdate": "usage_update",
-					"modelId":       modelID,
-					"usage":         delta,
-				})
+				rb.Usage(stamp, modelID, delta)
 			}
 
 		case "idle":
@@ -458,7 +518,14 @@ func buildReplayRows(publicID string, msgs []ocMessage) []map[string]any {
 			finishTurn(m.Time.Created, stop)
 		}
 	}
-	return rows
+	return rb.Rows()
+}
+
+func streamedOrZero(streamEnd, firstToken int64) int64 {
+	if streamEnd > firstToken {
+		return streamEnd - firstToken
+	}
+	return 0
 }
 
 func (d *Driver) SearchHistory(ctx context.Context, query string, limit int, _ func([]protocol.HistoryMatch)) ([]protocol.HistoryMatch, error) {

@@ -57,7 +57,7 @@ func waitConnectedWithin(t *testing.T, c *Client, budget time.Duration) {
 func TestRunForwardsEventsOverWS(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1, "s1"))
 	bridge := newTestBridge()
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123"})
 	runClient(t, c, bridge)
 	waitConnected(t, c)
 
@@ -96,7 +96,7 @@ func TestRunForwardsEventsOverWS(t *testing.T) {
 func TestRunAudiencePausesAndResumes(t *testing.T) {
 	hub := newWSHub(t, wire.Audience{Gen: 1, Watchers: 0, Sessions: []string{"s1"}})
 	bridge := newTestBridge()
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123"})
 	runClient(t, c, bridge)
 	waitConnected(t, c)
 
@@ -116,7 +116,7 @@ func TestRunRelayRoundTrip(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1))
 	var hits atomic.Int32
 	c := NewClient(Config{
-		URL: hub.url(), HostID: "h1", Token: "tok123", DisableQUIC: true,
+		URL: hub.url(), HostID: "h1", Token: "tok123",
 		Local: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hits.Add(1)
 			if got := r.Header.Get("Authorization"); got != "Bearer tok" {
@@ -158,7 +158,7 @@ func TestRunRelayRoundTrip(t *testing.T) {
 func TestRunCompressesLargeUplinkFrames(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1, "s1"))
 	bridge := newTestBridge()
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123"})
 	runClient(t, c, bridge)
 	waitConnected(t, c)
 
@@ -178,7 +178,7 @@ func TestRunResumesAfterHubRestart(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1, "s1"))
 	hub.noAutoAck = true
 	bridge := newTestBridge()
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123"})
 	runClient(t, c, bridge)
 	waitConnected(t, c)
 
@@ -215,7 +215,7 @@ func TestRunResumesAfterHubRestart(t *testing.T) {
 func TestRunReanchorsAfterEventSeqGap(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1, "s1"))
 	bridge := newTestBridge()
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123"})
 	runClient(t, c, bridge)
 	waitConnected(t, c)
 
@@ -261,7 +261,7 @@ func TestRunReanchorsAfterEventSeqGap(t *testing.T) {
 func TestRunStopsOnProtocolMismatch(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1))
 	hub.protocolClose = true
-	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123", DisableQUIC: true})
+	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -290,7 +290,7 @@ func TestRunRepairsOnAuthRejection(t *testing.T) {
 	hub.refuse = true
 	c := NewClient(Config{
 		URL: hub.url(), HostID: "h1", PairCode: "ABC123",
-		StateFile: filepath.Join(t.TempDir(), "hub.json"), DisableQUIC: true,
+		StateFile: filepath.Join(t.TempDir(), "hub.json"),
 	})
 	runClient(t, c, newTestBridge())
 	deadline := time.Now().Add(10 * time.Second)
@@ -311,13 +311,29 @@ func TestRunRepairsOnAuthRejection(t *testing.T) {
 	}
 }
 
-// TestRunFallsBackToWS: a UDP path that cannot be established must not cost
-// the session; Run dials the WebSocket instead.
+// TestRunDefaultsToWSWithoutEnableQUIC: by default QUIC is not attempted even
+// when QUICHost is configured.
+func TestRunDefaultsToWSWithoutEnableQUIC(t *testing.T) {
+	hub := newWSHub(t, watchingAudience(1))
+	c := NewClient(Config{
+		URL: hub.url(), HostID: "h1", Token: "tok123",
+		QUICHost: "127.0.0.1:1",
+	})
+	runClient(t, c, newTestBridge())
+	waitConnectedWithin(t, c, 3*time.Second)
+	if tr := c.State().Transport; tr != TransportWS {
+		t.Fatalf("transport = %q, want ws by default", tr)
+	}
+}
+
+// TestRunFallsBackToWS: when QUIC is opted in, a UDP path that cannot be
+// established must not cost the session; Run dials the WebSocket instead.
 func TestRunFallsBackToWS(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1))
 	c := NewClient(Config{
 		URL: hub.url(), HostID: "h1", Token: "tok123",
-		QUICHost: "127.0.0.1:1", // nothing listens on this UDP port
+		EnableQUIC: true,
+		QUICHost:   "127.0.0.1:1", // nothing listens on this UDP port
 	})
 	runClient(t, c, newTestBridge())
 	// The QUIC dial has to time out before the fallback starts.
@@ -333,7 +349,7 @@ func TestRunSupersededDoesNotRepair(t *testing.T) {
 	hub := newWSHub(t, watchingAudience(1))
 	path := filepath.Join(t.TempDir(), "hub.json")
 	c := NewClient(Config{URL: hub.url(), HostID: "h1", Token: "tok123", PairCode: "ABC123",
-		StateFile: path, DisableQUIC: true})
+		StateFile: path})
 	c.stateMu.Lock()
 	c.token = "tok123"
 	c.saveStateLocked(stateFile{URL: hub.url(), HostID: "h1", Token: "tok123"})

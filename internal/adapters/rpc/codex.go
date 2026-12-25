@@ -26,6 +26,7 @@ type codexState struct {
 	reviewRoot     string
 	reviewStarting bool
 	completedTurn  string
+	turnDiff       string
 	predictionTurn string
 	predictionText string
 	cancelSample   context.CancelFunc
@@ -373,7 +374,15 @@ func (connection *peer) codexEvent(method string, params object, id any) bool {
 	case "error":
 		connection.codexReviewError(params)
 	case "turn/started":
+		connection.mu.Lock()
+		connection.codex.turnDiff = ""
+		connection.mu.Unlock()
 		connection.codexReviewTurnStarted(stdio.Map(params["turn"]))
+	case "turn/diff/updated":
+		diff := stdio.Text(params["diff"])
+		connection.mu.Lock()
+		connection.codex.turnDiff = diff
+		connection.mu.Unlock()
 	case "turn/completed":
 		connection.mu.Lock()
 		connection.tools = nil

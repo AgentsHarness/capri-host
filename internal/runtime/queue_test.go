@@ -401,3 +401,17 @@ func TestCancelDuringAdvancePausesFollowUps(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestSteerCancelledRemovesHostedSteer(t *testing.T) {
+	m, id, p := queueFixture(t)
+	queuedImage(t, m, id, "steer1", "A")
+	queuedImage(t, m, id, "later1", "B")
+	if err := m.ControlQueue(t.Context(), id, protocol.QueueCommand{Action: "interject", ID: "steer1"}); err != nil {
+		t.Fatal(err)
+	}
+	p.emit(protocol.Event{Type: protocol.SteerCancelled, TurnID: "steer1"})
+	rows := m.QueueStatus(id)["entries"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["id"] != "later1" {
+		t.Fatalf("expected steer1 removed leaving later1, got %+v", rows)
+	}
+}

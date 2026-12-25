@@ -27,13 +27,15 @@ func (r *archiveReplay) add(stamp int64, update object) object {
 	return r.addWithSpan(stamp, update, protocol.ThoughtSpan{})
 }
 
+func (r *archiveReplay) builder() *protocol.ReplayBuilder {
+	b := protocol.NewReplayBuilder(r.source.ID)
+	b.BeginTurn(r.prompt, r.start)
+	b.SetPermission(r.permission)
+	return b
+}
+
 func (r *archiveReplay) addWithSpan(stamp int64, update object, span protocol.ThoughtSpan) object {
-	meta := object{"agentTimestampMs": float64(stamp), "turnStartMs": float64(r.start), "streamStartMs": float64(r.start), "promptId": r.prompt}
-	if update["sessionUpdate"] == "user_message_chunk" && r.permission != "" {
-		meta["permission"] = r.permission
-	}
-	span.Attach(meta)
-	row := object{"timestamp": float64(stamp), "method": "session/update", "params": object{"sessionId": r.source.ID, "update": update, "_meta": meta}}
+	row := r.builder().Emit(stamp, span, update)
 	r.rows = append(r.rows, row)
 	return row
 }
@@ -83,7 +85,7 @@ func (r *archiveReplay) finish(stamp, durationMs int64, status string, message s
 	case "inProgress":
 		return
 	}
-	update := object{"sessionUpdate": "turn_completed", "stop_reason": reason, "prompt_id": r.prompt, "elapsed_ms": durationMs}
+	update := object{"sessionUpdate": "turn_completed", "stop_reason": reason, "prompt_id": r.prompt, "elapsed_ms": float64(durationMs)}
 	if message != "" {
 		update["agent_result"] = message
 	}

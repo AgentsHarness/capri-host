@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -26,8 +27,11 @@ const (
 	agyCustMaxAncestors   = 64
 	agyCustMaxConfigDepth = 16
 	agyCustMaxConfigReads = 128
-	agySkillMaxReadBytes  = 256 * 1024
-	agySkillDescMaxRunes  = 512
+	agySkillMaxReadBytes    = 256 * 1024
+	agySkillContentMaxBytes = 32 * 1024
+	agySkillDescMaxRunes    = 512
+	agyAgentMaxReadBytes    = 256 * 1024
+	agyAgentBodyMaxBytes    = 32 * 1024
 )
 
 type agyCustJSONConfig struct {
@@ -63,6 +67,7 @@ type agySkillRecord struct {
 	name        string
 	scope       string
 	description string
+	content     string
 }
 
 type agyHookHandler struct {
@@ -170,13 +175,17 @@ func (d *Driver) agySkillsList(ctx context.Context, src protocol.HistorySource, 
 
 	rows := make([]object, 0, len(skills))
 	for _, s := range skills {
-		rows = append(rows, object{
+		row := object{
 			"name":        s.name,
 			"source":      "skill",
 			"scope":       s.scope,
 			"description": s.description,
 			"enabled":     true,
-		})
+		}
+		if s.content != "" {
+			row["content"] = s.content
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
@@ -613,11 +622,24 @@ func agySkillLoadDir(skillDir, scope string) (agySkillRecord, bool) {
 	if !agySkillValidToken(name) {
 		return agySkillRecord{}, false
 	}
+	content := agyTruncateUTF8(stdio.RedactText(string(raw)), agySkillContentMaxBytes)
 	return agySkillRecord{
 		name:        name,
 		scope:       scope,
 		description: agySkillClipDescription(desc),
+		content:     content,
 	}, true
+}
+
+func agyTruncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func agySkillValidToken(name string) bool {
@@ -822,6 +844,7 @@ func agyHookLoadFile(path, home, repoRoot, source, pluginName string, pluginDisa
 			"command":     command,
 			"source":      source,
 			"disabled":    disabled,
+			"canToggle":   source == "project" || source == "global",
 		}
 		if matcher = strings.TrimSpace(matcher); matcher != "" {
 			row["matcher"] = matcher
@@ -880,4 +903,501 @@ func agyHookLoadFile(path, home, repoRoot, source, pluginName string, pluginDisa
 	}
 
 	return rows, ""
+}
+
+func (d *Driver) agyHooksManage(ctx context.Context, src protocol.HistorySource, raw json.RawMessage) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var body object
+	if len(raw) == 0 || json.Unmarshal(raw, &body) != nil {
+		return nil, protocol.ErrInvalid
+	}
+	action := actionName(body)
+	if action == "reload" {
+		return object{"ok": true, "reloaded": true}, nil
+	}
+	if action != "toggle" {
+		return nil, protocol.ErrInvalid
+	}
+	fullName := strings.TrimSpace(stdio.Text(body["name"]))
+	enabled, ok := body["enabled"].(bool)
+	if fullName == "" || !ok {
+		return nil, protocol.ErrInvalid
+	}
+	if strings.HasPrefix(fullName, "plugin/") {
+		return nil, protocol.ErrUnsupported
+	}
+	home, err := d.agyHome()
+	if err != nil {
+		return nil, err
+	}
+	var targetPath, hookKey string
+	switch {
+	case strings.HasPrefix(fullName, "global/"):
+		hookKey = strings.TrimPrefix(fullName, "global/")
+		targetPath = filepath.Join(home, ".gemini", "config", "hooks.json")
+	case strings.HasPrefix(fullName, "project/"):
+		hookKey = strings.TrimPrefix(fullName, "project/")
+		ancestors, _ := agyCustWorkspaceAncestors(src.Cwd)
+		for _, ancestor := range ancestors {
+			for _, dot := range agyCustDotDirs {
+				candidate := filepath.Join(ancestor, dot, "hooks.json")
+				if agyHookFileContainsKey(candidate, hookKey) {
+					targetPath = candidate
+					break
+				}
+			}
+			if targetPath != "" {
+				break
+			}
+		}
+		if targetPath == "" {
+			return nil, protocol.ErrNotFound
+		}
+	default:
+		return nil, protocol.ErrInvalid
+	}
+	if hookKey == "" {
+		return nil, protocol.ErrInvalid
+	}
+	if err := agyHookSetEnabled(targetPath, hookKey, enabled); err != nil {
+		return nil, err
+	}
+	return object{"ok": true, "name": fullName, "enabled": enabled}, nil
+}
+
+func agyHookFileContainsKey(path, key string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(data)) == "" {
+		return false
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil {
+		return false
+	}
+	for k := range raw {
+		if strings.TrimSpace(k) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func agyHookSetEnabled(path, hookKey string, enabled bool) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return protocol.ErrNotFound
+		}
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var specs map[string]json.RawMessage
+	if err := json.Unmarshal(data, &specs); err != nil {
+		return fmt.Errorf("无法解析 hooks.json: %w", err)
+	}
+	foundKey := ""
+	for k := range specs {
+		if strings.TrimSpace(k) == hookKey {
+			foundKey = k
+			break
+		}
+	}
+	if foundKey == "" {
+		return protocol.ErrNotFound
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(specs[foundKey], &entry); err != nil || entry == nil {
+		return fmt.Errorf("无法解析 hook 条目 %s", hookKey)
+	}
+	entry["enabled"] = enabled
+	encodedEntry, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	specs[foundKey] = encodedEntry
+	encoded, err := json.MarshalIndent(specs, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".hooks-*.json.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+func (d *Driver) agyAgentsList(ctx context.Context, src protocol.HistorySource, _ json.RawMessage) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	home, err := d.agyHome()
+	if err != nil {
+		return nil, err
+	}
+	ancestors, repoRoot := agyCustWorkspaceAncestors(src.Cwd)
+	seenPaths := make(map[string]bool)
+	seenNames := make(map[string]bool)
+	rows := []object{}
+
+	addFile := func(filePath, scope string) {
+		if !strings.EqualFold(filepath.Ext(filePath), ".md") {
+			return
+		}
+		canon := agyCustCanonicalPath(filePath)
+		if seenPaths[canon] {
+			return
+		}
+		seenPaths[canon] = true
+		row, ok := agyLoadAgentFile(filePath, home, repoRoot, scope)
+		if !ok {
+			return
+		}
+		key := strings.ToLower(stdio.Text(row["name"]))
+		if seenNames[key] {
+			return
+		}
+		seenNames[key] = true
+		rows = append(rows, row)
+	}
+
+	addDir := func(dir, scope string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".") || entry.IsDir() {
+				continue
+			}
+			names = append(names, entry.Name())
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			addFile(filepath.Join(dir, name), scope)
+		}
+	}
+
+	addFromConfig := func(cfgPath, scope string) {
+		reads := 0
+		inStack := make(map[string]bool)
+		for _, p := range agyCustWalkAgentConfig(cfgPath, home, repoRoot, 0, &reads, inStack) {
+			info, err := os.Stat(p)
+			if err != nil {
+				continue
+			}
+			if info.IsDir() {
+				addDir(p, scope)
+			} else {
+				addFile(p, scope)
+			}
+		}
+	}
+
+	for _, ancestor := range ancestors {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		for _, dot := range agyCustDotDirs {
+			dotDir := filepath.Join(ancestor, dot)
+			addDir(filepath.Join(dotDir, "agents"), "project")
+			addFromConfig(filepath.Join(dotDir, "agents.json"), "project")
+		}
+	}
+	globalConfigDir := filepath.Join(home, ".gemini", "config")
+	addDir(filepath.Join(globalConfigDir, "agents"), "user")
+	addFromConfig(filepath.Join(globalConfigDir, "agents.json"), "user")
+
+	for _, plugin := range agyCustDiscoverPlugins(home, ancestors, repoRoot) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if plugin.disabled {
+			continue
+		}
+		addDir(filepath.Join(plugin.dir, "agents"), "plugin")
+		addFromConfig(filepath.Join(plugin.dir, "agents.json"), "plugin")
+	}
+
+	addDir(filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "agents"), "bundled")
+	addDir(filepath.Join(home, ".gemini", "antigravity", "builtin", "agents"), "bundled")
+
+	return rows, nil
+}
+
+func agyCustWalkAgentConfig(configPath, home, repoRoot string, depth int, reads *int, inStack map[string]bool) []string {
+	if depth > agyCustMaxConfigDepth || *reads >= agyCustMaxConfigReads {
+		return nil
+	}
+	canon := agyCustCanonicalPath(configPath)
+	if inStack[canon] {
+		return nil
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil || strings.TrimSpace(string(data)) == "" {
+		return nil
+	}
+	*reads++
+	var cfg agyCustJSONConfig
+	if json.Unmarshal(data, &cfg) != nil {
+		return nil
+	}
+	inStack[canon] = true
+	defer delete(inStack, canon)
+	primaryBase := agyCustConfigPrimaryBase(configPath)
+	var out []string
+	for _, entry := range cfg.Entries {
+		target := agyCustResolvePath(entry.Path, home, primaryBase, repoRoot)
+		if target == "" {
+			continue
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			if len(entry.IncludeOnly) > 0 && !agyCustMatchesPathFilter(filepath.Base(target), target, entry.IncludeOnly) {
+				continue
+			}
+			if agyCustMatchesPathFilter(filepath.Base(target), target, entry.Exclude) {
+				continue
+			}
+			out = append(out, target)
+			continue
+		}
+		dirEntries, err := os.ReadDir(target)
+		if err != nil {
+			continue
+		}
+		for _, de := range dirEntries {
+			if strings.HasPrefix(de.Name(), ".") || de.IsDir() {
+				continue
+			}
+			full := filepath.Join(target, de.Name())
+			stem := strings.TrimSuffix(de.Name(), filepath.Ext(de.Name()))
+			if len(entry.IncludeOnly) > 0 &&
+				!agyCustMatchesPathFilter(de.Name(), full, entry.IncludeOnly) &&
+				!agyCustMatchesPathFilter(stem, full, entry.IncludeOnly) {
+				continue
+			}
+			if agyCustMatchesPathFilter(de.Name(), full, entry.Exclude) ||
+				agyCustMatchesPathFilter(stem, full, entry.Exclude) {
+				continue
+			}
+			out = append(out, full)
+		}
+	}
+	for _, inh := range cfg.Inherits {
+		childPath := agyCustResolvePath(inh.Path, home, primaryBase, repoRoot)
+		if childPath == "" {
+			continue
+		}
+		for _, p := range agyCustWalkAgentConfig(childPath, home, repoRoot, depth+1, reads, inStack) {
+			name := filepath.Base(p)
+			stem := strings.TrimSuffix(name, filepath.Ext(name))
+			if len(inh.IncludeOnly) > 0 &&
+				!agyCustMatchesPathFilter(name, p, inh.IncludeOnly) &&
+				!agyCustMatchesPathFilter(stem, p, inh.IncludeOnly) {
+				continue
+			}
+			if agyCustMatchesPathFilter(name, p, inh.Exclude) ||
+				agyCustMatchesPathFilter(stem, p, inh.Exclude) {
+				continue
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func agyLoadAgentFile(filePath, home, repoRoot, scope string) (object, bool) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, agyAgentMaxReadBytes))
+	if err != nil {
+		return nil, false
+	}
+	text := strings.ReplaceAll(strings.TrimPrefix(string(raw), "\uFEFF"), "\r\n", "\n")
+	var front struct {
+		Name            string   `yaml:"name"`
+		Description     string   `yaml:"description"`
+		Model           string   `yaml:"model"`
+		Effort          string   `yaml:"effort"`
+		Tools           []string `yaml:"tools"`
+		DisallowedTools []string `yaml:"disallowedTools"`
+		DisallowedSnake []string `yaml:"disallowed_tools"`
+		Skills          []string `yaml:"skills"`
+	}
+	body := text
+	if yamlText, ok := agySkillExtractFrontmatter(text); ok {
+		_ = yaml.Unmarshal([]byte(yamlText), &front)
+		trimmed := strings.TrimLeft(text, "\n")
+		lines := strings.Split(trimmed, "\n")
+		for i := 1; i < len(lines); i++ {
+			t := strings.TrimSpace(lines[i])
+			if t == "---" || t == "..." {
+				body = strings.Join(lines[i+1:], "\n")
+				break
+			}
+		}
+	}
+	name := strings.TrimSpace(front.Name)
+	if name == "" {
+		name = strings.TrimSuffix(filepath.Base(filePath), filepath.Ext(filePath))
+	}
+	if name == "" {
+		return nil, false
+	}
+	disallowed := append(slices.Clone(front.DisallowedTools), front.DisallowedSnake...)
+	redactedBody := stdio.RedactText(strings.TrimSpace(body))
+	truncated := len(redactedBody) > agyAgentBodyMaxBytes
+	if truncated {
+		redactedBody = agyTruncateUTF8(redactedBody, agyAgentBodyMaxBytes)
+	}
+	row := object{
+		"name":            name,
+		"scope":           scope,
+		"description":     stdio.RedactText(agySkillClipDescription(front.Description)),
+		"enabled":         true,
+		"builtin":         scope == "bundled",
+		"isDefault":       false,
+		"model":           strings.TrimSpace(front.Model),
+		"tools":           nonNilStrings(front.Tools),
+		"toolsDeclared":   len(front.Tools) > 0,
+		"disallowedTools": nonNilStrings(disallowed),
+		"skills":          nonNilStrings(front.Skills),
+		"promptMode":      "",
+		"path":            agyCustDisplayPath(filePath, home, repoRoot),
+	}
+	if effort := strings.TrimSpace(front.Effort); effort != "" {
+		row["effort"] = effort
+	}
+	if redactedBody != "" {
+		row["promptBody"] = redactedBody
+		row["promptTruncated"] = truncated
+	}
+	return row, true
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func (d *Driver) agySettingsRead(ctx context.Context, _ protocol.HistorySource, _ json.RawMessage) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	home, err := d.agyHome()
+	if err != nil {
+		return nil, err
+	}
+	const sourceLabel = "~/.gemini/config/config.json"
+	cfgPath := filepath.Join(home, ".gemini", "config", "config.json")
+	data, err := os.ReadFile(cfgPath)
+	if errors.Is(err, os.ErrNotExist) || len(strings.TrimSpace(string(data))) == 0 {
+		return object{"readonly": true, "source": sourceLabel, "sections": []object{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		UserSettings map[string]any `json:"userSettings"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil, fmt.Errorf("无法解析 %s: %w", sourceLabel, err)
+	}
+	if len(parsed.UserSettings) == 0 {
+		return object{"readonly": true, "source": sourceLabel, "sections": []object{}}, nil
+	}
+	type settingDef struct {
+		key   string
+		label string
+	}
+	permDefs := []settingDef{
+		{key: "permissionPreset", label: "权限预设"},
+		{key: "autoExecutionPolicy", label: "自动执行策略"},
+		{key: "nonWorkspaceFileAccessPolicy", label: "工作区外文件访问"},
+		{key: "enableTerminalSandbox", label: "终端沙箱"},
+	}
+	uiDefs := []settingDef{
+		{key: "themeMode", label: "主题模式"},
+		{key: "contextUsageIndicatorEnabled", label: "上下文用量指示"},
+		{key: "verboseConversationSteps", label: "详细对话步骤"},
+	}
+	used := make(map[string]bool)
+	buildItems := func(defs []settingDef) []object {
+		items := []object{}
+		for _, def := range defs {
+			val, ok := parsed.UserSettings[def.key]
+			if !ok {
+				continue
+			}
+			used[def.key] = true
+			if s, ok := val.(string); ok {
+				val = stdio.RedactText(s)
+			}
+			items = append(items, object{"key": def.key, "label": def.label, "value": val})
+		}
+		return items
+	}
+	sections := []object{}
+	if items := buildItems(permDefs); len(items) > 0 {
+		sections = append(sections, object{"title": "权限与沙箱", "items": items})
+	}
+	if items := buildItems(uiDefs); len(items) > 0 {
+		sections = append(sections, object{"title": "界面与对话", "items": items})
+	}
+	otherItems := []object{}
+	for _, k := range slices.Sorted(maps.Keys(parsed.UserSettings)) {
+		if used[k] || agySensitiveSettingKey(k) {
+			continue
+		}
+		val := parsed.UserSettings[k]
+		switch v := val.(type) {
+		case string:
+			otherItems = append(otherItems, object{"key": k, "label": k, "value": stdio.RedactText(v)})
+		case bool, float64:
+			otherItems = append(otherItems, object{"key": k, "label": k, "value": v})
+		}
+	}
+	if len(otherItems) > 0 {
+		sections = append(sections, object{"title": "其他", "items": otherItems})
+	}
+	return object{"readonly": true, "source": sourceLabel, "sections": sections}, nil
+}
+
+func agySensitiveSettingKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, needle := range []string{"token", "secret", "key", "password", "auth", "credential", "hostname", "migrated", "migration"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }

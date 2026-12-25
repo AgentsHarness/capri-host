@@ -116,6 +116,21 @@ func (current *session) drain(event protocol.Event) {
 	current.queueChanged()
 }
 
+func (current *session) cancelSteer(id string) {
+	if !current.hosted || current.clearing || current.settling || id == "" {
+		return
+	}
+	index := slices.IndexFunc(current.queue, func(row queueEntry) bool {
+		return row.ID == id && row.Behavior == capri.Steer
+	})
+	if index < 0 {
+		return
+	}
+	current.markSettled(id)
+	current.queue = slices.Delete(current.queue, index, index+1)
+	current.queueChanged()
+}
+
 func (current *session) dequeue(event protocol.Event) {
 	if current.hosted {
 		if len(event.Steered) == 0 {

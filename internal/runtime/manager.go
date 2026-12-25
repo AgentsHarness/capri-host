@@ -79,7 +79,7 @@ func (manager *Manager) SetHostName(name string) {
 	manager.identity.HostName = name
 	manager.mu.Unlock()
 	for _, store := range manager.registry.Load().stores {
-		if setter, ok := store.(interface{ SetHostName(string) }); ok {
+		if setter, ok := store.(protocol.HostNameSetter); ok {
 			setter.SetHostName(name)
 		}
 	}
@@ -119,13 +119,13 @@ func (manager *Manager) liveSessions(yield func(*session) bool) {
 func (manager *Manager) AgentProcesses() map[int]string {
 	agents := make(map[int]string)
 	for _, store := range manager.registry.Load().stores {
-		if processes, ok := store.(interface{ AgentProcesses() map[int]string }); ok {
+		if processes, ok := store.(protocol.AgentProcessReporter); ok {
 			maps.Copy(agents, processes.AgentProcesses())
 		}
 	}
 	for current := range manager.liveSessions {
 		current.mu.Lock()
-		peer, ok := current.peer.(interface{ AgentPID() int })
+		peer, ok := current.peer.(protocol.ProcessPeer)
 		kind := current.record.Runtime
 		current.mu.Unlock()
 		if ok {
@@ -246,12 +246,19 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 		capabilities[capri.SessionArchive] = true
 	}
 	_, library := driver.(protocol.SessionLibrary)
+	_, storeArchive := driver.(protocol.StoreArchive)
 	if capabilities[capri.NativeDirectDelete] {
 		_, capabilities[capri.NativeDirectDelete] = driver.(protocol.NativeDeleter)
+		if !capabilities[capri.NativeDirectDelete] && storeArchive {
+			capabilities[capri.NativeDirectDelete] = true
+		}
 	}
-	for _, key := range []string{capri.NativeHistorySearch, capri.NativeArchive, capri.NativeDelete} {
+	if capabilities[capri.NativeHistorySearch] {
+		capabilities[capri.NativeHistorySearch] = info.Available && library
+	}
+	for _, key := range []string{capri.NativeArchive, capri.NativeDelete} {
 		if capabilities[key] {
-			capabilities[key] = info.Available && library
+			capabilities[key] = info.Available && (library || storeArchive)
 		}
 	}
 	setBranchCapabilities(driver, info.Available, capabilities)

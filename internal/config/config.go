@@ -48,12 +48,10 @@ type Config struct {
 	// times out with no reply and every host falls back to WebSocket.
 	// Pointing this at the origin IP restores the QUIC path.
 	HubQUICHost string
-	// HubQUICDisable forces the WebSocket transport (hub_quic_disable /
-	// HUB_QUIC_DISABLE=1). Needed when UDP is nominally reachable but
-	// cannot hold a session: a rotating egress address or a lossy relay
-	// passes the handshake and then dies, which the flapping backoff only
-	// papers over after three failed cycles.
-	HubQUICDisable bool
+	// HubQUIC opts in to trying QUIC before WebSocket (hub_quic / HUB_QUIC=1).
+	// Default false: connect directly over WebSocket. When enabled, failures
+	// automatically fall back to WebSocket.
+	HubQUIC bool
 	// Inbound access token for this host's own HTTP API (/api/*, /events).
 	// Set FE_TOKEN (or ACCESS_TOKEN) to require it; empty = open (local
 	// trusted default, matching the pre-token behavior). Same secret
@@ -151,7 +149,7 @@ func merge(file File) Config {
 		HostName:            envOr("HOST_NAME", strOr(strings.TrimSpace(file.HostName), DefaultHostName)),
 		HubQUICPin:          strings.TrimSpace(envOr("HUB_QUIC_PIN", strings.TrimSpace(file.HubQUICPin))),
 		HubQUICHost:         strings.TrimSpace(envOr("HUB_QUIC_HOST", strings.TrimSpace(file.HubQUICHost))),
-		HubQUICDisable:      envFlag("HUB_QUIC_DISABLE", file.HubQUICDisable),
+		HubQUIC:             resolveHubQUIC(file),
 		AccessToken:         firstNonEmpty(os.Getenv("FE_TOKEN"), os.Getenv("ACCESS_TOKEN"), strings.TrimSpace(file.FEToken)),
 		ResidentCap:         envResidentCap(),
 		IdemFile:            envOr("RELAY_IDEMPOTENCY_FILE", filepath.Join(Dir(), "relay-idempotency.jsonl")),
@@ -204,16 +202,41 @@ func envResidentCap() int {
 	return n
 }
 
-// envFlag resolves a boolean that may come from the environment or
-// config.json: HUB_QUIC_DISABLE=1 turns it on, =0 explicitly turns it off
-// (so an env var can unset a value hand-written into the file), unset keeps
-// the file value.
-func envFlag(k string, fileVal bool) bool {
+// resolveHubQUIC determines whether QUIC should be attempted before WebSocket.
+// Default is false (WebSocket only). Legacy HUB_QUIC_DISABLE=1 always wins.
+func resolveHubQUIC(file File) bool {
+	if disabled, ok := parseEnvBool("HUB_QUIC_DISABLE"); ok {
+		if disabled {
+			return false
+		}
+		if enabled, ok := parseEnvBool("HUB_QUIC"); ok {
+			return enabled
+		}
+		return file.HubQUIC
+	}
+	if enabled, ok := parseEnvBool("HUB_QUIC"); ok {
+		return enabled
+	}
+	return file.HubQUIC && !file.HubQUICDisable
+}
+
+func parseEnvBool(k string) (bool, bool) {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
 	case "1", "true", "yes", "on":
-		return true
+		return true, true
 	case "0", "false", "no", "off":
-		return false
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// envFlag resolves a boolean that may come from the environment or
+// config.json: VAR=1 turns it on, =0 explicitly turns it off, unset keeps
+// the file value.
+func envFlag(k string, fileVal bool) bool {
+	if v, ok := parseEnvBool(k); ok {
+		return v
 	}
 	return fileVal
 }

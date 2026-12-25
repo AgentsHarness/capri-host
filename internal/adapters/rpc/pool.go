@@ -73,6 +73,7 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		capri.ReasoningEffort: true, capri.Permissions: true, capri.Images: true,
 		capri.FollowUp: true, capri.HostQueue: true, capri.QueueEdit: true,
 		capri.QueueClear: true, capri.QueueReorder: true, capri.QueueRemove: true,
+		capri.CatalogChanges: true,
 	}
 	if driver.Kind == "agy" {
 		caps[capri.ImageHandshake] = true
@@ -90,12 +91,15 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		caps[capri.Clone] = true
 		caps[capri.AdditionalDirectories] = true
 		caps[capri.NativeHistorySearch] = true
-		caps[capri.AGYMcp] = true
-		caps[capri.AGYMcpManage] = true
-		caps[capri.AGYPlugins] = true
-		caps[capri.AGYPluginsManage] = true
-		caps[capri.AGYSkills] = true
-		caps[capri.AGYHooks] = true
+		caps[capri.CatalogMcp] = true
+		caps[capri.CatalogMcpManage] = true
+		caps[capri.CatalogPlugins] = true
+		caps[capri.CatalogPluginsManage] = true
+		caps[capri.CatalogSkills] = true
+		caps[capri.CatalogHooks] = true
+		caps[capri.CatalogHooksManage] = true
+		caps[capri.CatalogAgents] = true
+		caps[capri.CatalogSettings] = true
 		caps[capri.NativeDirectDelete] = true
 		caps[capri.Compact] = true
 		caps[capri.CompactNoArgs] = true

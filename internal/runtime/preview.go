@@ -34,7 +34,7 @@ type previewSnapshot struct {
 }
 
 func (manager *Manager) previewSnapshot(driver protocol.Driver) (previewSnapshot, string) {
-	source, ok := driver.(interface{ PreviewSources() []string })
+	source, ok := driver.(protocol.PreviewSourceProvider)
 	if !ok {
 		return previewSnapshot{}, ""
 	}
@@ -105,7 +105,7 @@ func (manager *Manager) previewModels(ctx context.Context, driver protocol.Drive
 		return capri.ModelCatalog{}, err
 	}
 	data, _ := manager.previewSnapshot(driver)
-	complete, ok := driver.(interface{ CompleteModelPreview() bool })
+	complete, ok := driver.(protocol.CompleteModelPreviewer)
 	if models.AvailableModels == nil || !ok || !complete.CompleteModelPreview() {
 		seen := make(map[string]bool)
 		for _, row := range models.AvailableModels {
@@ -121,9 +121,7 @@ func (manager *Manager) previewModels(ctx context.Context, driver protocol.Drive
 		models.SupportsImages = data.Images
 	}
 	if len(models.AvailableModels) == 0 {
-		if fallback, ok := driver.(interface {
-			DiscoverModels(context.Context) (capri.ModelCatalog, error)
-		}); ok {
+		if fallback, ok := driver.(protocol.ModelDiscoverer); ok {
 			discovered, err := manager.discoverModels(ctx, driver, fallback)
 			if err != nil {
 				return capri.ModelCatalog{}, err
@@ -134,9 +132,7 @@ func (manager *Manager) previewModels(ctx context.Context, driver protocol.Drive
 	return normalizeCatalog(models), nil
 }
 
-func (manager *Manager) discoverModels(ctx context.Context, driver protocol.Driver, fallback interface {
-	DiscoverModels(context.Context) (capri.ModelCatalog, error)
-}) (capri.ModelCatalog, error) {
+func (manager *Manager) discoverModels(ctx context.Context, driver protocol.Driver, fallback protocol.ModelDiscoverer) (capri.ModelCatalog, error) {
 	id := driver.Info().ID
 	manager.previewMu.Lock()
 	if flight := manager.previewFlights[id]; flight != nil {
@@ -186,7 +182,7 @@ func (manager *Manager) previewModes(ctx context.Context, driver protocol.Driver
 	if len(data.Permissions) > 0 {
 		modes.Options = data.Permissions
 	}
-	complete, ok := driver.(interface{ CompleteModePreview() bool })
+	complete, ok := driver.(protocol.CompleteModePreviewer)
 	if len(data.Presets) > 0 && (len(modes.AgentPresets) == 0 || !ok || !complete.CompleteModePreview()) {
 		modes.AgentPresets = data.Presets
 	}

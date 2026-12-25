@@ -92,9 +92,7 @@ func (manager *Manager) RuntimeModes(ctx context.Context, req capri.RuntimeModes
 				state.AgentPreset = saved.AgentPreset
 			}
 		}
-		if provider, ok := driver.(interface {
-			RestoreModes(context.Context, protocol.HistorySource, *capri.RuntimeModes)
-		}); ok {
+		if provider, ok := driver.(protocol.ModeRestorer); ok {
 			provider.RestoreModes(ctx, record.source(0), &state)
 		}
 		return state, nil

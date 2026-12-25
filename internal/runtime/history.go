@@ -360,7 +360,7 @@ func (current *session) RenameSession(ctx context.Context, _, title string) (map
 	}
 	defer current.endOp()
 	renamer, native := current.driver.(protocol.NativeRenamer)
-	local, ok := current.driver.(interface{ UseHostTitles() bool })
+	local, ok := current.driver.(protocol.HostTitlePolicy)
 	hostTitle := ok && local.UseHostTitles()
 	if hostTitle {
 		title = strings.Join(strings.Fields(title), " ")

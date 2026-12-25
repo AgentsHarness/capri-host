@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,7 +16,9 @@ import (
 func (d *Driver) listJobs(ctx context.Context, nativeID, kind string) ([]ocJob, error) {
 	q := url.Values{}
 	q.Set("sessionID", nativeID)
-	q.Set("kind", kind)
+	if kind != "" {
+		q.Set("kind", kind)
+	}
 	var jobs []ocJob
 	if err := d.getData(ctx, false, "/api/experimental/job?"+q.Encode(), &jobs); err != nil {
 		return nil, mapAPIError(err)
@@ -23,26 +26,56 @@ func (d *Driver) listJobs(ctx context.Context, nativeID, kind string) ([]ocJob, 
 	return jobs, nil
 }
 
+func (d *Driver) loadJobsOfflineOK(ctx context.Context, nativeID, kind string) ([]ocJob, bool, error) {
+	if _, err := d.endpoint(ctx, false); err == nil {
+		jobs, err := d.listJobs(ctx, nativeID, kind)
+		return jobs, true, err
+	}
+	jobs, err := d.sessionJobsSQLite(ctx, nativeID)
+	if err != nil {
+		return nil, false, err
+	}
+	if kind == "" {
+		return jobs, false, nil
+	}
+	filtered := make([]ocJob, 0, len(jobs))
+	for _, j := range jobs {
+		if j.Kind == kind {
+			filtered = append(filtered, j)
+		}
+	}
+	return filtered, false, nil
+}
+
 func (d *Driver) ActivityTasks(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityTask], error) {
 	var rows protocol.ActivityRows[capri.ActivityTask]
 	if src.NativeID == "" {
 		return rows, protocol.ErrInvalid
 	}
-	jobs, err := d.listJobs(ctx, src.NativeID, "shell")
+	jobs, online, err := d.loadJobsOfflineOK(ctx, src.NativeID, "")
 	if err != nil {
 		return rows, err
 	}
 	for _, job := range jobs {
+		if job.Kind == "subagent" {
+			continue
+		}
 		taskID := cmp.Or(job.ShellID, job.ID)
 		if taskID == "" {
 			continue
 		}
+		cmd := job.Command
+		desc := job.Title
+		if job.Kind != "shell" {
+			cmd = cmp.Or(cmd, job.Kind)
+			desc = cmp.Or(desc, job.Path)
+		}
 		rows.Items = append(rows.Items, capri.ActivityTask{
 			TaskID:      taskID,
 			SessionID:   src.ID,
-			Command:     job.Command,
-			Description: job.Title,
-			Running:     job.Status == "running",
+			Command:     cmd,
+			Description: desc,
+			Running:     online && job.Status == "running",
 			Failed:      job.Status == "error" || job.Status == "cancelled",
 		})
 	}
@@ -53,12 +86,15 @@ func (d *Driver) ActivityLog(ctx context.Context, src protocol.HistorySource, ta
 	if src.NativeID == "" || taskID == "" {
 		return nil, protocol.ErrInvalid
 	}
-	jobs, err := d.listJobs(ctx, src.NativeID, "shell")
+	jobs, online, err := d.loadJobsOfflineOK(ctx, src.NativeID, "")
 	if err != nil {
 		return nil, err
 	}
 	var matched *ocJob
 	for i := range jobs {
+		if jobs[i].Kind == "subagent" {
+			continue
+		}
 		if jobs[i].ShellID == taskID || jobs[i].ID == taskID {
 			matched = &jobs[i]
 			break
@@ -67,25 +103,37 @@ func (d *Driver) ActivityLog(ctx context.Context, src protocol.HistorySource, ta
 	if matched == nil {
 		return nil, protocol.ErrNotFound
 	}
-	shellID := cmp.Or(matched.ShellID, taskID)
-	var info ocShellInfo
-	_ = d.getData(ctx, false, withLocation("/api/shell/"+url.PathEscape(shellID), src.Cwd), &info)
-	var out ocShellOutput
-	if err := d.getData(ctx, false, withLocation("/api/shell/"+url.PathEscape(shellID)+"/output?limit=262144", src.Cwd), &out); err != nil {
-		return nil, mapAPIError(err)
+	if matched.Kind == "shell" && online && matched.ShellID != "" {
+		shellID := matched.ShellID
+		var info ocShellInfo
+		_ = d.getData(ctx, false, withLocation("/api/shell/"+url.PathEscape(shellID), src.Cwd), &info)
+		var out ocShellOutput
+		if err := d.getData(ctx, false, withLocation("/api/shell/"+url.PathEscape(shellID)+"/output?limit=262144", src.Cwd), &out); err != nil {
+			return nil, mapAPIError(err)
+		}
+		running := matched.Status == "running" || info.Status == "running"
+		failed := matched.Status == "error" || matched.Status == "cancelled" || (info.Exit != nil && *info.Exit != 0)
+		return &capri.TaskLog{
+			TaskID:      taskID,
+			Command:     cmp.Or(info.Command, matched.Command),
+			Description: matched.Title,
+			Output:      out.Output,
+			Running:     running,
+			Completed:   !running,
+			Failed:      failed,
+			PID:         info.PID,
+			Truncated:   out.Truncated,
+		}, nil
 	}
-	running := matched.Status == "running" || info.Status == "running"
-	failed := matched.Status == "error" || matched.Status == "cancelled" || (info.Exit != nil && *info.Exit != 0)
+	running := online && matched.Status == "running"
 	return &capri.TaskLog{
 		TaskID:      taskID,
-		Command:     cmp.Or(info.Command, matched.Command),
-		Description: matched.Title,
-		Output:      out.Output,
+		Command:     cmp.Or(matched.Command, matched.Kind),
+		Description: cmp.Or(matched.Title, matched.Path),
+		Output:      cmp.Or(matched.Output, matched.Error),
 		Running:     running,
 		Completed:   !running,
-		Failed:      failed,
-		PID:         info.PID,
-		Truncated:   out.Truncated,
+		Failed:      matched.Status == "error" || matched.Status == "cancelled",
 	}, nil
 }
 
@@ -161,6 +209,12 @@ func (d *Driver) ActivitySubagents(ctx context.Context, src protocol.HistorySour
 	var rows protocol.ActivityRows[capri.ActivitySubagent]
 	if src.NativeID == "" {
 		return rows, protocol.ErrInvalid
+	}
+	if _, err := d.endpoint(ctx, false); err != nil {
+		if errors.Is(err, errServerNotRunning) {
+			return rows, nil
+		}
+		return rows, mapAPIError(err)
 	}
 	jobs, err := d.listJobs(ctx, src.NativeID, "subagent")
 	if err != nil {
@@ -262,7 +316,13 @@ func (d *Driver) latestChildReply(ctx context.Context, childID string) string {
 		Data []ocMessage `json:"data"`
 	}
 	if err := d.doJSON(ctx, false, http.MethodGet, "/api/session/"+url.PathEscape(childID)+"/message?order=desc&limit=10", nil, &page); err != nil {
-		return ""
+		msgs, sqlErr := d.fetchMessagesSQLite(ctx, childID)
+		if sqlErr != nil {
+			return ""
+		}
+		for i := len(msgs) - 1; i >= 0; i-- {
+			page.Data = append(page.Data, msgs[i])
+		}
 	}
 	for _, m := range page.Data {
 		if m.Type != "assistant" {

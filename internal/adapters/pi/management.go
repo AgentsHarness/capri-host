@@ -14,6 +14,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/timeline"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -44,8 +45,21 @@ var management = []managementRoute{
 	{path: capri.PiMcpCallPath, grant: capri.PiMcpCall, idle: true, workspaceWrite: true},
 }
 
+func (driver Driver) sessionChanges(ctx context.Context, src protocol.HistorySource, _ json.RawMessage) (any, error) {
+	if src.File == "" {
+		return object{"files": []timeline.SessionDiffFile{}}, nil
+	}
+	rows, err := driver.History(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	acc := timeline.NewSessionDiffAccumulator(src.Cwd)
+	acc.CollectFromReplay(rows)
+	return object{"files": acc.Files()}, nil
+}
+
 func (driver Driver) SessionExtensions() []protocol.Extension {
-	actions := make([]protocol.Extension, 0, len(management))
+	actions := make([]protocol.Extension, 0, len(management)+1)
 	for _, route := range management {
 		name, ok := strings.CutPrefix(route.path, capri.ExtensionPrefix+"pi/")
 		if !ok {
@@ -107,13 +121,19 @@ func (driver Driver) SessionExtensions() []protocol.Extension {
 				}
 				value, err := p.invoke(ctx, name, input)
 				switch route.grant {
-				case capri.PiSettings, capri.PiSettingsManage, capri.PiPackages, capri.PiPackagesManage, capri.PiPlugins, capri.PiMcpManage:
+				case capri.PiSettings, capri.PiSettingsManage, capri.PiPackages, capri.PiPackagesManage, capri.PiPlugins, capri.PiSkills, capri.PiMcpManage:
 					value = stdio.RedactConfig(value)
 				}
 				return value, err
 			},
 		})
 	}
+	actions = append(actions, protocol.Extension{
+		Name:       "changes",
+		Capability: capri.CatalogChanges,
+		Timeout:    20 * time.Second,
+		Run:        driver.sessionChanges,
+	})
 	return actions
 }
 

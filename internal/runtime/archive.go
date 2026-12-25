@@ -229,7 +229,7 @@ func (current *session) mergeArchiveRecord(source protocol.DiscoveredSession) bo
 		if newer && current.peer != nil {
 			// An exclusive writer sees its own background commits. Reopening
 			// it would discard session-scoped services such as dynamic plugins.
-			writer, ok := current.peer.(interface{ HoldsArchiveWriter() bool })
+			writer, ok := current.peer.(protocol.ArchiveWriterPeer)
 			current.archiveStale = !ok || !writer.HoldsArchiveWriter()
 		}
 	}

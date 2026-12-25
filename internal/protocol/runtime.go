@@ -1,5 +1,16 @@
 // Package protocol is the in-process Capri runtime SPI. It has no dependency
 // on the HTTP server, a particular agent, or the Host's storage layout.
+//
+// Core contract: Driver{Info, Open}, Peer{Start, Cancel, Close, Done}, Sink.
+// Optional domain groups:
+//   - Models: ModelPreviewer, ModelDiscoverer, CompleteModelPreviewer, Models, ModelOptions
+//   - Modes: ModePreviewer, CwdModePreviewer, CompleteModePreviewer, RestoredMode, ModeRestorer, SessionControls, ModeOverrides, ModeController, LivePermissionController, LiveModeController
+//   - History/Replay: SessionArchive, ActiveArchive, SessionLibrary, NativeDeleter, NativeHistory, NativeMetadata, HistorySupplement, ReplayBuilder
+//   - Branch/Compact: NativeRenamer, Compactor, Brancher, Rewinder, WorktreeResumer
+//   - Queue: HostQueue, BatchQueue, QueueAdmission, QueueController, Interjector
+//   - Activity: TaskRegistry, SubagentRegistry, TaskProber, TaskLogger, TaskKiller, SubagentCanceller, SubagentMessenger, TerminalBackgrounder, StoredActivity
+//   - Extensions: SessionExtensions (prefer `catalog.*` for standard MCP/Plugins/Skills/Agents/Hooks/Workflows), ProviderExtensions, PromptExtensions, Goals
+//   - Stats & Lifecycle: NativeStats, ArchiveStats, LiveStats, StatsRevisioner, ProcessPeer, KeepAlivePeer, ArchiveWriterPeer, HostTitlePolicy
 package protocol
 
 import (
@@ -247,4 +258,39 @@ type ArchiveStats interface {
 
 type LiveStats interface {
 	RefreshStats(context.Context, *Metrics) error
+}
+
+// ModelDiscoverer fetches models lazily when local preview metadata is empty.
+type ModelDiscoverer interface {
+	DiscoverModels(context.Context) (capri.ModelCatalog, error)
+}
+
+// CompleteModelPreviewer signals that Preview returns the complete model catalog.
+type CompleteModelPreviewer interface {
+	CompleteModelPreview() bool
+}
+
+// StatsRevisioner reports a cache key component for native stats snapshots.
+type StatsRevisioner interface {
+	StatsRevision() string
+}
+
+// HostTitlePolicy opts a driver out of native rename APIs in favor of host titles.
+type HostTitlePolicy interface {
+	UseHostTitles() bool
+}
+
+// ProcessPeer exposes the OS process backing a live peer, when local.
+type ProcessPeer interface {
+	AgentPID() int
+}
+
+// KeepAlivePeer keeps an idle peer open while it owns live background resources.
+type KeepAlivePeer interface {
+	KeepAlive() bool
+}
+
+// ArchiveWriterPeer reports that a live peer observes its own background commits.
+type ArchiveWriterPeer interface {
+	HoldsArchiveWriter() bool
 }

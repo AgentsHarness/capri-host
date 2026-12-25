@@ -30,23 +30,28 @@ func (driver *Driver) attachedPeer(source protocol.HistorySource) (*peer, error)
 }
 
 func (driver *Driver) SessionExtensions() []protocol.Extension {
+	changesExt := protocol.Extension{Name: "changes", Capability: capri.CatalogChanges, Timeout: 20 * time.Second, Run: driver.sessionChanges}
 	if driver.Kind == "codex" {
-		return driver.addManagement(driver.codexCatalogExtensions())
+		return append(driver.addManagement(driver.codexCatalogExtensions()), changesExt)
 	}
 	if driver.Kind == "agy" {
 		return []protocol.Extension{
-			{Name: "mcp/list", Capability: capri.AGYMcp, Timeout: 15 * time.Second, Run: driver.agyMCPList},
-			{Name: "mcp/manage", Capability: capri.AGYMcpManage, Idle: true, Timeout: 25 * time.Second, Run: driver.agyMCPManage},
-			{Name: "plugins/list", Capability: capri.AGYPlugins, Timeout: 20 * time.Second, Run: driver.agyPluginsList},
-			{Name: "plugins/manage", Capability: capri.AGYPluginsManage, Idle: true, Timeout: 25 * time.Second, Run: driver.agyPluginsManage},
-			{Name: "skills/list", Capability: capri.AGYSkills, Timeout: 15 * time.Second, Run: driver.agySkillsList},
-			{Name: "hooks/list", Capability: capri.AGYHooks, Timeout: 15 * time.Second, Run: driver.agyHooksList},
+			{Name: "mcp/list", Capability: capri.CatalogMcp, Timeout: 15 * time.Second, Run: driver.agyMCPList},
+			{Name: "mcp/manage", Capability: capri.CatalogMcpManage, Idle: true, Timeout: 25 * time.Second, Run: driver.agyMCPManage},
+			{Name: "plugins/list", Capability: capri.CatalogPlugins, Timeout: 20 * time.Second, Run: driver.agyPluginsList},
+			{Name: "plugins/manage", Capability: capri.CatalogPluginsManage, Idle: true, Timeout: 25 * time.Second, Run: driver.agyPluginsManage},
+			{Name: "skills/list", Capability: capri.CatalogSkills, Timeout: 15 * time.Second, Run: driver.agySkillsList},
+			{Name: "hooks/list", Capability: capri.CatalogHooks, Timeout: 15 * time.Second, Run: driver.agyHooksList},
+			{Name: "hooks/manage", Capability: capri.CatalogHooksManage, WorkspaceWrite: true, Timeout: 15 * time.Second, Run: driver.agyHooksManage},
+			{Name: "agents/list", Capability: capri.CatalogAgents, Timeout: 15 * time.Second, Run: driver.agyAgentsList},
+			{Name: "settings/read", Capability: capri.CatalogSettings, RuntimeScoped: true, Timeout: 10 * time.Second, Run: driver.agySettingsRead},
+			changesExt,
 		}
 	}
 	if driver.Kind != "dsh" {
 		return nil
 	}
-	return driver.addManagement([]protocol.Extension{
+	return append(driver.addManagement([]protocol.Extension{
 		driver.catalogAction("plugins/list", capri.DSHPlugins, false, harnessCatalog("plugins")),
 		driver.catalogAction("workflows/list", capri.DSHWorkflows, false, harnessCatalog("workflows")),
 		driver.catalogAction("agents/list", capri.DSHAgents, false, harnessCatalog("agents")),
@@ -56,7 +61,7 @@ func (driver *Driver) SessionExtensions() []protocol.Extension {
 		{Name: "skills/list", Capability: capri.DSHSkills, Live: true, Run: driver.skills},
 		{Name: "team", Capability: capri.DSHTeam, Live: true, Run: driver.team},
 		{Name: "team/update", Capability: capri.DSHTeamManage, Live: true, Idle: true, Run: driver.updateTeam},
-	})
+	}), changesExt)
 }
 
 func (driver *Driver) harnessRead(ctx context.Context, source protocol.HistorySource, method string, change *capri.DSHTeamChange) (object, error) {

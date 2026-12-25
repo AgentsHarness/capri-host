@@ -118,11 +118,17 @@ func (d *Driver) Info() capri.RuntimeInfo {
 		capri.SubagentCancel:     true,
 		capri.SubagentMessage:    true,
 		// Extensions
-		capri.OpenCodeMcp:       true,
-		capri.OpenCodeMcpManage: true,
-		capri.OpenCodePlugins:   true,
-		capri.OpenCodeSkills:    true,
-		capri.OpenCodeAgents:    true,
+		capri.CatalogMcp:               true,
+		capri.CatalogMcpManage:         true,
+		capri.CatalogPlugins:           true,
+		capri.CatalogPluginsManage:     true,
+		capri.CatalogSkills:            true,
+		capri.CatalogAgents:            true,
+		capri.CatalogChanges:           true,
+		capri.CatalogPermissions:       true,
+		capri.CatalogPermissionsManage: true,
+		capri.CatalogInbox:             true,
+		capri.CatalogInboxManage:       true,
 	}
 	return capri.RuntimeInfo{
 		ID:           RuntimeID,
@@ -221,9 +227,10 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, sink proto
 		p.syncPendingInteractions(ctx)
 	}
 
-	// Register existing running child sessions and background shell jobs for SSE routing.
+	// Register existing running child sessions, background shell jobs, and inbox items for SSE routing.
 	go d.seedChildParents(p.id)
 	go p.seedBackgroundTasks()
+	go p.seedInbox()
 
 	result := protocol.OpenResult{
 		NativeID:   p.id,
@@ -251,6 +258,16 @@ func (d *Driver) getPeer(nativeID string) *peer {
 	d.peersMu.RLock()
 	defer d.peersMu.RUnlock()
 	return d.peers[nativeID]
+}
+
+func (d *Driver) snapshotPeers() []*peer {
+	d.peersMu.RLock()
+	defer d.peersMu.RUnlock()
+	peers := make([]*peer, 0, len(d.peers))
+	for _, p := range d.peers {
+		peers = append(peers, p)
+	}
+	return peers
 }
 
 func (d *Driver) registerChild(childID, parentID string) {

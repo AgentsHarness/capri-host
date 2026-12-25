@@ -20,6 +20,7 @@ type Extension struct {
 	Capability     string // Qualified key, e.g. "example.notes".
 	Idle           bool
 	Live           bool          // Resolve a cold session before accessing attached native services.
+	RuntimeScoped  bool          // Allow read-only catalog execution with runtimeId and no sessionId.
 	Timeout        time.Duration // Includes waiting for the session operation lock.
 	WorkspaceWrite bool
 	GitSyncActions []string // The subset of write operations that modify remote repositories.

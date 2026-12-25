@@ -414,7 +414,7 @@ func newQUICClient(t *testing.T, hub *quicTestHub) *Client {
 	t.Helper()
 	return NewClient(Config{
 		URL: hub.url(), HostID: "h1", HostName: "H1", Token: "tok123",
-		QUICInsecure: true, LocalBase: "http://127.0.0.1:1",
+		EnableQUIC: true, QUICInsecure: true, LocalBase: "http://127.0.0.1:1",
 	})
 }
 

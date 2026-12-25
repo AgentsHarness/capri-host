@@ -67,6 +67,17 @@ export async function apply(ctx) {
       if (err.code !== 'MODULE_NOT_FOUND') ctx.logger.warn('DSH Auto review: ' + err.message)
     }
   }
+  const workspaceChanges = '@deepseek-ai/dsh-workspace-changes'
+  if (![...ctx.loader.entries()].some(entry => entry.options.name === workspaceChanges) &&
+      ['subprocess', 'fs'].every(key => ctx.get(key))) {
+    try {
+      await mount(ctx, 'dsh-workspace-changes', {
+        timeoutMs: 3000, outputMaxBytes: 8388608, maxFiles: 500, maxFileBytes: 2097152, diffTimeoutMs: 100,
+      })
+    } catch (err) {
+      if (err.code !== 'MODULE_NOT_FOUND') ctx.logger.warn('DSH workspace changes: ' + err.message)
+    }
+  }
   await loadWebPresets(ctx)
   watchPresets(ctx)
   let creating

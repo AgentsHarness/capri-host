@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ const (
 	permDefault = "default"
 	permAsk     = "ask"
 	permFull    = "full-access"
+	permCustom  = "custom"
 )
 
 func permissionOptions() []capri.ModeOption {
@@ -27,6 +29,23 @@ func permissionOptions() []capri.ModeOption {
 		{Value: permAsk, Name: "Ask", Description: "每次工具调用前询问确认"},
 		{Value: permFull, Name: "Full Access", Unrestricted: true, Description: "自动批准所有工具权限请求"},
 	}
+}
+
+func permissionOptionsFor(perm string, customCount int, live bool) []capri.ModeOption {
+	opts := permissionOptions()
+	if perm == permCustom {
+		desc := "自定义规则"
+		if customCount > 0 {
+			desc = fmt.Sprintf("含 %d 条自定义规则", customCount)
+		}
+		opts = append(opts, capri.ModeOption{Value: permCustom, Name: "Custom", Description: desc})
+	}
+	if live {
+		for i := range opts {
+			opts[i].DuringTurn = true
+		}
+	}
+	return opts
 }
 
 func permissionRules(preset string) []ocPermissionRule {
@@ -52,7 +71,7 @@ func inferPermission(rules []ocPermissionRule) string {
 			return permFull
 		}
 	}
-	return permDefault
+	return permCustom
 }
 
 func (d *Driver) PreviewSources() []string {
@@ -305,6 +324,7 @@ func (d *Driver) RestoreModes(ctx context.Context, source protocol.HistorySource
 		return
 	}
 	state.Permission = inferPermission(sess.Permissions)
+	state.Options = permissionOptionsFor(state.Permission, len(sess.Permissions), false)
 	state.AgentPreset = cmp.Or(sess.Agent, "build")
 	state.Plan = nil
 }
@@ -414,14 +434,12 @@ func (p *peer) readModes(ctx context.Context, live bool) (capri.RuntimeModes, er
 	for i := range presets {
 		presets[i].DuringTurn = live
 	}
-	options := permissionOptions()
-	for i := range options {
-		options[i].DuringTurn = live
-	}
 	p.mu.Lock()
 	perm := cmp.Or(p.permission, permDefault)
+	customCount := len(p.customRules)
 	agent := cmp.Or(p.agent, "build")
 	p.mu.Unlock()
+	options := permissionOptionsFor(perm, customCount, live)
 
 	return capri.RuntimeModes{
 		Permission:   perm,
@@ -452,6 +470,7 @@ func (p *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri.RuntimeM
 		}
 		p.mu.Lock()
 		p.permission = patch.Permission
+		p.customRules = nil
 		p.mu.Unlock()
 	}
 	if patch.AgentPreset != "" {

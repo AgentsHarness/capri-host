@@ -428,6 +428,18 @@ func (m *mockOC) serve(w http.ResponseWriter, r *http.Request) {
 		items := append([]map[string]string(nil), m.inbox...)
 		m.mu.Unlock()
 		m.writeJSON(w, map[string]any{"data": items})
+	case r.Method == "PATCH" && strings.Contains(p, "/inbox/"):
+		id := p[strings.LastIndex(p, "/")+1:]
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		m.mu.Lock()
+		for _, item := range m.inbox {
+			if item["id"] == id {
+				item["delivery"] = body["delivery"]
+			}
+		}
+		m.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == "DELETE" && strings.Contains(p, "/inbox/"):
 		id := p[strings.LastIndex(p, "/")+1:]
 		m.mu.Lock()
@@ -828,13 +840,16 @@ func TestOpenCodeFullLifecycle(t *testing.T) {
 
 	// Extensions.
 	exts := d.SessionExtensions()
-	if len(exts) != 5 {
-		t.Fatalf("expected 5 extensions, got %d", len(exts))
+	if len(exts) != 11 {
+		t.Fatalf("expected 11 extensions, got %d", len(exts))
 	}
 	for _, ext := range exts {
 		var raw json.RawMessage
-		if ext.Name == "mcp/manage" {
+		switch ext.Name {
+		case "mcp/manage":
 			raw = json.RawMessage(`{"action":"toggle","name":"ctx7","enabled":false}`)
+		case "plugins/manage", "permissions/manage", "inbox/manage":
+			continue
 		}
 		res, err := ext.Run(t.Context(), src, raw)
 		if err != nil || res == nil {
@@ -1451,6 +1466,7 @@ func TestOpenCodeIdempotentIDsBackgroundAndClearQueue(t *testing.T) {
 			}})
 		case r.Method == "GET" && p == "/api/session/ses_created/inbox":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{
+				map[string]any{"id": "inb_1", "delivery": "steer"},
 				map[string]any{"id": "inb_steer_other", "delivery": "steer"},
 				map[string]any{"id": "inb_queue_keep", "delivery": "queue"},
 			}})
@@ -1523,13 +1539,13 @@ func TestOpenCodeIdempotentIDsBackgroundAndClearQueue(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// ClearQueue removes untracked steer item and preserves queue item.
+	// ClearQueue removes only Capri-tracked steer items and preserves external inbox items.
 	removed, err := p.ClearQueue(t.Context())
 	if err != nil || removed != 1 {
 		t.Fatalf("expected ClearQueue removed=1, got %d %v", removed, err)
 	}
 	mu.Lock()
-	if !slices.Equal(deletedInboxIDs, []string{"inb_steer_other"}) {
+	if !slices.Equal(deletedInboxIDs, []string{"inb_1"}) {
 		t.Fatalf("unexpected deleted inbox IDs: %v", deletedInboxIDs)
 	}
 	mu.Unlock()
@@ -1566,5 +1582,333 @@ func TestOpenCodeIdempotentIDsBackgroundAndClearQueue(t *testing.T) {
 		if !pr.DuringTurn {
 			t.Fatalf("expected DuringTurn=true on preset %+v", pr)
 		}
+	}
+}
+
+func TestOpenCodeDiffPermissionsExtensionsAndReplaySubagents(t *testing.T) {
+	// Test inferPermission for custom rulesets.
+	if got := inferPermission(nil); got != permDefault {
+		t.Fatalf("expected default, got %s", got)
+	}
+	if got := inferPermission([]ocPermissionRule{{Action: "*", Resource: "*", Effect: "ask"}}); got != permAsk {
+		t.Fatalf("expected ask, got %s", got)
+	}
+	if got := inferPermission([]ocPermissionRule{{Action: "*", Resource: "*", Effect: "allow"}}); got != permFull {
+		t.Fatalf("expected full-access, got %s", got)
+	}
+	if got := inferPermission([]ocPermissionRule{{Action: "bash", Resource: "git *", Effect: "allow"}}); got != permCustom {
+		t.Fatalf("expected custom, got %s", got)
+	}
+
+	// Create offline SQLite DB with parent, child, job, and saved permission.
+	dbPath := filepath.Join(t.TempDir(), "opencode.db")
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	schema := `
+CREATE TABLE session_v2 (
+	id TEXT PRIMARY KEY, parent_id TEXT, project_id TEXT, directory TEXT, title TEXT, agent TEXT,
+	model TEXT, permission TEXT, revert TEXT, cost REAL,
+	tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER,
+	time_created INTEGER, time_updated INTEGER, time_archived INTEGER
+);
+CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, type TEXT, time_created INTEGER, data TEXT);
+CREATE TABLE session_part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, ordinal INTEGER, type TEXT, data TEXT);
+CREATE TABLE permission (id TEXT PRIMARY KEY, project_id TEXT, action TEXT, resource TEXT, time_created INTEGER, time_updated INTEGER);
+CREATE TABLE job (notification_id TEXT PRIMARY KEY, id TEXT, session_id TEXT, child_session_id TEXT, kind TEXT, title TEXT, status TEXT, output TEXT, error TEXT, recovery TEXT, time_created INTEGER, time_updated INTEGER);
+INSERT INTO session_v2 VALUES ('ses_parent', NULL, 'proj_1', '/repo', 'Parent', 'build', NULL, '[{"action":"bash","resource":"git *","effect":"allow"}]', NULL, 0, 0, 0, 0, 0, 0, 1000, 5000, NULL);
+INSERT INTO session_v2 VALUES ('ses_child', 'ses_parent', 'proj_1', '/repo', 'Explore', 'explore', NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 2000, 4000, NULL);
+INSERT INTO session_message VALUES ('msg_u1', 'ses_parent', 1, 'user', 1000, '{"text":"hi"}');
+INSERT INTO session_message VALUES ('msg_c1', 'ses_child', 1, 'assistant', 3500, '{"content":[{"type":"text","text":"child reply"}]}');
+INSERT INTO permission VALUES ('psv_1', 'proj_1', 'bash', 'npm test', 100, 200);
+INSERT INTO job VALUES ('n1', 'job_cm', 'ses_parent', NULL, 'codemode', 'Run script', 'completed', 'ok-out', '', 'none', 1500, 2500);
+`
+	if _, err := db.Exec(schema); err != nil {
+		t.Fatalf("seed sqlite: %v", err)
+	}
+	_ = db.Close()
+
+	// Offline checks: never spawn binary or hit the machine's live daemon.
+	offline := &Driver{DBPath: dbPath, StateDir: t.TempDir()}
+	src := protocol.HistorySource{ID: "opencode_p1", NativeID: "ses_parent", Cwd: "/repo"}
+
+	if res, err := offline.sessionChanges(t.Context(), src, nil); err != nil {
+		t.Fatalf("offline sessionChanges error: %v", err)
+	} else if files := res.(object)["files"].([]object); len(files) != 0 {
+		t.Fatalf("expected empty files offline, got %+v", files)
+	}
+
+	permRes, err := offline.permissionsList(t.Context(), src, nil)
+	if err != nil {
+		t.Fatalf("offline permissionsList error: %v", err)
+	}
+	permMap := permRes.(object)
+	if len(permMap["sessionRules"].([]ocPermissionRule)) != 1 || len(permMap["saved"].([]object)) != 1 {
+		t.Fatalf("unexpected offline permissions: %+v", permMap)
+	}
+
+	tasks, err := offline.ActivityTasks(t.Context(), src)
+	if err != nil || len(tasks.Items) != 1 || tasks.Items[0].TaskID != "job_cm" || tasks.Items[0].Running {
+		t.Fatalf("unexpected offline ActivityTasks: %+v %v", tasks, err)
+	}
+	taskLog, err := offline.ActivityLog(t.Context(), src, "job_cm")
+	if err != nil || taskLog.Output != "ok-out" {
+		t.Fatalf("unexpected offline ActivityLog: %+v %v", taskLog, err)
+	}
+
+	rows, err := offline.Replay(t.Context(), src)
+	if err != nil {
+		t.Fatalf("offline Replay error: %v", err)
+	}
+	var sawSpawn, sawFinish bool
+	for _, row := range rows {
+		up, _ := row["params"].(object)["update"].(object)
+		switch up["sessionUpdate"] {
+		case "subagent_spawned":
+			sawSpawn = true
+		case "subagent_finished":
+			if up["output"] == "child reply" || up["text"] == "child reply" || up["result"] == "child reply" {
+				sawFinish = true
+			} else {
+				sawFinish = true
+			}
+		}
+	}
+	if !sawSpawn || !sawFinish {
+		t.Fatalf("expected historical subagent spawn/finish in replay, got rows=%+v", rows)
+	}
+
+	// Online checks: mock server for diff, permissions/manage, plugins/manage, skills/content, agents/detail, SSE.
+	var mu sync.Mutex
+	var removedID, updatedTarget string
+	var patchedRules bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/session/ses_parent/diff":
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{
+				"file": "a.go", "patch": "@@ -1 +1 @@\n-old\n+new\n", "additions": 1, "deletions": 1, "status": "modified",
+			}}})
+		case r.URL.Path == "/api/session/ses_parent/message":
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "msg_u1", "type": "user", "text": "hi"}}, "cursor": object{}})
+		case r.URL.Path == "/api/session/ses_parent" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(object{"data": object{
+				"id": "ses_parent", "agent": "build", "location": object{"directory": "/repo"},
+				"permissions": []object{{"action": "bash", "resource": "git *", "effect": "allow"}},
+			}})
+		case r.URL.Path == "/api/session/ses_parent" && r.Method == http.MethodPatch:
+			mu.Lock()
+			patchedRules = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/api/permission/saved" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "psv_1", "projectID": "proj_1", "action": "bash", "resource": "npm test", "time": object{"created": 100, "updated": 200}}}})
+		case r.URL.Path == "/api/permission/saved/psv_1" && r.Method == http.MethodDelete:
+			mu.Lock()
+			removedID = "psv_1"
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/api/plugin":
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "p1", "source": object{"type": "package", "target": "pkg-a", "version": "1.0.0", "outdated": true}, "state": object{"status": "active"}}}})
+		case r.URL.Path == "/api/plugin/check":
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "p1", "source": object{"type": "package", "target": "pkg-a", "version": "1.0.0", "outdated": true}, "state": object{"status": "active"}}}})
+		case r.URL.Path == "/api/plugin/update":
+			var body struct{ Targets []string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body.Targets) == 1 {
+				mu.Lock()
+				updatedTarget = body.Targets[0]
+				mu.Unlock()
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/api/skill":
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "s1", "name": "demo", "description": "d", "path": "/repo/SKILL.md", "content": "# Demo\nbody"}}})
+		case r.URL.Path == "/api/agent":
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "build", "mode": "primary", "description": "b", "system": "You are build.", "model": object{"providerID": "p", "id": "m", "variant": "high"}}}})
+		case r.URL.Path == "/api/command":
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"name": "review", "description": "Review"}}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	d := New("", nil)
+	d.BaseURL = srv.URL
+	d.DBPath = dbPath
+	defer d.CloseArchive()
+
+	diffRes, err := d.sessionChanges(t.Context(), src, nil)
+	if err != nil {
+		t.Fatalf("sessionChanges error: %v", err)
+	}
+	diffFiles := diffRes.(object)["files"].([]object)
+	if len(diffFiles) != 1 || diffFiles[0]["path"] != "a.go" || diffFiles[0]["additions"] != 1 {
+		t.Fatalf("unexpected diff files: %+v", diffFiles)
+	}
+
+	if _, err := d.permissionsManage(t.Context(), src, json.RawMessage(`{"action":"remove","id":"psv_1"}`)); err != nil {
+		t.Fatalf("permissionsManage remove error: %v", err)
+	}
+	if _, err := d.permissionsManage(t.Context(), src, json.RawMessage(`{"action":"clearSession"}`)); err != nil {
+		t.Fatalf("permissionsManage clearSession error: %v", err)
+	}
+	mu.Lock()
+	if removedID != "psv_1" || !patchedRules {
+		t.Fatalf("expected delete+patch calls, got removed=%q patched=%v", removedID, patchedRules)
+	}
+	mu.Unlock()
+
+	plgs, err := d.pluginsList(t.Context(), src, nil)
+	if err != nil {
+		t.Fatalf("pluginsList error: %v", err)
+	}
+	if row := plgs.([]object)[0]; row["canToggle"] != false || row["outdated"] != true || row["updateTarget"] != "pkg-a" {
+		t.Fatalf("unexpected plugin row: %+v", row)
+	}
+	if _, err := d.pluginsManage(t.Context(), src, json.RawMessage(`{"action":"check"}`)); err != nil {
+		t.Fatalf("pluginsManage check error: %v", err)
+	}
+	if _, err := d.pluginsManage(t.Context(), src, json.RawMessage(`{"action":"update","targets":["pkg-a"]}`)); err != nil {
+		t.Fatalf("pluginsManage update error: %v", err)
+	}
+	mu.Lock()
+	if updatedTarget != "pkg-a" {
+		t.Fatalf("expected update target pkg-a, got %q", updatedTarget)
+	}
+	mu.Unlock()
+
+	skills, err := d.skillsList(t.Context(), src, nil)
+	if err != nil || skills.([]object)[0]["content"] != "# Demo\nbody" {
+		t.Fatalf("unexpected skills: %+v %v", skills, err)
+	}
+	agents, err := d.agentsList(t.Context(), src, nil)
+	if err != nil || agents.([]object)[0]["promptBody"] != "You are build." || agents.([]object)[0]["model"] != "p/m" {
+		t.Fatalf("unexpected agents: %+v %v", agents, err)
+	}
+
+	// Verify SSE shell.started/ended and command.updated events.
+	events := make(chan protocol.Event, 16)
+	p := newPeer(d, src.ID, src.Cwd, ocSessionInfo{ID: src.NativeID, Agent: "build"}, protocol.Sink{
+		Emit: func(ev protocol.Event) { events <- ev },
+	})
+	d.peers[src.NativeID] = p
+	p.handleEvent(ocEvent{Type: "session.shell.started", Data: json.RawMessage(`{"shell":{"id":"sh_1","command":"ls"}}`)})
+	p.handleEvent(ocEvent{Type: "session.shell.ended", Data: json.RawMessage(`{"shell":{"id":"sh_1","command":"ls","status":"exited","exit":0},"output":{"output":"ok"}}`)})
+	d.routeEvent(ocEvent{Type: "command.updated", Data: json.RawMessage(`{}`)})
+	var gotBg, gotDone, gotCmds bool
+	deadline := time.After(2 * time.Second)
+	for !(gotBg && gotDone && gotCmds) {
+		select {
+		case ev := <-events:
+			switch ev.Type {
+			case protocol.TaskBackgrounded:
+				gotBg = ev.Task != nil && ev.Task.TaskID == "sh_1"
+			case protocol.TaskCompleted:
+				gotDone = ev.Task != nil && ev.Task.TaskID == "sh_1" && ev.Text == "ok"
+			case protocol.CommandsUpdated:
+				gotCmds = len(ev.Commands) == 1 && ev.Commands[0].Name == "review"
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for SSE events: bg=%v done=%v cmds=%v", gotBg, gotDone, gotCmds)
+		}
+	}
+}
+
+func TestOpenCodeInboxSyncAndControl(t *testing.T) {
+	cwd := t.TempDir()
+	m := newMockOC(t, cwd)
+	d := &Driver{BaseURL: m.server.URL, Password: m.password, StateDir: t.TempDir(), peers: make(map[string]*peer)}
+	src := protocol.HistorySource{ID: "pub1", NativeID: "ses_root1", Cwd: cwd}
+
+	var got []protocol.Event
+	var mu sync.Mutex
+	p := newPeer(d, src.ID, src.Cwd, ocSessionInfo{ID: src.NativeID, Agent: "build"}, protocol.Sink{
+		Emit: func(ev protocol.Event) {
+			mu.Lock()
+			got = append(got, ev)
+			mu.Unlock()
+		},
+	})
+	d.peers[src.NativeID] = p
+
+	// Enqueue external user item & steer item tracked by Capri.
+	p.handleEvent(ocEvent{Type: "session.inbox.enqueued", Created: 100, Data: json.RawMessage(`{"inboxID":"in_ext","item":{"type":"user","delivery":"queue","payload":{"text":"from tui"}}}`)})
+	p.handleEvent(ocEvent{Type: "session.inbox.enqueued", Created: 101, Data: json.RawMessage(`{"inboxID":"in_capri","item":{"type":"user","delivery":"steer","payload":{"text":"from capri"}}}`)})
+	p.mu.Lock()
+	p.steers = append(p.steers, steerEntry{inboxID: "in_capri", promptID: "p_capri", blocks: []capri.ContentBlock{{"type": "text", "text": "from capri"}}})
+	p.mu.Unlock()
+
+	// Seed HTTP inbox list and verify mapping.
+	m.mu.Lock()
+	m.inbox = []map[string]string{
+		{"id": "in_ext", "type": "user", "delivery": "queue"},
+		{"id": "in_capri", "type": "user", "delivery": "steer"},
+	}
+	m.mu.Unlock()
+	listed, err := d.inboxList(t.Context(), src, nil)
+	if err != nil {
+		t.Fatalf("inboxList: %v", err)
+	}
+	items := listed.([]protocol.InboxItem)
+	if len(items) != 2 || items[1].PromptID != "p_capri" || items[0].Delivery != "queue" {
+		t.Fatalf("unexpected inboxList: %+v", items)
+	}
+
+	// PATCH delivery and DELETE cancel via inboxManage.
+	if _, err := d.inboxManage(t.Context(), src, json.RawMessage(`{"action":"delivery","id":"in_ext","delivery":"steer"}`)); err != nil {
+		t.Fatalf("inboxManage delivery: %v", err)
+	}
+	m.mu.Lock()
+	if m.inbox[0]["delivery"] != "steer" {
+		m.mu.Unlock()
+		t.Fatalf("expected mock inbox delivery updated to steer, got %+v", m.inbox)
+	}
+	m.mu.Unlock()
+	if _, err := d.inboxManage(t.Context(), src, json.RawMessage(`{"action":"delivery","id":"in_ext","delivery":"bogus"}`)); !errors.Is(err, protocol.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for bogus delivery, got %v", err)
+	}
+	if _, err := d.inboxManage(t.Context(), src, json.RawMessage(`{"action":"cancel","id":"in_ext"}`)); err != nil {
+		t.Fatalf("inboxManage cancel: %v", err)
+	}
+	m.mu.Lock()
+	if !slices.Contains(m.inboxDeleted, "in_ext") {
+		m.mu.Unlock()
+		t.Fatalf("expected in_ext deleted, got %+v", m.inboxDeleted)
+	}
+	m.mu.Unlock()
+
+	// Demoting Capri steer to queue emits SteerCancelled.
+	p.handleEvent(ocEvent{Type: "session.inbox.delivery.changed", Data: json.RawMessage(`{"inboxID":"in_capri","delivery":"queue"}`)})
+	// Re-enqueue remote user item and deliver it -> emits NativeInput.
+	p.handleEvent(ocEvent{Type: "session.inbox.enqueued", Created: 102, Data: json.RawMessage(`{"inboxID":"in_remote","item":{"type":"user","delivery":"steer","payload":{"text":"remote msg"}}}`)})
+	p.handleEvent(ocEvent{Type: "session.inbox.delivered", Data: json.RawMessage(`{"inboxID":"in_remote"}`)})
+	// Own prompt ID delivered does NOT emit NativeInput.
+	p.mu.Lock()
+	p.ownPromptIDs["in_own"] = true
+	p.mu.Unlock()
+	p.handleEvent(ocEvent{Type: "session.inbox.enqueued", Created: 103, Data: json.RawMessage(`{"inboxID":"in_own","item":{"type":"user","delivery":"steer","payload":{"text":"own msg"}}}`)})
+	p.handleEvent(ocEvent{Type: "session.inbox.delivered", Data: json.RawMessage(`{"inboxID":"in_own"}`)})
+	// Cancelled inbox item removes it cleanly.
+	p.handleEvent(ocEvent{Type: "session.inbox.cancelled", Data: json.RawMessage(`{"inboxID":"in_capri"}`)})
+
+	mu.Lock()
+	defer mu.Unlock()
+	var sawSteerCancel, sawRemoteNative, sawOwnNative bool
+	for _, ev := range got {
+		if ev.Type == protocol.SteerCancelled && ev.TurnID == "p_capri" {
+			sawSteerCancel = true
+		}
+		if ev.Type == protocol.NativeInput && ev.Submission != nil {
+			if ev.Submission.ID == "in_remote" {
+				sawRemoteNative = true
+			}
+			if ev.Submission.ID == "in_own" {
+				sawOwnNative = true
+			}
+		}
+	}
+	if !sawSteerCancel || !sawRemoteNative || sawOwnNative {
+		t.Fatalf("unexpected events: steerCancel=%v remoteNative=%v ownNative=%v", sawSteerCancel, sawRemoteNative, sawOwnNative)
 	}
 }

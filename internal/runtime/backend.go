@@ -173,16 +173,14 @@ func (owner sessionOwner) inspect(ctx context.Context) (protocol.Peer, func(), e
 		}
 		return peer, current.endOp, nil
 	}
-	if store, ok := owner.store.(interface{ SessionUnloaded(string) bool }); ok && store.SessionUnloaded(owner.id) {
+	if store, ok := owner.store.(protocol.SessionUnloader); ok && store.SessionUnloaded(owner.id) {
 		return nil, func() {}, nil
 	}
 	return owner.acquire(ctx)
 }
 
 func (owner sessionOwner) restoreForWrite(ctx context.Context) error {
-	if store, ok := owner.store.(interface {
-		RestoreForWrite(context.Context, string) error
-	}); ok {
+	if store, ok := owner.store.(protocol.WriteRestorer); ok {
 		return store.RestoreForWrite(ctx, owner.id)
 	}
 	return nil

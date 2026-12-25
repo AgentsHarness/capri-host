@@ -46,8 +46,11 @@ type File struct {
 	// hub_url 解析到 CDN 时必须设置：Cloudflare 只转发 TCP，UDP 会被静默
 	// 丢弃，QUIC 表现为无响应超时并回退 WebSocket。
 	HubQUICHost string `json:"hub_quic_host,omitempty"`
-	// HubQUICDisable 强制走 WebSocket（hub_quic_disable）。用于 UDP 名义可达
-	// 但保不住会话的网络：出口地址漂移时握手能过、随后必被 hub 判无上行。
+	// HubQUIC 显式开启优先使用 QUIC（hub_quic）。默认 false，直接使用 WebSocket。
+	// 开启后若 QUIC 握手/连接失败会自动回退 WebSocket。
+	HubQUIC bool `json:"hub_quic,omitempty"`
+	// HubQUICDisable 保留向后兼容：旧配置设为 true 或环境变量 HUB_QUIC_DISABLE=1
+	// 时强制走 WebSocket。
 	HubQUICDisable bool `json:"hub_quic_disable,omitempty"`
 
 	// Proxy / NoProxy 是出网代理地址。留空时 macOS 上改读系统网络设置里的

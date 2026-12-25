@@ -155,6 +155,62 @@ async function mcp(ctx, agent, params, read) {
   return rows
 }
 
+async function changes(ctx, agent) {
+  const wc = ctx.get('workspaceChanges')
+  if (!wc) return { files: [] }
+  const events = await agent.session.readEvents(agent.session.inheritedEventCount)
+  const seqs = []
+  for (const event of events) {
+    if (event.type === 'workspace/changes' && typeof event.seq === 'number') seqs.push(event.seq)
+  }
+  if (!seqs.length) return { files: [] }
+  const signal = AbortSignal.timeout(10000)
+  const maxFiles = 200
+  const maxBytes = 2 << 20
+  let totalBytes = 0
+  const byPath = new Map()
+  for (const seq of seqs) {
+    const summary = wc.summary(agent.session.id, seq)
+    if (!summary?.files?.length) continue
+    for (let index = 0; index < summary.files.length; index++) {
+      if (totalBytes >= maxBytes) break
+      const cmp = await wc.diff(agent.session.id, seq, index, signal)
+      if (!cmp || cmp.kind !== 'text' || !Array.isArray(cmp.hunks) || cmp.hunks.length === 0) continue
+      const path = String(cmp.display || cmp.path || '').trim()
+      if (!path) continue
+      const existing = byPath.get(path)
+      if (!existing && byPath.size >= maxFiles) continue
+      const status = !cmp.before ? 'added' : !cmp.after ? 'deleted' : 'modified'
+      const lines = [
+        `--- ${cmp.before ? 'a/' + path : '/dev/null'}`,
+        `+++ ${cmp.after ? 'b/' + path : '/dev/null'}`,
+      ]
+      let added = 0
+      let deleted = 0
+      for (const hunk of cmp.hunks) {
+        lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`)
+        for (const line of hunk.lines) {
+          lines.push(line)
+          if (line.startsWith('+')) added++
+          else if (line.startsWith('-')) deleted++
+        }
+      }
+      const patch = lines.join('\n') + '\n'
+      if (totalBytes + patch.length > maxBytes) continue
+      totalBytes += patch.length
+      if (existing) {
+        existing.patch += '\n' + patch
+        existing.additions += added
+        existing.deletions += deleted
+        if (existing.status !== status) existing.status = 'modified'
+      } else {
+        byPath.set(path, { path, patch, additions: added, deletions: deleted, status })
+      }
+    }
+  }
+  return { files: [...byPath.values()] }
+}
+
 export async function catalog(ctx, agent, method, params) {
   const current = () => agent.id === params.sessionId && agent.session.id === params.sessionId &&
     agent.session.header.origin !== 'subagent' && ctx.agents.get(agent.id) === agent
@@ -164,6 +220,7 @@ export async function catalog(ctx, agent, method, params) {
     case '_capri/catalog/plugins': items = await plugins(ctx); break
     case '_capri/catalog/agents': items = await agents(ctx, agent); break
     case '_capri/catalog/workflows': items = await workflows(agent); break
+    case '_capri/catalog/changes': items = await changes(ctx, agent); break
     case '_capri/catalog/mcp': items = await mcp(ctx, agent, params, false); break
     case '_capri/catalog/read': items = await mcp(ctx, agent, params, true); break
     case '_capri/catalog/call': {

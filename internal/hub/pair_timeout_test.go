@@ -31,7 +31,7 @@ func TestPairHonorsCallTimeout(t *testing.T) {
 	defer func() { pairTimeout = prev }()
 
 	stateFile := filepath.Join(t.TempDir(), "hub.json")
-	c := NewClient(Config{URL: ts.URL, HostID: "h1", HostName: "H1", PairCode: "ABC123", StateFile: stateFile, DisableQUIC: true})
+	c := NewClient(Config{URL: ts.URL, HostID: "h1", HostName: "H1", PairCode: "ABC123", StateFile: stateFile})
 
 	start := time.Now()
 	err := c.ensureToken(context.Background())

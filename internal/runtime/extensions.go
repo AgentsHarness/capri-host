@@ -21,21 +21,32 @@ type extensionSet struct {
 	implemented map[string]bool
 }
 
+func isCatalogCapability(key string) bool {
+	return strings.HasPrefix(key, "catalog.") && extensionKey.MatchString(key)
+}
+
 // Freeze the compiled actions at startup. Availability and permissions are
 // read at dispatch time. No method or path is supplied by a client.
 func (m *driverRegistry) registerExtensions(driver protocol.Driver) {
 	id := driver.Info().ID
 	set := extensionSet{implemented: make(map[string]bool)}
-	validKey := func(key string) bool {
+	validVendorKey := func(key string) bool {
 		return id != "host" && strings.HasPrefix(key, id+".") && !strings.Contains(id, ".") && extensionKey.MatchString(key)
 	}
+	validSessionKey := func(key string) bool {
+		return isCatalogCapability(key) || validVendorKey(key)
+	}
 	seen := make(map[string]bool)
-	bind := func(name, key string, get bool) {
+	bind := func(name, key string, get, allowCatalog bool) {
 		method := "POST "
 		if get {
 			method = "GET "
 		}
-		if !validKey(key) || !extensionName.MatchString(name) || seen[method+name] {
+		valid := validVendorKey(key)
+		if allowCatalog {
+			valid = validSessionKey(key)
+		}
+		if !valid || !extensionName.MatchString(name) || seen[method+name] {
 			panic("invalid or duplicate extension: " + id + "/" + name)
 		}
 		seen[method+name] = true
@@ -47,7 +58,7 @@ func (m *driverRegistry) registerExtensions(driver protocol.Driver) {
 			if (action.Run == nil) == (action.RunPeer == nil) || action.RunPeer != nil && !action.Live || len(action.GitSyncActions) > 0 && !action.WorkspaceWrite {
 				panic("invalid extension handler: " + action.Name)
 			}
-			bind(action.Name, action.Capability, false)
+			bind(action.Name, action.Capability, false, true)
 			set.sessions[i].GitSyncActions = slices.Clone(action.GitSyncActions)
 		}
 	}
@@ -58,9 +69,9 @@ func (m *driverRegistry) registerExtensions(driver protocol.Driver) {
 			if !scoped || action.Run == nil || action.SessionRequired && action.ActiveSession != nil || action.Get && action.WorkspaceWrite || len(action.GitSyncActions) > 0 && !action.WorkspaceWrite {
 				panic("invalid provider action: " + action.Path)
 			}
-			bind(name, action.Capability, action.Get)
+			bind(name, action.Capability, action.Get, false)
 			for _, key := range action.ReadAlternatives {
-				if !action.Get || !validKey(key) {
+				if !action.Get || !validVendorKey(key) {
 					panic("invalid extension read grant: " + key)
 				}
 			}
@@ -70,7 +81,7 @@ func (m *driverRegistry) registerExtensions(driver protocol.Driver) {
 	}
 	if provider, ok := driver.(protocol.PromptExtensions); ok {
 		for _, key := range provider.PromptExtensions() {
-			if !validKey(key) {
+			if !validVendorKey(key) {
 				panic("invalid prompt extension: " + key)
 			}
 			set.implemented[key] = true
@@ -196,6 +207,66 @@ func (m *Manager) SessionExtensions() []protocol.Extension {
 	return actions
 }
 
+// ResolveCatalogExtension resolves a generic catalog.* action strictly on the
+// target session's owning driver, or on runtimeID for explicitly RuntimeScoped
+// read-only catalog actions.
+func (m *Manager) ResolveCatalogExtension(sessionID, runtimeID, actionName string) (protocol.Extension, error) {
+	if actionName == "" || (sessionID == "" && runtimeID == "") {
+		return protocol.Extension{}, protocol.ErrInvalid
+	}
+	if sessionID == "" {
+		driver := m.registry.Load().drivers[runtimeID]
+		if driver == nil || !driver.Info().Available {
+			return protocol.Extension{}, protocol.ErrUnsupported
+		}
+		actions := m.registry.Load().extensions[runtimeID].sessions
+		index := slices.IndexFunc(actions, func(bound protocol.Extension) bool {
+			return bound.Name == actionName && isCatalogCapability(bound.Capability) &&
+				bound.RuntimeScoped && !bound.Live && !bound.Idle && bound.Run != nil
+		})
+		if index < 0 {
+			return protocol.Extension{}, protocol.ErrUnsupported
+		}
+		return actions[index], nil
+	}
+	owner, err := m.resolve(sessionID)
+	if err != nil {
+		return protocol.Extension{}, err
+	}
+	driverID := owner.driver.Info().ID
+	if runtimeID != "" && runtimeID != driverID {
+		return protocol.Extension{}, protocol.ErrNotFound
+	}
+	actions := m.registry.Load().extensions[driverID].sessions
+	index := slices.IndexFunc(actions, func(bound protocol.Extension) bool {
+		return bound.Name == actionName && isCatalogCapability(bound.Capability)
+	})
+	if index < 0 {
+		return protocol.Extension{}, protocol.ErrUnsupported
+	}
+	return actions[index], nil
+}
+
+func (m *Manager) RunCatalogExtension(ctx context.Context, target capri.Target, runtimeID, actionName string, raw json.RawMessage) (any, error) {
+	action, err := m.ResolveCatalogExtension(target.SessionID, runtimeID, actionName)
+	if err != nil {
+		return nil, err
+	}
+	if target.SessionID == "" {
+		driver := m.registry.Load().drivers[runtimeID]
+		if driver == nil || !driver.Info().Available || !driver.Info().Capabilities[action.Capability] {
+			return nil, protocol.ErrUnsupported
+		}
+		if action.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, action.Timeout)
+			defer cancel()
+		}
+		return action.Run(ctx, protocol.HistorySource{Cwd: target.Cwd}, raw)
+	}
+	return m.runBoundSessionExtension(ctx, target, runtimeID, action, raw)
+}
+
 // Use the same identity and operation lock as branching. An idle-only
 // extension must not race a new prompt, close or deletion on a managed peer.
 func (m *Manager) RunSessionExtension(ctx context.Context, target capri.Target, runtimeID string, action protocol.Extension, raw json.RawMessage) (any, error) {
@@ -210,7 +281,13 @@ func (m *Manager) RunSessionExtension(ctx context.Context, target capri.Target, 
 	if index < 0 {
 		return nil, protocol.ErrUnsupported
 	}
-	action = actions[index]
+	return m.runBoundSessionExtension(ctx, target, runtimeID, actions[index], raw)
+}
+
+func (m *Manager) runBoundSessionExtension(ctx context.Context, target capri.Target, runtimeID string, action protocol.Extension, raw json.RawMessage) (any, error) {
+	if target.SessionID == "" {
+		return nil, protocol.ErrInvalid
+	}
 	if action.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, action.Timeout)
@@ -225,7 +302,8 @@ func (m *Manager) RunSessionExtension(ctx context.Context, target capri.Target, 
 		return nil, err
 	}
 	info := m.runtimeInfo(driver)
-	if !info.Available || !info.Capabilities[action.Capability] || !strings.HasPrefix(action.Capability, info.ID+".") {
+	allowedCap := isCatalogCapability(action.Capability) || strings.HasPrefix(action.Capability, info.ID+".")
+	if !info.Available || !info.Capabilities[action.Capability] || !allowedCap {
 		return nil, protocol.ErrUnsupported
 	}
 	if action.Live {

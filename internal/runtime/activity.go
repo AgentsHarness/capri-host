@@ -67,7 +67,7 @@ func (m *Manager) activityTarget(req capri.ActivityRequest, readStored bool) (ac
 		key.source = protocol.HistorySource{ID: id, NativeID: id, Cwd: req.Cwd}
 		if row := owner.state(); row != nil {
 			key.source.Cwd = row.Cwd
-			if n, ok := owner.store.(interface{ SessionDone(string) <-chan struct{} }); ok {
+			if n, ok := owner.store.(protocol.SessionDoneNotifier); ok {
 				key.done = n.SessionDone(id)
 				if key.done == nil {
 					return key, missing

@@ -2,11 +2,13 @@ package rpc
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
@@ -656,5 +658,118 @@ description: From plugins.json plugin
 	hooks := rawHooks.(object)["hooks"].([]object)
 	if len(hooks) != 1 || hooks[0]["name"] != "plugin/team-kit/pre-deploy" || hooks[0]["pluginId"] != "team-kit" || hooks[0]["disabled"] != false {
 		t.Fatalf("unexpected plugins.json hooks: %#v", hooks)
+	}
+}
+
+func TestAGYSkillContentHooksManageAgentsAndSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	repoRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Skill content preview
+	agyTestWriteFile(t, filepath.Join(repoRoot, ".agents", "skills", "preview-skill", "SKILL.md"), "---\nname: preview-skill\ndescription: demo\n---\n# Body\nhello world\n")
+
+	// Hooks toggle (global + project) and plugin rejection
+	agyTestWriteFile(t, filepath.Join(home, ".gemini", "config", "hooks.json"), `{
+  "global-hook": {
+    "extra": "keep-me",
+    "PreInvocation": [{"command": "./g.sh"}]
+  }
+}`)
+	agyTestWriteFile(t, filepath.Join(repoRoot, ".agents", "hooks.json"), `{
+  "proj-hook": {
+    "enabled": true,
+    "Stop": [{"command": "./p.sh"}]
+  }
+}`)
+
+	// Agents across scopes + agents.json
+	agyTestWriteFile(t, filepath.Join(repoRoot, ".agents", "agents", "reviewer.md"), "---\nname: reviewer\ndescription: Code reviewer\nmodel: gemini-pro\ntools:\n  - read_file\n---\nReview carefully.")
+	agyTestWriteFile(t, filepath.Join(repoRoot, "custom-agents", "helper.md"), "---\nname: helper\ndescription: External helper\n---\nHelp out.")
+	agyTestWriteFile(t, filepath.Join(repoRoot, ".agents", "agents.json"), `{"entries":[{"path":"custom-agents/helper.md"}]}`)
+	agyTestWriteFile(t, filepath.Join(home, ".gemini", "config", "agents", "reviewer.md"), "---\nname: reviewer\ndescription: Should be shadowed\n---\nShadowed.")
+
+	// Read-only settings
+	agyTestWriteFile(t, filepath.Join(home, ".gemini", "config", "config.json"), `{
+  "userSettings": {
+    "permissionPreset": "BALANCED",
+    "enableTerminalSandbox": true,
+    "themeMode": "THEME_MODE_DARK",
+    "customFlag": false,
+    "apiKey": "secret-should-hide",
+    "remoteControlHostname": "my-mac"
+  }
+}`)
+
+	driver := &Driver{Kind: "agy", Env: []string{"HOME=" + home}}
+	src := protocol.HistorySource{Cwd: repoRoot}
+
+	rawSkills, err := driver.agySkillsList(t.Context(), src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skills := rawSkills.([]object)
+	if len(skills) != 1 || !strings.Contains(stdio.Text(skills[0]["content"]), "hello world") {
+		t.Fatalf("expected skill content, got %#v", skills)
+	}
+
+	if _, err := driver.agyHooksManage(t.Context(), src, json.RawMessage(`{"action":"reload"}`)); err != nil {
+		t.Fatalf("hooks reload failed: %v", err)
+	}
+	if _, err := driver.agyHooksManage(t.Context(), src, json.RawMessage(`{"action":"toggle","name":"plugin/p/h","enabled":false}`)); !errors.Is(err, protocol.ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported for plugin hook toggle, got %v", err)
+	}
+	if _, err := driver.agyHooksManage(t.Context(), src, json.RawMessage(`{"action":"toggle","name":"global/global-hook","enabled":false}`)); err != nil {
+		t.Fatalf("global hook toggle failed: %v", err)
+	}
+	globalBytes, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(globalBytes), `"extra": "keep-me"`) || !strings.Contains(string(globalBytes), `"enabled": false`) {
+		t.Fatalf("expected unknown field preserved and enabled=false, got:\n%s", string(globalBytes))
+	}
+	if _, err := driver.agyHooksManage(t.Context(), src, json.RawMessage(`{"action":"toggle","name":"project/proj-hook","enabled":false}`)); err != nil {
+		t.Fatalf("project hook toggle failed: %v", err)
+	}
+	rawHooks, err := driver.agyHooksList(t.Context(), src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range rawHooks.(object)["hooks"].([]object) {
+		if h["disabled"] != true || h["canToggle"] != true {
+			t.Fatalf("expected toggled hook disabled with canToggle=true: %#v", h)
+		}
+	}
+
+	rawAgents, err := driver.agyAgentsList(t.Context(), src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := rawAgents.([]object)
+	if len(agents) != 2 {
+		t.Fatalf("expected 2 deduped agents, got %#v", agents)
+	}
+	if agents[0]["name"] != "reviewer" || agents[0]["description"] != "Code reviewer" || agents[0]["promptBody"] != "Review carefully." {
+		t.Fatalf("unexpected reviewer agent: %#v", agents[0])
+	}
+
+	rawSettings, err := driver.agySettingsRead(t.Context(), src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := rawSettings.(object)
+	if settings["readonly"] != true {
+		t.Fatalf("expected readonly=true, got %#v", settings)
+	}
+	encoded, _ := json.Marshal(settings)
+	if strings.Contains(string(encoded), "secret-should-hide") || strings.Contains(string(encoded), "my-mac") {
+		t.Fatalf("sensitive settings leaked: %s", string(encoded))
+	}
+	if !strings.Contains(string(encoded), "BALANCED") || !strings.Contains(string(encoded), "customFlag") {
+		t.Fatalf("expected settings present: %s", string(encoded))
 	}
 }

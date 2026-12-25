@@ -1,4 +1,4 @@
-import { basename, join, relative, resolve as resolvePath } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve as resolvePath } from 'node:path'
 import { lstat, mkdir, readFile, rmdir, writeFile } from 'node:fs/promises'
 import { finish, stringList } from './config'
 import { isAccount, required } from './tools'
@@ -80,11 +80,45 @@ async function togglePackage(env, manager, row, input) {
   return { paths: pkg[kind], reload: true }
 }
 
+function canToggleResource(item) {
+  const meta = item.metadata
+  if (!meta || meta.scope === 'temporary') return false
+  if (meta.origin === 'package' && (!meta.packageRoot || item.path === meta.packageRoot)) return false
+  return true
+}
+
+const MAX_SKILL_PREVIEW_BYTES = 32 * 1024
+
+async function readSkillMeta(filePath) {
+  if (!filePath) return {}
+  try {
+    const file = await lstat(filePath)
+    if (!file.isFile()) return {}
+    const raw = await readFile(filePath, 'utf8')
+    const content = raw.length > MAX_SKILL_PREVIEW_BYTES ? raw.slice(0, MAX_SKILL_PREVIEW_BYTES) : raw
+    let name
+    let description
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw.replace(/^\uFEFF/, ''))
+    if (fm) {
+      for (const line of fm[1].split(/\r?\n/)) {
+        const match = /^(name|description):\s*(.*)$/.exec(line)
+        if (!match) continue
+        const val = match[2].trim().replace(/^["']|["']$/g, '')
+        if (!val) continue
+        if (match[1] === 'name') name = val
+        else description = val
+      }
+    }
+    return { name, description, content }
+  } catch {
+    return {}
+  }
+}
+
 export async function resources(env, route, input) {
   const { pi, ctx, agentDir } = env
   const skills = () => commands(pi, 'skill')
   const templates = () => commands(pi, 'prompt')
-  if (route === 'skills/list') return skills()
   if (route === 'packages/manage' && input.action === 'reload') {
     await ctx.reload()
     return { reloaded: true }
@@ -94,9 +128,56 @@ export async function resources(env, route, input) {
   const packages = new DefaultPackageManager({ cwd: ctx.cwd, agentDir, settingsManager: manager, commandOutput: 'capture', builtinExtensions: builtins })
   const resolve = () => packages.resolve(async () => 'skip')
   const installed = () => packages.listConfiguredPackages().filter(row => !isAccount(row.source))
+  if (route === 'skills/list') {
+    const live = skills()
+    const liveByPath = new Map()
+    for (const cmd of live) {
+      if (cmd.path) liveByPath.set(cmd.path, cmd)
+    }
+    const { skills: resolvedSkills = [] } = await resolve()
+    const seen = new Set()
+    const rows = []
+    for (const item of resolvedSkills) {
+      if (isAccount(basename(item.path))) continue
+      seen.add(item.path)
+      const cmd = liveByPath.get(item.path)
+      const meta = await readSkillMeta(item.path)
+      const fallbackName = basename(item.path).toLowerCase() === 'skill.md'
+        ? basename(dirname(item.path))
+        : basename(item.path, extname(item.path))
+      rows.push({
+        id: item.path,
+        name: cmd?.name || meta.name || fallbackName,
+        description: cmd?.description || meta.description || '',
+        path: item.path,
+        scope: item.metadata?.scope || cmd?.scope || 'user',
+        source: 'skill',
+        enabled: item.enabled,
+        canToggle: canToggleResource(item),
+        ...(meta.content ? { content: meta.content } : {}),
+      })
+    }
+    for (const cmd of live) {
+      if (cmd.path && seen.has(cmd.path)) continue
+      const meta = cmd.path ? await readSkillMeta(cmd.path) : {}
+      rows.push({
+        ...cmd,
+        canToggle: false,
+        ...(meta.content ? { content: meta.content } : {}),
+      })
+    }
+    return rows
+  }
   if (route === 'plugins/list') {
     const { extensions } = await resolve()
-    return extensions.filter(item => !isAccount(basename(item.path))).map(item => ({ name: basename(item.path), source: item.metadata.source, enabled: item.enabled, description: item.path }))
+    return extensions.filter(item => !isAccount(basename(item.path))).map(item => ({
+      id: item.path,
+      name: basename(item.path),
+      source: item.metadata.source,
+      enabled: item.enabled,
+      canToggle: canToggleResource(item),
+      description: item.path,
+    }))
   }
   if (route === 'packages/read') {
     switch (input.action) {
@@ -112,28 +193,51 @@ export async function resources(env, route, input) {
     }
   }
   if (route !== 'packages/manage') throw new Error('未知的操作')
-  const local = input.local === true
-  if (local && !ctx.isProjectTrusted()) throw new Error('此项目尚未获得 Pi 信任')
-  if (input.action === 'create') return createResource(local ? join(ctx.cwd, '.pi') : agentDir, input)
+  const explicitLocal = typeof input.local === 'boolean' ? input.local : undefined
+  if (explicitLocal === true && !ctx.isProjectTrusted()) throw new Error('此项目尚未获得 Pi 信任')
+  if (input.action === 'create') return createResource(explicitLocal === true ? join(ctx.cwd, '.pi') : agentDir, input)
   if (input.action === 'paths' || input.action === 'toggle') {
     if (!Object.hasOwn(resourceTypes, input.kind)) throw new Error('资源类型无效')
     const key = input.kind
-    const values = (local ? manager.getProjectSettings() : manager.getGlobalSettings())[key] ?? []
+    let local = explicitLocal === true
     let paths
-    if (input.action === 'paths') paths = stringList(input.paths)
-    else {
-      const path = required(input.path, '资源路径')
-      const row = (await resolve())[key].find(item => item.path === path)
-      if (!row || typeof input.enabled !== 'boolean' || isAccount(basename(path))) throw new Error('当前目录没有该资源')
+    if (input.action === 'paths') {
+      const values = (local ? manager.getProjectSettings() : manager.getGlobalSettings())[key] ?? []
+      paths = stringList(input.paths)
+      void values
+    } else {
+      const list = (await resolve())[key]
+      const targetPath = typeof input.path === 'string' ? input.path.trim() : ''
+      let row
+      if (targetPath) {
+        row = list.find(item => item.path === targetPath)
+      } else if (typeof input.name === 'string' && input.name.trim()) {
+        const matches = list.filter(item => basename(item.path) === input.name.trim())
+        if (matches.length === 1) row = matches[0]
+      }
+      if (!row || typeof input.enabled !== 'boolean' || isAccount(basename(row.path))) throw new Error('当前目录没有该资源')
+      local = explicitLocal ?? (row.metadata.scope === 'project')
+      if (local && !ctx.isProjectTrusted()) throw new Error('此项目尚未获得 Pi 信任')
       if (row.metadata.scope === 'project' && !local) throw new Error('请使用项目级设置管理项目资源')
-      if (row.metadata.origin === 'package') return togglePackage(env, manager, row, input)
-      paths = withOverride(values, path, input.enabled)
-      if (local && row.metadata.scope === 'user' && row.metadata.source !== 'builtin' && !paths.includes(path)) paths.unshift(path)
+      let result
+      if (row.metadata.origin === 'package') {
+        result = await togglePackage(env, manager, row, { ...input, local })
+      } else {
+        const values = (local ? manager.getProjectSettings() : manager.getGlobalSettings())[key] ?? []
+        paths = withOverride(values, row.path, input.enabled)
+        if (local && row.metadata.scope === 'user' && row.metadata.source !== 'builtin' && !paths.includes(row.path)) paths.unshift(row.path)
+        manager['set' + (local ? 'Project' : '') + resourceTypes[key] + 'Paths'](paths)
+        await finish(manager)
+        result = { paths, reload: true }
+      }
+      if (input.reload === true) await ctx.reload()
+      return { ...result, enabled: input.enabled, reloaded: input.reload === true }
     }
     manager['set' + (local ? 'Project' : '') + resourceTypes[key] + 'Paths'](paths)
     await finish(manager)
     return { paths, reload: true }
   }
+  const local = explicitLocal === true
   let source = input.source?.trim()
   if (source && (source.startsWith('-') || source.includes('\0') || isAccount(source))) throw new Error('无效的安装源')
   if (source && (input.action === 'update' || input.action === 'remove')) {

@@ -43,3 +43,21 @@ type LivePermissionController interface {
 type LiveModeController interface {
 	SetLiveModes(context.Context, capri.ModePatch) (capri.RuntimeModes, error)
 }
+
+// ModeRestorer populates runtime mode controls from stored native metadata
+// without opening a live peer.
+type ModeRestorer interface {
+	RestoreModes(context.Context, HistorySource, *capri.RuntimeModes)
+}
+
+// PreviewSourceProvider lists local files whose metadata fingerprints the
+// cached model/mode preview snapshot.
+type PreviewSourceProvider interface {
+	PreviewSources() []string
+}
+
+// CompleteModePreviewer signals that PreviewModes returns the full preset
+// list so cached presets from earlier sessions are not merged over it.
+type CompleteModePreviewer interface {
+	CompleteModePreview() bool
+}

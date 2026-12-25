@@ -9,6 +9,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/hubstate"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -285,7 +286,7 @@ func (s *Server) beginIdleUpdate() bool {
 		return false
 	}
 	defer s.work.Unlock()
-	idle, ok := s.bridge.(interface{ IdleForUpdate() bool })
+	idle, ok := s.bridge.(protocol.UpdateIdleProber)
 	if s.updating || !ok || !idle.IdleForUpdate() {
 		return false
 	}

@@ -25,8 +25,9 @@ type pendingToolMeta struct {
 }
 
 type steerEntry struct {
-	inboxID string
-	blocks  []capri.ContentBlock
+	inboxID  string
+	promptID string
+	blocks   []capri.ContentBlock
 }
 
 type compactOutcome struct {
@@ -50,6 +51,7 @@ type peer struct {
 	effort      string
 	agent       string
 	permission  string
+	customRules []ocPermissionRule
 	windows     map[string]int64
 	commands    []string
 	retrying    bool
@@ -58,10 +60,12 @@ type peer struct {
 	stepFirstTokenMs int64
 	stepStreamedMs   int64
 	stepModel        string
-	thoughts    map[string]protocol.ThoughtSpan
-	tools       map[string]*pendingToolMeta
-	steers      []steerEntry
-	shellCancel context.CancelFunc
+	thoughts        map[string]protocol.ThoughtSpan
+	tools           map[string]*pendingToolMeta
+	steers          []steerEntry
+	ownPromptIDs    map[string]bool
+	inbox           []ocInboxItem
+	shellCancel     context.CancelFunc
 	shellTurn   string
 	compactCh       chan compactOutcome
 	subagents       map[string]capri.ActivitySubagent
@@ -79,6 +83,11 @@ func newPeer(d *Driver, publicID, cwd string, sess ocSessionInfo, sink protocol.
 	}
 	agent := cmp.Or(sess.Agent, "build")
 	hasUsage := sess.Cost > 0 || !sess.Tokens.zero()
+	perm := inferPermission(sess.Permissions)
+	var customRules []ocPermissionRule
+	if perm == permCustom {
+		customRules = slices.Clone(sess.Permissions)
+	}
 	return &peer{
 		driver:          d,
 		publicID:        publicID,
@@ -89,9 +98,11 @@ func newPeer(d *Driver, publicID, cwd string, sess ocSessionInfo, sink protocol.
 		model:           model,
 		effort:          effort,
 		agent:           agent,
-		permission:      inferPermission(sess.Permissions),
+		permission:      perm,
+		customRules:     customRules,
 		thoughts:        make(map[string]protocol.ThoughtSpan),
 		tools:           make(map[string]*pendingToolMeta),
+		ownPromptIDs:    make(map[string]bool),
 		subagents:       make(map[string]capri.ActivitySubagent),
 		bgTasks:         make(map[string]capri.ActivityTask),
 		sessionCost:     sess.Cost,
@@ -189,20 +200,34 @@ func (p *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
 		}
 	}
 	body := object{"text": text}
-	if id := opencodeMessageID(prompt.ID); id != "" {
-		body["id"] = id
+	msgID := opencodeMessageID(prompt.ID)
+	if msgID != "" {
+		body["id"] = msgID
 	}
 	if len(files) > 0 {
 		body["files"] = files
 	}
 	p.mu.Lock()
 	p.turnID = prompt.ID
+	if msgID != "" {
+		p.ownPromptIDs[msgID] = true
+	}
 	p.mu.Unlock()
 	var inbox struct {
 		ID string `json:"id"`
 	}
 	if err := p.driver.postData(ctx, "/api/session/"+url.PathEscape(p.id)+"/prompt", body, &inbox); err != nil {
+		if msgID != "" {
+			p.mu.Lock()
+			delete(p.ownPromptIDs, msgID)
+			p.mu.Unlock()
+		}
 		return mapAPIError(err)
+	}
+	if inbox.ID != "" {
+		p.mu.Lock()
+		p.ownPromptIDs[inbox.ID] = true
+		p.mu.Unlock()
 	}
 	return nil
 }
@@ -277,62 +302,91 @@ func (p *peer) Cancel(ctx context.Context) error {
 func (p *peer) Steer(ctx context.Context, prompt protocol.Prompt) (bool, error) {
 	text, files := promptParts(prompt.Blocks)
 	body := object{"text": text, "delivery": "steer"}
-	if id := opencodeMessageID(prompt.ID); id != "" {
-		body["id"] = id
+	msgID := opencodeMessageID(prompt.ID)
+	if msgID != "" {
+		body["id"] = msgID
 	}
 	if len(files) > 0 {
 		body["files"] = files
+	}
+	if msgID != "" {
+		p.mu.Lock()
+		p.ownPromptIDs[msgID] = true
+		p.mu.Unlock()
 	}
 	var inbox struct {
 		ID string `json:"id"`
 	}
 	if err := p.driver.postData(ctx, "/api/session/"+url.PathEscape(p.id)+"/prompt", body, &inbox); err != nil {
+		if msgID != "" {
+			p.mu.Lock()
+			delete(p.ownPromptIDs, msgID)
+			p.mu.Unlock()
+		}
 		return false, mapAPIError(err)
 	}
 	if inbox.ID == "" {
+		if msgID != "" {
+			p.mu.Lock()
+			delete(p.ownPromptIDs, msgID)
+			p.mu.Unlock()
+		}
 		return false, protocol.ErrConflict
 	}
 	p.mu.Lock()
-	p.steers = append(p.steers, steerEntry{inboxID: inbox.ID, blocks: slices.Clone(prompt.Blocks)})
+	p.steers = append(p.steers, steerEntry{inboxID: inbox.ID, promptID: prompt.ID, blocks: slices.Clone(prompt.Blocks)})
+	if msgID != "" {
+		delete(p.ownPromptIDs, msgID)
+	}
+	delete(p.ownPromptIDs, inbox.ID)
+	var snapshot []protocol.InboxItem
+	if slices.ContainsFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == inbox.ID }) {
+		snapshot = p.snapshotInboxLocked()
+	}
 	p.mu.Unlock()
+	if snapshot != nil {
+		p.emitInbox(snapshot)
+	}
 	return true, nil
 }
 
 func (p *peer) ClearQueue(ctx context.Context) (int, error) {
+	p.mu.Lock()
+	tracked := slices.Clone(p.steers)
+	p.mu.Unlock()
+	if len(tracked) == 0 {
+		return 0, nil
+	}
 	var items []struct {
-		ID       string `json:"id"`
-		Delivery string `json:"delivery"`
+		ID string `json:"id"`
 	}
 	if err := p.driver.getData(ctx, true, "/api/session/"+url.PathEscape(p.id)+"/inbox", &items); err != nil {
 		return 0, mapAPIError(err)
 	}
-	p.mu.Lock()
-	tracked := slices.Clone(p.steers)
-	p.mu.Unlock()
-	trackedIDs := make(map[string]bool, len(tracked))
-	for _, entry := range tracked {
-		trackedIDs[entry.inboxID] = true
+	present := make(map[string]bool, len(items))
+	for _, item := range items {
+		if item.ID != "" {
+			present[item.ID] = true
+		}
 	}
 	removed := 0
 	deleted := make(map[string]bool)
 	failed := make(map[string]bool)
-	for _, item := range items {
-		if item.ID == "" {
+	for _, entry := range tracked {
+		if !present[entry.inboxID] {
+			deleted[entry.inboxID] = true
 			continue
 		}
-		if item.Delivery != "steer" && !trackedIDs[item.ID] {
-			continue
-		}
-		if err := p.driver.doJSON(ctx, true, http.MethodDelete, "/api/session/"+url.PathEscape(p.id)+"/inbox/"+url.PathEscape(item.ID), nil, nil); err != nil {
+		if err := p.driver.doJSON(ctx, true, http.MethodDelete, "/api/session/"+url.PathEscape(p.id)+"/inbox/"+url.PathEscape(entry.inboxID), nil, nil); err != nil {
 			var ae *apiError
 			if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
-				deleted[item.ID] = true
+				deleted[entry.inboxID] = true
 				continue
 			}
-			failed[item.ID] = true
+			failed[entry.inboxID] = true
 			continue
 		}
-		deleted[item.ID] = true
+		deleted[entry.inboxID] = true
 		removed++
 	}
 	var remaining []steerEntry
@@ -343,7 +397,16 @@ func (p *peer) ClearQueue(ctx context.Context) (int, error) {
 	}
 	p.mu.Lock()
 	p.steers = remaining
+	var kept []ocInboxItem
+	for _, it := range p.inbox {
+		if !deleted[it.ID] {
+			kept = append(kept, it)
+		}
+	}
+	p.inbox = kept
+	snapshot := p.snapshotInboxLocked()
 	p.mu.Unlock()
+	p.emitInbox(snapshot)
 	return removed, nil
 }
 
@@ -396,7 +459,17 @@ func (p *peer) Compact(ctx context.Context, instructions string) (object, error)
 	}()
 
 	compactID := opencodeMessageID(fmt.Sprintf("compact:%s:%d", p.id, time.Now().UnixNano()))
+	if compactID != "" {
+		p.mu.Lock()
+		p.ownPromptIDs[compactID] = true
+		p.mu.Unlock()
+	}
 	if err := p.driver.postData(ctx, "/api/session/"+url.PathEscape(p.id)+"/compact", object{"id": compactID, "delivery": "steer"}, nil); err != nil {
+		if compactID != "" {
+			p.mu.Lock()
+			delete(p.ownPromptIDs, compactID)
+			p.mu.Unlock()
+		}
 		return nil, mapAPIError(err)
 	}
 	select {
@@ -469,16 +542,87 @@ func (d *Driver) routeEvent(ev ocEvent) {
 		}
 	}
 
-	if ev.Type == "mcp.status.changed" || ev.Type == "mcp.resources.changed" {
-		d.peersMu.RLock()
-		peers := make([]*peer, 0, len(d.peers))
-		for _, p := range d.peers {
-			peers = append(peers, p)
+	if ev.Type == "mcp.status.changed" || ev.Type == "mcp.resources.changed" || ev.Type == "mcp.tools.changed" {
+		for _, p := range d.snapshotPeers() {
+			p.emit(protocol.Event{Type: protocol.MCPServersUpdated})
 		}
-		d.peersMu.RUnlock()
-		for _, p := range peers {
-			if p.sink.Emit != nil {
-				p.sink.Emit(protocol.Event{Type: protocol.MCPServersUpdated})
+		return
+	}
+	if ev.Type == "agent.updated" {
+		for _, p := range d.snapshotPeers() {
+			go func(target *peer) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if modes, err := target.readModes(ctx, true); err == nil {
+					target.emit(protocol.Event{Type: protocol.Modes, Modes: &modes})
+				}
+			}(p)
+		}
+		return
+	}
+	if ev.Type == "model.updated" || ev.Type == "provider.updated" {
+		for _, p := range d.snapshotPeers() {
+			go func(target *peer) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				target.refreshModelCache(ctx)
+				target.mu.Lock()
+				model := target.model
+				effort := target.effort
+				target.mu.Unlock()
+				if model != "" {
+					target.emit(protocol.Event{Type: protocol.Model, Model: model, Effort: &effort})
+				}
+			}(p)
+		}
+		return
+	}
+	if ev.Type == "command.updated" || ev.Type == "skill.updated" {
+		for _, p := range d.snapshotPeers() {
+			p.mu.Lock()
+			p.commands = nil
+			p.mu.Unlock()
+			go func(target *peer) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if cmds, err := target.Commands(ctx); err == nil {
+					target.emit(protocol.Event{Type: protocol.CommandsUpdated, Commands: cmds})
+				}
+			}(p)
+		}
+		return
+	}
+	if ev.Type == "shell.exited" || ev.Type == "shell.deleted" {
+		var data struct {
+			ID     string `json:"id"`
+			Exit   *int   `json:"exit"`
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(ev.Data, &data) != nil || data.ID == "" {
+			return
+		}
+		for _, p := range d.snapshotPeers() {
+			p.mu.Lock()
+			task, ok := p.bgTasks[data.ID]
+			if ok {
+				delete(p.bgTasks, data.ID)
+			}
+			p.mu.Unlock()
+			if !ok {
+				continue
+			}
+			task.Running = false
+			task.Failed = (data.Exit != nil && *data.Exit != 0) || (data.Status != "" && data.Status != "exited" && data.Status != "completed")
+			if ev.Type == "shell.exited" {
+				go func(target *peer, id string, doneTask capri.ActivityTask) {
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					var out ocShellOutput
+					_ = target.driver.getData(ctx, false, withLocation("/api/shell/"+url.PathEscape(id)+"/output?limit=262144", target.cwd), &out)
+					target.emit(protocol.Event{Type: protocol.TaskCompleted, Task: &doneTask, Text: out.Output})
+				}(p, data.ID, task)
+			} else {
+				p.emit(protocol.Event{Type: protocol.TaskCompleted, Task: &task})
 			}
 		}
 		return
@@ -493,6 +637,44 @@ func (d *Driver) routeEvent(ev ocEvent) {
 	}
 	if p := d.getPeer(sid); p != nil {
 		p.handleEvent(ev)
+	}
+}
+
+func (p *peer) snapshotInboxLocked() []protocol.InboxItem {
+	out := make([]protocol.InboxItem, 0, len(p.inbox))
+	for _, item := range p.inbox {
+		promptID := ""
+		for _, entry := range p.steers {
+			if entry.inboxID == item.ID {
+				promptID = entry.promptID
+				break
+			}
+		}
+		out = append(out, item.toProtocol(promptID))
+	}
+	return out
+}
+
+func (p *peer) emitInbox(items []protocol.InboxItem) {
+	if items == nil {
+		items = []protocol.InboxItem{}
+	}
+	p.emit(protocol.Event{Type: protocol.InboxUpdated, InboxItems: items})
+}
+
+func (p *peer) seedInbox() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var items []ocInboxItem
+	if err := p.driver.getData(ctx, false, "/api/session/"+url.PathEscape(p.id)+"/inbox", &items); err != nil {
+		return
+	}
+	p.mu.Lock()
+	p.inbox = items
+	snapshot := p.snapshotInboxLocked()
+	p.mu.Unlock()
+	if len(snapshot) > 0 {
+		p.emitInbox(snapshot)
 	}
 }
 
@@ -1007,6 +1189,88 @@ func (p *peer) handleEvent(ev ocEvent) {
 			p.emit(protocol.Event{Type: protocol.CompactFailed, Text: msg, Compaction: &protocol.Compaction{Reason: "auto"}})
 		}
 
+	case "session.inbox.enqueued":
+		var data struct {
+			InboxID string `json:"inboxID"`
+			Item    struct {
+				Type     string          `json:"type"`
+				Delivery string          `json:"delivery"`
+				Payload  json.RawMessage `json:"payload"`
+			} `json:"item"`
+		}
+		if json.Unmarshal(ev.Data, &data) != nil || data.InboxID == "" {
+			return
+		}
+		entry := ocInboxItem{
+			ID:        data.InboxID,
+			SessionID: p.id,
+			Type:      data.Item.Type,
+			Delivery:  data.Item.Delivery,
+			Payload:   data.Item.Payload,
+		}
+		entry.Time.Created = ev.Created
+		p.mu.Lock()
+		if idx := slices.IndexFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == data.InboxID }); idx >= 0 {
+			p.inbox[idx] = entry
+		} else {
+			p.inbox = append(p.inbox, entry)
+		}
+		snapshot := p.snapshotInboxLocked()
+		p.mu.Unlock()
+		p.emitInbox(snapshot)
+
+	case "session.inbox.delivery.changed":
+		var data struct {
+			InboxID  string `json:"inboxID"`
+			Delivery string `json:"delivery"`
+		}
+		if json.Unmarshal(ev.Data, &data) != nil || data.InboxID == "" {
+			return
+		}
+		var cancelled *steerEntry
+		p.mu.Lock()
+		if idx := slices.IndexFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == data.InboxID }); idx >= 0 {
+			p.inbox[idx].Delivery = data.Delivery
+		}
+		if data.Delivery == "queue" {
+			if idx := slices.IndexFunc(p.steers, func(e steerEntry) bool { return e.inboxID == data.InboxID }); idx >= 0 {
+				entry := p.steers[idx]
+				cancelled = &entry
+				p.steers = slices.Delete(p.steers, idx, idx+1)
+			}
+		}
+		snapshot := p.snapshotInboxLocked()
+		p.mu.Unlock()
+		if cancelled != nil && cancelled.promptID != "" {
+			p.emit(protocol.Event{Type: protocol.SteerCancelled, TurnID: cancelled.promptID})
+		}
+		p.emitInbox(snapshot)
+
+	case "session.inbox.cancelled":
+		var data struct {
+			InboxID string `json:"inboxID"`
+		}
+		if json.Unmarshal(ev.Data, &data) != nil || data.InboxID == "" {
+			return
+		}
+		var cancelled *steerEntry
+		p.mu.Lock()
+		if idx := slices.IndexFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == data.InboxID }); idx >= 0 {
+			p.inbox = slices.Delete(p.inbox, idx, idx+1)
+		}
+		delete(p.ownPromptIDs, data.InboxID)
+		if idx := slices.IndexFunc(p.steers, func(e steerEntry) bool { return e.inboxID == data.InboxID }); idx >= 0 {
+			entry := p.steers[idx]
+			cancelled = &entry
+			p.steers = slices.Delete(p.steers, idx, idx+1)
+		}
+		snapshot := p.snapshotInboxLocked()
+		p.mu.Unlock()
+		if cancelled != nil && cancelled.promptID != "" {
+			p.emit(protocol.Event{Type: protocol.SteerCancelled, TurnID: cancelled.promptID})
+		}
+		p.emitInbox(snapshot)
+
 	case "session.inbox.delivered":
 		var data struct {
 			InboxID string `json:"inboxID"`
@@ -1014,18 +1278,41 @@ func (p *peer) handleEvent(ev ocEvent) {
 		if json.Unmarshal(ev.Data, &data) != nil || data.InboxID == "" {
 			return
 		}
-		p.mu.Lock()
-		idx := slices.IndexFunc(p.steers, func(e steerEntry) bool { return e.inboxID == data.InboxID })
+		var popped *ocInboxItem
 		var delivered *steerEntry
-		if idx >= 0 {
+		var own bool
+		p.mu.Lock()
+		if idx := slices.IndexFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == data.InboxID }); idx >= 0 {
+			item := p.inbox[idx]
+			popped = &item
+			p.inbox = slices.Delete(p.inbox, idx, idx+1)
+		}
+		if idx := slices.IndexFunc(p.steers, func(e steerEntry) bool { return e.inboxID == data.InboxID }); idx >= 0 {
 			entry := p.steers[idx]
 			delivered = &entry
 			p.steers = slices.Delete(p.steers, idx, idx+1)
+		} else if p.ownPromptIDs[data.InboxID] {
+			own = true
+			delete(p.ownPromptIDs, data.InboxID)
 		}
+		snapshot := p.snapshotInboxLocked()
 		p.mu.Unlock()
+		p.emitInbox(snapshot)
 		if delivered != nil {
 			p.emit(protocol.Event{Type: protocol.SteerDrained, Drained: 1})
 			p.emit(protocol.Event{Type: protocol.Dequeue, Steered: delivered.blocks})
+		} else if !own && popped != nil && popped.Type == "user" {
+			_, _, blocks := popped.extractUser()
+			if len(blocks) > 0 {
+				p.emit(protocol.Event{
+					Type: protocol.NativeInput,
+					Submission: &protocol.Prompt{
+						ID:       data.InboxID,
+						Behavior: capri.Steer,
+						Blocks:   blocks,
+					},
+				})
+			}
 		}
 
 	case "session.execution.succeeded":
@@ -1102,15 +1389,20 @@ func (p *peer) handleEvent(ev ocEvent) {
 			return
 		}
 		next := inferPermission(data.Permissions)
+		var customRules []ocPermissionRule
+		if next == permCustom {
+			customRules = slices.Clone(data.Permissions)
+		}
 		p.mu.Lock()
-		changed := p.permission != next
+		changed := p.permission != next || (next == permCustom && len(p.customRules) != len(customRules))
 		p.permission = next
+		p.customRules = customRules
 		agent := cmp.Or(p.agent, "build")
 		p.mu.Unlock()
 		if changed {
 			p.emit(protocol.Event{
 				Type:  protocol.Modes,
-				Modes: &capri.RuntimeModes{Permission: next, AgentPreset: agent},
+				Modes: &capri.RuntimeModes{Permission: next, AgentPreset: agent, Options: permissionOptionsFor(next, len(customRules), true)},
 			})
 		}
 
@@ -1144,11 +1436,86 @@ func (p *peer) handleEvent(ev ocEvent) {
 			p.sink.WithdrawInteraction("form:" + data.ID)
 		}
 
+	case "session.shell.started":
+		var data struct {
+			Shell ocShellInfo `json:"shell"`
+		}
+		if json.Unmarshal(ev.Data, &data) != nil || data.Shell.ID == "" {
+			return
+		}
+		p.mu.Lock()
+		if _, exists := p.bgTasks[data.Shell.ID]; exists {
+			p.mu.Unlock()
+			return
+		}
+		if p.shellTurn != "" && data.Shell.ID == "shell-"+p.shellTurn {
+			p.mu.Unlock()
+			return
+		}
+		task := capri.ActivityTask{
+			TaskID:    data.Shell.ID,
+			SessionID: p.publicID,
+			Command:   data.Shell.Command,
+			Running:   true,
+		}
+		p.bgTasks[data.Shell.ID] = task
+		p.mu.Unlock()
+		p.emit(protocol.Event{Type: protocol.TaskBackgrounded, Task: &task})
+
+	case "session.shell.ended":
+		var data struct {
+			Shell  ocShellInfo   `json:"shell"`
+			Output ocShellOutput `json:"output"`
+		}
+		if json.Unmarshal(ev.Data, &data) != nil || data.Shell.ID == "" {
+			return
+		}
+		p.mu.Lock()
+		task, wasRunning := p.bgTasks[data.Shell.ID]
+		if wasRunning {
+			delete(p.bgTasks, data.Shell.ID)
+		}
+		p.mu.Unlock()
+		if !wasRunning {
+			return
+		}
+		task.Running = false
+		task.Command = cmp.Or(data.Shell.Command, task.Command)
+		task.Failed = (data.Shell.Exit != nil && *data.Shell.Exit != 0) || (data.Shell.Status != "" && data.Shell.Status != "exited")
+		p.emit(protocol.Event{Type: protocol.TaskCompleted, Task: &task, Text: data.Output.Output})
+
 	case "experimental.job.updated":
 		var data struct {
 			Info ocJob `json:"info"`
 		}
-		if json.Unmarshal(ev.Data, &data) != nil || data.Info.Kind != "shell" {
+		if json.Unmarshal(ev.Data, &data) != nil {
+			return
+		}
+		if data.Info.Kind == "subagent" {
+			if data.Info.ChildSessionID == "" {
+				return
+			}
+			p.driver.registerChild(data.Info.ChildSessionID, p.id)
+			if data.Info.Status == "running" {
+				canMsg := true
+				row := capri.ActivitySubagent{
+					SubagentID:       data.Info.ChildSessionID,
+					ParentSessionID:  p.publicID,
+					SubagentType:     data.Info.Agent,
+					Description:      cmp.Or(data.Info.Description, data.Info.Title),
+					StartedAtEpochMs: cmp.Or(data.Info.Time.Started, ev.Created, time.Now().UnixMilli()),
+					CanMessage:       &canMsg,
+				}
+				p.mu.Lock()
+				_, exists := p.subagents[data.Info.ChildSessionID]
+				if !exists {
+					p.subagents[data.Info.ChildSessionID] = row
+				}
+				p.mu.Unlock()
+				if !exists {
+					p.emit(protocol.Event{Type: protocol.SubagentSpawned, Subagent: &row})
+				}
+			}
 			return
 		}
 		taskID := cmp.Or(data.Info.ShellID, data.Info.ID)
@@ -1182,12 +1549,18 @@ func (p *peer) handleEvent(ev ocEvent) {
 					}
 				}
 			}
+			cmd := data.Info.Command
+			desc := data.Info.Title
+			if data.Info.Kind != "shell" {
+				cmd = cmp.Or(cmd, data.Info.Kind)
+				desc = cmp.Or(desc, data.Info.Path)
+			}
 			task := capri.ActivityTask{
 				TaskID:      taskID,
 				ToolCallID:  toolCallID,
 				SessionID:   p.publicID,
-				Command:     data.Info.Command,
-				Description: data.Info.Title,
+				Command:     cmd,
+				Description: desc,
 				Running:     true,
 			}
 			p.bgTasks[taskID] = task
@@ -1206,7 +1579,7 @@ func (p *peer) handleEvent(ev ocEvent) {
 			task.Running = false
 			task.Failed = data.Info.Status != "completed"
 			task.Command = cmp.Or(data.Info.Command, task.Command)
-			task.Description = cmp.Or(data.Info.Title, task.Description)
+			task.Description = cmp.Or(data.Info.Title, data.Info.Path, task.Description)
 			if shellID := data.Info.ShellID; shellID != "" {
 				go func(id string, doneTask capri.ActivityTask) {
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -1217,7 +1590,7 @@ func (p *peer) handleEvent(ev ocEvent) {
 				}(shellID, task)
 				return
 			}
-			p.emit(protocol.Event{Type: protocol.TaskCompleted, Task: &task})
+			p.emit(protocol.Event{Type: protocol.TaskCompleted, Task: &task, Text: cmp.Or(data.Info.Output, data.Info.Error)})
 		}
 	}
 }

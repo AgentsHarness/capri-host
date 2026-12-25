@@ -82,3 +82,43 @@ type OpaqueSessionStore interface {
 	SessionStore
 	OpaqueSessionIDs()
 }
+
+// SessionUnloader reports whether a store-owned session is currently unloaded.
+type SessionUnloader interface {
+	SessionUnloaded(string) bool
+}
+
+// WriteRestorer restores a store-owned session before a mutating operation.
+type WriteRestorer interface {
+	RestoreForWrite(context.Context, string) error
+}
+
+// SessionDoneNotifier returns a channel closed when a store-owned session exits.
+type SessionDoneNotifier interface {
+	SessionDone(string) <-chan struct{}
+}
+
+// UpdateIdleProber reports whether a component is idle enough for self-update.
+type UpdateIdleProber interface {
+	IdleForUpdate() bool
+}
+
+// HostNameSetter propagates a display-name change to store-backed runtimes.
+type HostNameSetter interface {
+	SetHostName(string)
+}
+
+// AgentProcessReporter lists active local agent PIDs keyed to display names.
+type AgentProcessReporter interface {
+	AgentProcesses() map[int]string
+}
+
+// RuntimeRefresher re-probes locally installed runtime binaries on demand.
+type RuntimeRefresher interface {
+	RefreshRuntimes()
+}
+
+// QueueStatusReader exposes host-managed queue state for a session.
+type QueueStatusReader interface {
+	QueueStatus(string) map[string]any
+}

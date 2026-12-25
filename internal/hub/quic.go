@@ -33,11 +33,11 @@ const (
 	quicFlapMin = 2 * time.Minute
 )
 
-// pickTransport chooses this reconnect attempt's transport: "quic" unless
-// disabled or inside the negative-cache cooldown, else "ws". Run goroutine
+// pickTransport chooses this reconnect attempt's transport: "quic" only when
+// opted in and not inside the negative-cache cooldown, else "ws". Run goroutine
 // only (guards the quicFails / quicCooldownUntil fields).
 func (c *Client) pickTransport() string {
-	if c.cfg.DisableQUIC || time.Now().Before(c.quicCooldownUntil) {
+	if !c.cfg.EnableQUIC || time.Now().Before(c.quicCooldownUntil) {
 		return TransportWS
 	}
 	return TransportQUIC

@@ -182,7 +182,7 @@ func TestDSHReplayFailure(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	first := rows[0]["params"].(object)["update"].(object)
-	if first["stop_reason"] != "error" || first["elapsed_ms"] != int64(1364000) || first["agent_result"] != "request failed: token=***" {
+	if first["stop_reason"] != "error" || first["elapsed_ms"] != float64(1364000) || first["agent_result"] != "request failed: token=***" {
 		t.Fatal(first)
 	}
 	second := rows[1]["params"].(object)["update"].(object)

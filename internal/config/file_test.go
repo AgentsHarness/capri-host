@@ -14,7 +14,7 @@ func clearHostEnv(t *testing.T) {
 	for _, k := range []string{
 		"BIND", "HOST_BIND", "PORT", "GROK_BIN",
 		"HUB_URL", "HUB_PAIR_CODE", "HOST_TOKEN",
-		"HOST_ID", "HOST_NAME", "HUB_QUIC_PIN", "HUB_QUIC_HOST", "HUB_QUIC_DISABLE",
+		"HOST_ID", "HOST_NAME", "HUB_QUIC", "HUB_QUIC_PIN", "HUB_QUIC_HOST", "HUB_QUIC_DISABLE",
 		"FE_TOKEN", "ACCESS_TOKEN", "RESIDENT_CAP",
 		"PROXY", "NO_PROXY", "no_proxy", "AGENT_PROXY", "HUB_PROXY",
 	} {
@@ -254,23 +254,35 @@ func TestMergeReadsAgentEnv(t *testing.T) {
 	}
 }
 
-// TestMergeHubQUICDisable: HUB_QUIC_DISABLE=1 forces WebSocket, and =0 can
-// turn off a value hand-written into config.json — otherwise the only way
-// back to QUIC would be editing the file.
-func TestMergeHubQUICDisable(t *testing.T) {
+// TestMergeHubQUIC verifies QUIC is opt-in (defaults to false / WebSocket),
+// HUB_QUIC overrides config.json, and legacy HUB_QUIC_DISABLE=1 still forces WebSocket.
+func TestMergeHubQUIC(t *testing.T) {
 	clearHostEnv(t)
-	if got := merge(File{}); got.HubQUICDisable {
-		t.Fatal("HubQUICDisable must default to false")
+	if got := merge(File{}); got.HubQUIC {
+		t.Fatal("HubQUIC must default to false")
 	}
-	if got := merge(File{HubQUICDisable: true}); !got.HubQUICDisable {
-		t.Fatal("config.json value ignored")
+	if got := merge(File{HubQUIC: true}); !got.HubQUIC {
+		t.Fatal("config.json hub_quic=true ignored")
 	}
+	if got := merge(File{HubQUIC: true, HubQUICDisable: true}); got.HubQUIC {
+		t.Fatal("legacy hub_quic_disable=true must disable QUIC")
+	}
+	t.Setenv("HUB_QUIC", "1")
+	if got := merge(File{}); !got.HubQUIC {
+		t.Fatal("HUB_QUIC=1 ignored")
+	}
+	t.Setenv("HUB_QUIC", "0")
+	if got := merge(File{HubQUIC: true}); got.HubQUIC {
+		t.Fatal("HUB_QUIC=0 must override config.json")
+	}
+	t.Setenv("HUB_QUIC", "1")
 	t.Setenv("HUB_QUIC_DISABLE", "1")
-	if got := merge(File{}); !got.HubQUICDisable {
-		t.Fatal("HUB_QUIC_DISABLE=1 ignored")
+	if got := merge(File{HubQUIC: true}); got.HubQUIC {
+		t.Fatal("HUB_QUIC_DISABLE=1 must force WebSocket")
 	}
+	t.Setenv("HUB_QUIC", "")
 	t.Setenv("HUB_QUIC_DISABLE", "0")
-	if got := merge(File{HubQUICDisable: true}); got.HubQUICDisable {
-		t.Fatal("HUB_QUIC_DISABLE=0 must override the file value")
+	if got := merge(File{HubQUIC: true, HubQUICDisable: true}); !got.HubQUIC {
+		t.Fatal("HUB_QUIC_DISABLE=0 must allow hub_quic=true")
 	}
 }

@@ -19,6 +19,7 @@ type Driver struct {
 	env      []string
 	services cliServices
 	importMu sync.Mutex
+	archives *archiveStore
 }
 
 // Grok assigns native IDs without a runtime prefix.
@@ -81,6 +82,7 @@ func (d *Driver) Info() capri.RuntimeInfo {
 			capri.Commands:               true,
 			capri.ReservedPromptCommands: true, capri.RestoreSavedEffort: true,
 			capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true, capri.ForkCommandClones: true,
+			capri.NativeArchive: d.Bridge != nil, capri.NativeDelete: d.Bridge != nil, capri.NativeDirectDelete: d.Bridge != nil,
 			capri.RewindConversation: true, capri.RewindFiles: true, capri.RewindAll: true,
 			capri.WorktreeResume: d.Bridge != nil, capri.Compact: d.Bridge != nil, capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}
 }

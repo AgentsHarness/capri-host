@@ -318,3 +318,98 @@ LIMIT ?`
 	}
 	return hits, rows.Err()
 }
+
+func (d *Driver) savedPermissionsSQLite(ctx context.Context, nativeID string) ([]ocSavedPermission, error) {
+	db, err := d.openReadOnlyDB()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []ocSavedPermission{}, nil
+		}
+		return nil, err
+	}
+	defer db.Close()
+	var projectID string
+	if err := db.QueryRowContext(ctx, `SELECT project_id FROM session_v2 WHERE id = ?`, nativeID).Scan(&projectID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return []ocSavedPermission{}, nil
+		}
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, project_id, action, resource, time_created, time_updated FROM permission WHERE project_id = ? ORDER BY time_updated DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ocSavedPermission, 0)
+	for rows.Next() {
+		var p ocSavedPermission
+		if err := rows.Scan(&p.ID, &p.ProjectID, &p.Action, &p.Resource, &p.Time.Created, &p.Time.Updated); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (d *Driver) childSessionsSQLite(ctx context.Context, parentNativeID string) ([]ocSessionInfo, error) {
+	db, err := d.openReadOnlyDB()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []ocSessionInfo{}, nil
+		}
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, `SELECT `+sessionColumns+` FROM session_v2 WHERE parent_id = ? ORDER BY time_created ASC`, parentNativeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ocSessionInfo, 0)
+	for rows.Next() {
+		info, err := scanSessionRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		if info.ID != "" {
+			out = append(out, info)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (d *Driver) sessionJobsSQLite(ctx context.Context, parentNativeID string) ([]ocJob, error) {
+	db, err := d.openReadOnlyDB()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []ocJob{}, nil
+		}
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, `SELECT id, session_id, child_session_id, kind, title, status, output, error, time_created, time_updated FROM job WHERE session_id = ? ORDER BY time_created ASC`, parentNativeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ocJob, 0)
+	for rows.Next() {
+		var (
+			j                   ocJob
+			childID, title      sql.NullString
+			output, errText     sql.NullString
+			created, updated    int64
+		)
+		if err := rows.Scan(&j.ID, &j.SessionID, &childID, &j.Kind, &title, &j.Status, &output, &errText, &created, &updated); err != nil {
+			return nil, err
+		}
+		j.ChildSessionID = childID.String
+		j.Title = title.String
+		j.Output = output.String
+		j.Error = errText.String
+		j.Time.Started = created
+		j.Time.Completed = updated
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}

@@ -180,3 +180,57 @@ func TestExtensionRoutesAreScoped(t *testing.T) {
 		t.Fatal(result)
 	}
 }
+
+type sharedCatalogDriver struct {
+	minimalDriver
+	id    string
+	label string
+}
+
+func (d *sharedCatalogDriver) Info() capri.RuntimeInfo {
+	return capri.RuntimeInfo{
+		ID:        d.id,
+		Name:      d.id,
+		Available: true,
+		Capabilities: map[string]bool{
+			capri.CatalogMcp:       true,
+			capri.CatalogMcpManage: true,
+		},
+	}
+}
+
+func (d *sharedCatalogDriver) SessionExtensions() []protocol.Extension {
+	return []protocol.Extension{
+		{Name: "mcp/list", Capability: capri.CatalogMcp, Run: func(_ context.Context, src protocol.HistorySource, _ json.RawMessage) (any, error) {
+			return []map[string]any{{"name": d.label, "status": "connected", "tools": []any{}}}, nil
+		}},
+		{Name: "mcp/manage", Capability: capri.CatalogMcpManage, Idle: true, Run: func(_ context.Context, src protocol.HistorySource, _ json.RawMessage) (any, error) {
+			return map[string]any{"driver": d.id, "session": src.ID}, nil
+		}},
+	}
+}
+
+func TestSharedCatalogRoutesDispatchBySessionOwner(t *testing.T) {
+	dir := t.TempDir()
+	alpha := &sharedCatalogDriver{id: "alpha", label: "alpha-mcp"}
+	beta := &sharedCatalogDriver{id: "beta", label: "beta-mcp"}
+	host := runtime.New(runtime.Config{Dir: dir, HostID: "h"}, alpha, beta)
+	defer host.Shutdown()
+	s := New(config.Config{}, host)
+
+	sidA := createActiveSessionIn(t, s, dir, "alpha")
+	sidB := createActiveSessionIn(t, s, dir, "beta")
+
+	resA := decodeBody(t, postJSON(t, s, capri.CatalogMcpPath, `{"sessionId":"`+sidA+`"}`))["result"].([]any)
+	if len(resA) != 1 || resA[0].(map[string]any)["name"] != "alpha-mcp" {
+		t.Fatalf("unexpected alpha mcp/list: %#v", resA)
+	}
+	resB := decodeBody(t, postJSON(t, s, capri.CatalogMcpPath, `{"sessionId":"`+sidB+`","runtimeId":"beta"}`))["result"].([]any)
+	if len(resB) != 1 || resB[0].(map[string]any)["name"] != "beta-mcp" {
+		t.Fatalf("unexpected beta mcp/list: %#v", resB)
+	}
+	// Mismatched runtimeId must never route to another driver.
+	if rec := postJSON(t, s, capri.CatalogMcpPath, `{"sessionId":"`+sidA+`","runtimeId":"beta"}`); rec.Code != 404 {
+		t.Fatalf("expected 404 on runtimeId mismatch, got %d %s", rec.Code, rec.Body.String())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -49,7 +50,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.RuntimeModesPath, s.handleRuntimeModes)
 	mux.HandleFunc("POST "+capri.SetRuntimeModePath, s.handleSetRuntimeMode)
 	mux.HandleFunc("GET "+capri.RuntimesPath, func(w http.ResponseWriter, r *http.Request) {
-		if manager, ok := s.bridge.(interface{ RefreshRuntimes() }); ok && r.URL.Query().Get("refresh") == "1" {
+		if manager, ok := s.bridge.(protocol.RuntimeRefresher); ok && r.URL.Query().Get("refresh") == "1" {
 			stdio.RefreshPath(r.Context())
 			manager.RefreshRuntimes()
 		}
