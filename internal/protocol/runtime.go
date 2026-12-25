@@ -40,6 +40,7 @@ type OpenOptions struct {
 	ID, Cwd, NativeID, File string
 	RequireFile             bool
 	Model, Effort           string
+	SelectingModel          bool // An explicit model write follows Open, so a stale preference can be replaced.
 	Fast                    *bool
 	AgentPreset             string
 	Permission              string

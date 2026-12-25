@@ -393,20 +393,28 @@ func (b *Bridge) loadSession(ctx context.Context, sessionID, cwd string, implici
 	// every OTHER tab that is viewing the same session would otherwise
 	// APPEND the replay onto its existing scrollback (doubled timeline).
 	// Announce before the agent call so peers arm the drop gate first.
-	b.Broadcast(Event{
-		kType:      "session_load_started",
-		kSessionID: sessionID,
-		"cwd":      cwd,
-	})
-	sessRes, err := b.request(ctx, "session/load", params, bootTimeout)
-	if err != nil {
-		// Peers that armed on started must unstick (reload or clear gate).
+	if !implicit {
 		b.Broadcast(Event{
-			kType:      "session_load_finished",
+			kType:      "session_load_started",
 			kSessionID: sessionID,
 			"cwd":      cwd,
-			"ok":       false,
 		})
+	}
+	loadCtx := ctx
+	if implicit {
+		loadCtx = context.WithoutCancel(ctx)
+	}
+	sessRes, err := b.request(loadCtx, "session/load", params, bootTimeout)
+	if err != nil {
+		if !implicit {
+			// Peers that armed on started must unstick (reload or clear gate).
+			b.Broadcast(Event{
+				kType:      "session_load_finished",
+				kSessionID: sessionID,
+				"cwd":      cwd,
+				"ok":       false,
+			})
+		}
 		return nil, err
 	}
 
@@ -469,13 +477,18 @@ func (b *Bridge) loadSession(ctx context.Context, sessionID, cwd string, implici
 	if n := b.replayDropped.Swap(0); n > 0 {
 		log.Printf("[Capri-host] session/load %s：拦下 %d 条重放事件（历史走 HTTP，不上总线）", sessionID[:min(8, len(sessionID))], n)
 	}
-	b.Broadcast(Event{
-		kType:      "session_load_finished",
-		kSessionID: sessionID,
-		"cwd":      ready.Cwd,
-		"ok":       true,
-	})
+	if !implicit {
+		b.Broadcast(Event{
+			kType:      "session_load_finished",
+			kSessionID: sessionID,
+			"cwd":      ready.Cwd,
+			"ok":       true,
+		})
+	}
 	b.broadcastRosterChange()
+	if implicit && ctx.Err() != nil {
+		return sessRes, ctx.Err()
+	}
 	return sessRes, nil
 }
 

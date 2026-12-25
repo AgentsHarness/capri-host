@@ -379,7 +379,7 @@ func (driver *Driver) restoreControls(ctx context.Context, source protocol.Histo
 	}
 	if connection, err := driver.harnessPeer(source); err == nil {
 		if state, err := connection.Modes(ctx, capri.ModePatch{}); err == nil {
-			mode.Permission, mode.Plan = state.Permission, state.Plan
+			mode.Permission, mode.Plan, mode.AgentPreset = state.Permission, state.Plan, state.AgentPreset
 		}
 		return connection.acpModels(), mode
 	}
@@ -392,6 +392,15 @@ func (driver *Driver) restoreControls(ctx context.Context, source protocol.Histo
 		if log.ID != source.NativeID || !protocol.SameWorkspace(log.Cwd, source.Cwd) {
 			return protocol.ErrConflict
 		}
+		preset := log.AgentPreset
+		if preset == "" {
+			if preview, err := driver.dshModes(home, permissionOptions()); err == nil && preview.AgentPreset != "" {
+				preset = preview.AgentPreset
+			} else {
+				preset = "standard"
+			}
+		}
+		mode.AgentPreset = preset
 		if state != nil && log.AgentPreset != "" {
 			state.AgentPreset = log.AgentPreset
 		}

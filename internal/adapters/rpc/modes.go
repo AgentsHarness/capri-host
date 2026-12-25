@@ -25,6 +25,8 @@ func (driver *Driver) RestoredMode(saved capri.ModePatch) capri.ModePatch {
 			saved.Permission = "default"
 		}
 		return saved
+	case "dsh":
+		return saved
 	default:
 		return capri.ModePatch{}
 	}
@@ -105,6 +107,13 @@ func (connection *peer) ModeOverrides() capri.ModePatch {
 		}
 		return capri.ModePatch{Permission: permission}
 	}
+	if connection.driver.Kind == "dsh" {
+		var plan *bool
+		if connection.dshPlan != nil {
+			plan = new(*connection.dshPlan)
+		}
+		return capri.ModePatch{Permission: connection.permission, Plan: plan, AgentPreset: connection.agentPreset}
+	}
 	return capri.ModePatch{}
 }
 
@@ -162,6 +171,19 @@ func (connection *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri
 	}
 	if state.Permission == "" || len(state.Options) == 0 {
 		return state, errors.New("运行时未返回权限预设")
+	}
+	if connection.driver.Kind == "dsh" {
+		connection.mu.Lock()
+		connection.permission = state.Permission
+		if state.Plan != nil {
+			connection.dshPlan = new(*state.Plan)
+		} else {
+			connection.dshPlan = nil
+		}
+		if state.AgentPreset != "" {
+			connection.agentPreset = state.AgentPreset
+		}
+		connection.mu.Unlock()
 	}
 	for index := range state.Options {
 		state.Options[index].DuringTurn = connection.driver.Kind == "dsh"

@@ -48,7 +48,25 @@ func (connection *peer) openACP(ctx context.Context, record protocol.OpenOptions
 			return errors.New("DSH 未确认所选对话模式")
 		}
 	}
+	if returnedPreset := stdio.Text(stdio.Map(result["_meta"])["agentPreset"]); returnedPreset != "" {
+		connection.mu.Lock()
+		connection.agentPreset = returnedPreset
+		connection.mu.Unlock()
+	}
 	connection.setOptions(result)
+	if method == "session/new" && connection.driver.Kind == "dsh" && (record.Permission != "" || record.Plan != nil) {
+		state, err := connection.Modes(ctx, capri.ModePatch{Permission: record.Permission, Plan: record.Plan})
+		if err == nil && (record.Permission != "" && state.Permission != record.Permission ||
+			record.Plan != nil && (state.Plan == nil || *state.Plan != *record.Plan)) {
+			err = protocol.ErrConflict
+		}
+		if err != nil {
+			if connection.id != "" {
+				_, _ = call(connection.client, ctx, "session/close", object{"sessionId": connection.id})
+			}
+			return err
+		}
+	}
 	return nil
 }
 

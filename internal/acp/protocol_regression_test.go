@@ -23,6 +23,7 @@ func TestInitializeCapabilitiesUseACPMetadataKey(t *testing.T) {
 	for message == nil {
 		select {
 		case <-deadline:
+			b.resetRoster("test")
 			cancel()
 			<-done
 			t.Fatal("initialize was not written")
@@ -30,6 +31,7 @@ func TestInitializeCapabilitiesUseACPMetadataKey(t *testing.T) {
 			message = w.last()
 		}
 	}
+	b.onAgentMessage(map[string]any{"id": message["id"], "error": map[string]any{"code": -32000, "message": "stop"}})
 	cancel()
 	<-done
 	caps := message["params"].(map[string]any)["clientCapabilities"].(map[string]any)

@@ -207,15 +207,6 @@ func (p *peer) refreshModelCache(ctx context.Context) {
 	p.mu.Unlock()
 }
 
-func (p *peer) windowFor(modelID string) int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if modelID == "" {
-		return 0
-	}
-	return p.windows[modelID]
-}
-
 func (p *peer) Models(ctx context.Context) (capri.ModelCatalog, error) {
 	catalog, err := p.driver.fetchModelCatalog(ctx, p.cwd)
 	if err != nil {
@@ -429,6 +420,27 @@ func (p *peer) ModeOverrides() capri.ModePatch {
 	}
 }
 
+func (d *Driver) validateModes(ctx context.Context, cwd string, patch capri.ModePatch) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if patch.Plan != nil {
+		return protocol.ErrUnsupported
+	}
+	switch patch.Permission {
+	case "", permDefault, permAsk, permFull:
+	default:
+		return protocol.ErrInvalid
+	}
+	if target := patch.AgentPreset; target != "" {
+		presets := d.fetchAgentPresets(ctx, cwd)
+		if !slices.ContainsFunc(presets, func(preset capri.AgentPresetOption) bool { return preset.ID == target }) {
+			return protocol.ErrInvalid
+		}
+	}
+	return ctx.Err()
+}
+
 func (p *peer) readModes(ctx context.Context, live bool) (capri.RuntimeModes, error) {
 	presets := p.driver.fetchAgentPresets(ctx, p.cwd)
 	for i := range presets {
@@ -450,43 +462,63 @@ func (p *peer) readModes(ctx context.Context, live bool) (capri.RuntimeModes, er
 }
 
 func (p *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri.RuntimeModes, error) {
-	if err := ctx.Err(); err != nil {
+	if err := p.driver.validateModes(ctx, p.cwd, patch); err != nil {
 		return capri.RuntimeModes{}, err
 	}
-	if patch.Plan != nil {
-		return capri.RuntimeModes{}, protocol.ErrUnsupported
+	path := "/api/session/" + url.PathEscape(p.id)
+	before := p.ModeOverrides()
+	// OpenCode has separate endpoints. Never widen permissions before the agent is accepted.
+	if patch.AgentPreset != "" {
+		if err := p.driver.doJSON(ctx, true, http.MethodPost, path+"/agent", object{"agent": patch.AgentPreset}, nil); err != nil {
+			return p.reconcileModes(ctx, path, "", patch, err)
+		}
+		p.mu.Lock()
+		p.agent = patch.AgentPreset
+		p.mu.Unlock()
 	}
 	if patch.Permission != "" {
-		if patch.Permission != permDefault && patch.Permission != permAsk && patch.Permission != permFull {
-			return capri.RuntimeModes{}, protocol.ErrInvalid
-		}
 		rules := permissionRules(patch.Permission)
-		body := object{"permissions": rules}
 		if rules == nil {
-			body["permissions"] = []ocPermissionRule{}
+			rules = []ocPermissionRule{}
 		}
-		if err := p.driver.doJSON(ctx, true, http.MethodPatch, "/api/session/"+url.PathEscape(p.id), body, nil); err != nil {
-			return capri.RuntimeModes{}, mapAPIError(err)
+		if err := p.driver.doJSON(ctx, true, http.MethodPatch, path, object{"permissions": rules}, nil); err != nil {
+			return p.reconcileModes(ctx, path, before.AgentPreset, patch, err)
 		}
 		p.mu.Lock()
 		p.permission = patch.Permission
 		p.customRules = nil
 		p.mu.Unlock()
 	}
-	if patch.AgentPreset != "" {
-		target := strings.TrimSpace(patch.AgentPreset)
-		presets := p.driver.fetchAgentPresets(ctx, p.cwd)
-		if !slices.ContainsFunc(presets, func(preset capri.AgentPresetOption) bool { return preset.ID == target }) {
-			return capri.RuntimeModes{}, protocol.ErrInvalid
-		}
-		if err := p.driver.doJSON(ctx, true, http.MethodPost, "/api/session/"+url.PathEscape(p.id)+"/agent", object{"agent": target}, nil); err != nil {
-			return capri.RuntimeModes{}, mapAPIError(err)
+	return p.readModes(ctx, true)
+}
+
+// A failed HTTP response can follow a committed write. Only undo our own agent
+// switch if the permission write did not take effect and the agent still matches.
+func (p *peer) reconcileModes(ctx context.Context, path, previous string, patch capri.ModePatch, cause error) (capri.RuntimeModes, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	cause = mapAPIError(cause)
+	var sess ocSessionInfo
+	err := p.driver.getData(ctx, false, path, &sess)
+	if err == nil && sess.ID == p.id {
+		perm := inferPermission(sess.Permissions)
+		if previous != "" && previous != patch.AgentPreset && patch.AgentPreset != "" && sess.Agent == patch.AgentPreset && perm != patch.Permission {
+			if err := p.driver.doJSON(ctx, false, http.MethodPost, path+"/agent", object{"agent": previous}, nil); err == nil {
+				sess.Agent = previous
+			}
 		}
 		p.mu.Lock()
-		p.agent = target
+		p.agent, p.permission = cmp.Or(sess.Agent, "build"), perm
+		p.customRules = nil
+		if perm == permCustom {
+			p.customRules = sess.Permissions
+		}
 		p.mu.Unlock()
+	} else {
+		cause = fmt.Errorf("无法核实 OpenCode 当前模式：%w", cause)
 	}
-	return p.readModes(ctx, true)
+	state, _ := p.readModes(ctx, true)
+	return state, &protocol.ModeWriteError{State: state, Err: cause}
 }
 
 func (p *peer) SetLivePermission(ctx context.Context, permission string) (capri.RuntimeModes, error) {

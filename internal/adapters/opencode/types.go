@@ -187,6 +187,7 @@ type ocRevert struct {
 }
 
 type ocSessionInfo struct {
+	Status      string             `json:"status,omitempty"`
 	ID          string             `json:"id"`
 	ParentID    string             `json:"parentID,omitempty"`
 	ProjectID   string             `json:"projectID,omitempty"`
@@ -376,6 +377,9 @@ type ocFormInfo struct {
 }
 
 type ocEvent struct {
+	Durable *struct {
+		Seq int64 `json:"seq"`
+	} `json:"durable,omitempty"`
 	ID       string          `json:"id"`
 	Created  int64           `json:"created"`
 	Type     string          `json:"type"`

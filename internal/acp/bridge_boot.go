@@ -127,7 +127,9 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 		capabilities["x.ai/codeNavigation"] = map[string]any{"enabled": true}
 		capabilities["x.ai/hunkTracker"] = map[string]any{"mode": b.hunkTrackerMode()}
 	}
-	initRes, err := b.request(ctx, "initialize", map[string]any{
+	// Shared process boot must not be aborted or poisoned by one caller's cancel.
+	bootCtx := context.WithoutCancel(ctx)
+	initRes, err := b.request(bootCtx, "initialize", map[string]any{
 		"protocolVersion": protocolVersion,
 		"clientCapabilities": map[string]any{
 			"fs": map[string]any{
@@ -160,7 +162,7 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 		}
 	}
 
-	if err := b.authenticate(ctx, initRes); err != nil {
+	if err := b.authenticate(bootCtx, initRes); err != nil {
 		// 同 initialize：只报错，不杀进程。
 		b.setBootError(err.Error())
 		b.Broadcast(Event{kType: kError, "message": err.Error()})
@@ -183,7 +185,7 @@ func (b *Bridge) ensureBooted(ctx context.Context) error {
 	if ready != nil {
 		b.Broadcast(ready)
 	}
-	return nil
+	return ctx.Err()
 }
 
 // initClientType mirrors the Grok Build TUI's initialize `_meta`

@@ -13,18 +13,65 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
+type interactionSnapshot struct {
+	permissions              []ocPermissionRequest
+	forms                    []ocFormInfo
+	hasPermissions, hasForms bool
+}
+
+func (p *peer) loadInteractions(ctx context.Context) interactionSnapshot {
+	var snapshot interactionSnapshot
+	if p.sink.Ask == nil {
+		return snapshot
+	}
+	path := "/api/session/" + url.PathEscape(p.id)
+	snapshot.hasPermissions = p.driver.getData(ctx, false, path+"/permission", &snapshot.permissions) == nil
+	snapshot.hasForms = p.driver.getData(ctx, false, path+"/form", &snapshot.forms) == nil
+	return snapshot
+}
+
 func (p *peer) syncPendingInteractions(ctx context.Context) {
-	var perms []ocPermissionRequest
-	if err := p.driver.getData(ctx, false, "/api/session/"+url.PathEscape(p.id)+"/permission", &perms); err == nil {
-		for _, req := range perms {
+	snapshot := p.loadInteractions(ctx)
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	p.applyInteractions(snapshot)
+}
+
+func (p *peer) applyInteractions(snapshot interactionSnapshot) {
+	pending := make(map[string]bool)
+	if snapshot.hasPermissions {
+		for _, req := range snapshot.permissions {
+			pending["perm:"+req.ID] = true
 			p.askPermission(req)
 		}
 	}
-	var forms []ocFormInfo
-	if err := p.driver.getData(ctx, false, "/api/session/"+url.PathEscape(p.id)+"/form", &forms); err == nil {
-		for _, form := range forms {
+	if snapshot.hasForms {
+		for _, form := range snapshot.forms {
+			pending["form:"+form.ID] = true
 			p.askForm(form)
 		}
+	}
+	for id := range p.dialogs {
+		if !pending[id] && (snapshot.hasPermissions && strings.HasPrefix(id, "perm:") || snapshot.hasForms && strings.HasPrefix(id, "form:")) {
+			p.withdrawInteraction(id)
+		}
+	}
+}
+
+func (p *peer) askInteraction(req protocol.Interaction, reply func(protocol.Answer) error) {
+	if p.dialogs == nil {
+		p.dialogs = make(map[string]bool)
+	}
+	if !p.dialogs[req.NativeID] {
+		p.dialogs[req.NativeID] = true
+		p.sink.Ask(req, reply)
+	}
+}
+
+func (p *peer) withdrawInteraction(id string) {
+	delete(p.dialogs, id)
+	if p.sink.WithdrawInteraction != nil {
+		p.sink.WithdrawInteraction(id)
 	}
 }
 
@@ -43,7 +90,7 @@ func (p *peer) askPermission(req ocPermissionRequest) {
 			{ID: "reject", Label: "拒绝"},
 		},
 	}
-	p.sink.Ask(interaction, func(answer protocol.Answer) error {
+	p.askInteraction(interaction, func(answer protocol.Answer) error {
 		decision := "reject"
 		if !answer.Cancelled {
 			switch answer.OptionID {
@@ -95,7 +142,7 @@ func (p *peer) askForm(form ocFormInfo) {
 			Placeholder: f.Placeholder,
 			Prefill:     prefill,
 		}
-		p.sink.Ask(interaction, func(answer protocol.Answer) error {
+		p.askInteraction(interaction, func(answer protocol.Answer) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if answer.Cancelled {
@@ -140,7 +187,7 @@ func (p *peer) askForm(form ocFormInfo) {
 		Title:     cmp.Or(form.Title, "请填写"),
 		Questions: items,
 	}
-	p.sink.Ask(interaction, func(answer protocol.Answer) error {
+	p.askInteraction(interaction, func(answer protocol.Answer) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if answer.Cancelled {

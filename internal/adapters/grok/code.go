@@ -67,6 +67,33 @@ func (d *Driver) changes(write bool) protocol.ProviderHandler {
 		}
 		if !write {
 			switch input.Action {
+			case "summary", "files", "contents", "hunks":
+			default:
+				return nil, protocol.ErrInvalid
+			}
+			if input.Action == "hunks" {
+				switch input.Source {
+				case "", "all":
+				case "agent", "external":
+				default:
+					return nil, protocol.ErrInvalid
+				}
+				if input.Source == "agent" {
+					unloaded, err := d.CheckUnloadedSession(req.SessionID, req.SessionCwd)
+					if err != nil {
+						return nil, err
+					}
+					if unloaded {
+						return map[string]any{"ok": true, "result": map[string]any{"hunks": []any{}}}, nil
+					}
+				}
+			}
+			release, err := d.ReserveSessionAction(ctx, req.SessionID, req.SessionCwd)
+			if err != nil {
+				return nil, err
+			}
+			defer release()
+			switch input.Action {
 			case "summary":
 				return d.objectReply(ctx, "x.ai/hunk-tracker/get-summary", p)
 			case "files":
@@ -77,16 +104,11 @@ func (d *Driver) changes(write bool) protocol.ProviderHandler {
 				if input.Path != "" {
 					p["path"] = input.Path
 				}
-				switch input.Source {
-				case "", "all":
-				case "agent", "external":
+				if input.Source == "agent" || input.Source == "external" {
 					p["source"] = input.Source
-				default:
-					return nil, protocol.ErrInvalid
 				}
 				return d.objectReply(ctx, "x.ai/hunk-tracker/get-hunks", p)
 			}
-			return nil, protocol.ErrInvalid
 		}
 		switch input.Action {
 		case "comment":

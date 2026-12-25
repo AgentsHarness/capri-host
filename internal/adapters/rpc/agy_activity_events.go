@@ -20,7 +20,13 @@ func (p *peer) startAGYActivity(ctx context.Context, resume bool) {
 		p.resources.Store(running)
 	}
 	p.agyWake = make(chan struct{}, 1)
+	// Open's deadline ends after setup, and the ACP process may outlive this peer.
+	watch, stop := context.WithCancel(context.Background())
+	p.agyCancel = stop
+	p.agyDone = make(chan struct{})
 	go func() {
+		defer close(p.agyDone)
+		defer stop()
 		var tick <-chan time.Time
 		if resume {
 			tick = time.After(time.Second)
@@ -28,6 +34,8 @@ func (p *peer) startAGYActivity(ctx context.Context, resume bool) {
 		var until time.Time
 		for {
 			select {
+			case <-watch.Done():
+				return
 			case <-p.Done():
 				return
 			case <-p.agyWake:
@@ -35,9 +43,12 @@ func (p *peer) startAGYActivity(ctx context.Context, resume bool) {
 				until = time.Now().Add(4 * time.Second)
 			case <-tick:
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(watch, 2*time.Second)
 			events, running := p.driver.agyChanges(ctx, src, seen, false)
 			cancel()
+			if watch.Err() != nil {
+				return
+			}
 			if running {
 				until = time.Now().Add(4 * time.Second)
 			}

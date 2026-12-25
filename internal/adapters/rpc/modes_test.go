@@ -3,7 +3,9 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -107,5 +109,57 @@ func TestCodexTurnPolicy(t *testing.T) {
 		if params["sandboxPolicy"].(object)["type"] != tc.policy || params["approvalPolicy"] != tc.approval || params["approvalsReviewer"] != tc.reviewer {
 			t.Fatal(tc, params)
 		}
+	}
+}
+
+func TestDSHRestoredModeAndArchivePreset(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	driver := &Driver{Kind: "dsh", Bin: "fixture", Env: []string{"DSH_HOME=" + home}}
+
+	// RestoredMode preserves Permission, Plan, and AgentPreset for DSH.
+	plan := true
+	saved := capri.ModePatch{Permission: "auto", Plan: &plan, AgentPreset: "mine"}
+	if got := driver.RestoredMode(saved); got.Permission != "auto" || got.AgentPreset != "mine" || got.Plan == nil || !*got.Plan {
+		t.Fatalf("RestoredMode = %+v", got)
+	}
+
+	// ModeOverrides surfaces DSH permission, plan, and agentPreset.
+	p := &peer{driver: driver, permission: "ask", agentPreset: "cordis", dshPlan: &plan}
+	ov := p.ModeOverrides()
+	if ov.Permission != "ask" || ov.AgentPreset != "cordis" || ov.Plan == nil || !*ov.Plan {
+		t.Fatalf("ModeOverrides = %+v", ov)
+	}
+
+	// Offline archive with explicit agentPreset restores it in both RestoreControls and LoadSession.
+	sessDir := filepath.Join(home, "sessions", "project", "dsh-s1")
+	header := fmt.Sprintf("{\"type\":\"session\",\"id\":\"dsh-s1\",\"cwd\":%q,\"agentPreset\":\"cordis\"}\n{\"type\":\"session/title\",\"data\":{\"title\":\"Cordis session\"}}\n", cwd)
+	archiveFile(t, filepath.Join(sessDir, "session.jsonl"), []byte(header))
+	src := driver.discovered("dsh-s1", cwd, "", "", 0, 0).HistorySource
+	_, mode := driver.RestoreControls(t.Context(), src)
+	if mode.AgentPreset != "cordis" {
+		t.Fatalf("RestoreControls(explicit) AgentPreset = %q, want cordis", mode.AgentPreset)
+	}
+
+	// Legacy archive without agentPreset falls back to default preset ("standard").
+	legacyDir := filepath.Join(home, "sessions", "project", "dsh-s2")
+	legacyHeader := fmt.Sprintf("{\"type\":\"session\",\"id\":\"dsh-s2\",\"cwd\":%q}\n{\"type\":\"session/title\",\"data\":{\"title\":\"Legacy session\"}}\n", cwd)
+	archiveFile(t, filepath.Join(legacyDir, "session.jsonl"), []byte(legacyHeader))
+	legacySrc := driver.discovered("dsh-s2", cwd, "", "", 0, 0).HistorySource
+	_, legacyMode := driver.RestoreControls(t.Context(), legacySrc)
+	if legacyMode.AgentPreset != "standard" {
+		t.Fatalf("RestoreControls(legacy) AgentPreset = %q, want standard", legacyMode.AgentPreset)
+	}
+
+	// LoadSession exposes modes.agentPreset even when Permission is empty.
+	host := runtime.New(runtime.Config{Dir: t.TempDir(), Preferred: "dsh"}, driver)
+	defer host.Shutdown()
+	loaded, err := host.LoadSession(t.Context(), src.ID, cwd)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	modes, ok := loaded["modes"].(*capri.ModePatch)
+	if !ok || modes == nil || modes.AgentPreset != "cordis" {
+		t.Fatalf("LoadSession modes = %#v, want agentPreset=cordis", loaded["modes"])
 	}
 }

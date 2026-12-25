@@ -187,6 +187,38 @@ func (b *Bridge) createTerminal(ctx context.Context, s *SessionState, cwd string
 	return snapshot, err
 }
 
+// CheckUnloadedSession verifies session ownership without waking or spawning Grok.
+func (b *Bridge) CheckUnloadedSession(sid, cwd string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[sid]
+	if s == nil || s.Cwd != cwd || s.closing {
+		return false, protocol.ErrNotFound
+	}
+	return s.unloaded, nil
+}
+
+// ListTerminals snapshots managed terminals in memory without waking or spawning Grok.
+func (b *Bridge) ListTerminals(sid, cwd string) ([]map[string]any, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[sid]
+	if s == nil || s.Cwd != cwd || s.closing {
+		return nil, protocol.ErrNotFound
+	}
+	if s.unloaded || len(s.terminals) == 0 {
+		return []map[string]any{}, nil
+	}
+	views := make([]map[string]any, 0, len(s.terminals))
+	for _, item := range s.terminals {
+		views = append(views, item.view())
+	}
+	slices.SortFunc(views, func(a, c map[string]any) int {
+		return strings.Compare(fieldText(a, "streamId"), fieldText(c, "streamId"))
+	})
+	return views, nil
+}
+
 // RunTerminal is invoked under ReserveSessionAction. No user-provided ID
 // can go directly to Grok's global kill, resize, load or input methods.
 func (b *Bridge) RunTerminal(ctx context.Context, sid, cwd string, cmd TerminalCommand) (any, error) {

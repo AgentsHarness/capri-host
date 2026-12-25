@@ -25,10 +25,10 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 		{Path: capri.GrokDraftsPath, Capability: capri.GrokFeedback, SessionRequired: true, Run: d.attached(d.feedbackDrafts(false))},
 		{Path: capri.GrokDraftsManagePath, Capability: capri.GrokFeedbackManage, SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"send", "trace", "dismiss"}, Run: d.attached(d.feedbackDrafts(true))},
 		{Path: capri.GrokSubagentPath, Capability: capri.GrokSubagent, SessionRequired: true, Run: d.attached(d.subagentDetails)},
-		{Path: capri.GrokChangesPath, Capability: capri.GrokChanges, SessionRequired: true, Run: d.attached(d.changes(false))},
+		{Path: capri.GrokChangesPath, Capability: capri.GrokChanges, SessionRequired: true, Run: d.changes(false)},
 		{Path: capri.GrokChangesManagePath, Capability: capri.GrokChangesManage, SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"comment", "deleteComment"}, Run: d.attached(d.changes(true))},
 		{Path: capri.GrokCodePath, Capability: capri.GrokCode, SessionRequired: true, Run: d.attached(d.code)},
-		{Path: capri.GrokTerminalPath, Capability: capri.GrokTerminal, SessionRequired: true, Run: d.attached(d.terminal(false))},
+		{Path: capri.GrokTerminalPath, Capability: capri.GrokTerminal, SessionRequired: true, Run: d.terminal(false)},
 		{Path: capri.GrokTerminalManagePath, Capability: capri.GrokTerminalManage, SessionRequired: true, WorkspaceWrite: true, Run: d.attached(d.terminal(true))},
 		{Path: capri.GrokPluginsInspectPath, Capability: capri.GrokPluginsInspect, SessionRequired: true, Run: d.plugins(false)},
 		{Path: capri.GrokPluginsManagePath, Capability: capri.GrokPluginsManage, SessionRequired: true, WorkspaceWrite: true, GitSyncActions: []string{"publish", "marketInstall", "marketUpdate", "syncBundle"}, Run: d.plugins(true)},
@@ -142,6 +142,27 @@ func (d *Driver) terminal(write bool) protocol.ProviderHandler {
 		var cmd acp.TerminalCommand
 		if req.Decode(&cmd) != nil || write == (cmd.Action == "list" || cmd.Action == "wait") {
 			return nil, protocol.ErrInvalid
+		}
+		if !write {
+			if cmd.Action == "list" && cmd.StreamID == "" {
+				result, err := d.ListTerminals(req.SessionID, req.SessionCwd)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"ok": true, "result": result}, nil
+			}
+			unloaded, err := d.CheckUnloadedSession(req.SessionID, req.SessionCwd)
+			if err != nil {
+				return nil, err
+			}
+			if unloaded {
+				return nil, protocol.ErrNotFound
+			}
+			release, err := d.ReserveSessionAction(ctx, req.SessionID, req.SessionCwd)
+			if err != nil {
+				return nil, err
+			}
+			defer release()
 		}
 		result, err := d.RunTerminal(ctx, req.SessionID, req.SessionCwd, cmd)
 		if err != nil {

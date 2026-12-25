@@ -102,6 +102,10 @@ func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.Runt
 		}
 		dep := capri.NativeExtensionDependency(key)
 		bound := implemented[key] && (!strings.Contains(dep, ".") || implemented[dep])
+		if dep == capri.CatalogPluginsManage {
+			// These actions share the plugins/manage handler and its inventory grant.
+			bound = implemented[dep] && implemented[capri.CatalogPlugins] && info.Capabilities[capri.CatalogPlugins]
+		}
 		caps[key] = info.Available && bound && capri.NativeExtensionAllowed(info.Capabilities, key)
 	}
 }

@@ -119,11 +119,16 @@ func (current *session) snapshot() (capri.SessionState, []capri.PendingReq, bool
 	return current.stateLocked(), pending, current.peer != nil
 }
 
-func (current *session) open(ctx context.Context) error {
-	return current.openWithPreset(ctx, "")
+type openIntent struct {
+	agentPreset    string
+	selectingModel bool
 }
 
-func (current *session) openWithPreset(ctx context.Context, agentPreset string) error {
+func (current *session) open(ctx context.Context) error {
+	return current.openWith(ctx, openIntent{})
+}
+
+func (current *session) openWith(ctx context.Context, intent openIntent) error {
 	if err := current.refreshIdleHistory(); err != nil {
 		return err
 	}
@@ -164,8 +169,9 @@ func (current *session) openWithPreset(ctx context.Context, agentPreset string) 
 		WithdrawInteraction: func(nativeID string) { current.withdrawInteraction(generation, nativeID) },
 	}
 	options := record.options()
-	if agentPreset != "" {
-		options.AgentPreset = agentPreset
+	options.SelectingModel = intent.selectingModel
+	if intent.agentPreset != "" {
+		options.AgentPreset = intent.agentPreset
 	}
 	current.manager.residents.Store(current, record.ID)
 	peer, result, err := driver.Open(deadline, options, sink)
@@ -521,7 +527,7 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		current.publish(capri.Event{"type": "inbox_changed", "items": items})
 		return
 	case protocol.SteerCancelled:
-		current.cancelSteer(event.TurnID)
+		current.settleSteer(event.TurnID)
 		return
 	}
 	if event.Type == protocol.Notice {

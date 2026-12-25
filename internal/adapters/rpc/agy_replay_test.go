@@ -276,6 +276,30 @@ func TestAGYLiveEditDiffNormalizedToPatch(t *testing.T) {
 	}
 }
 
+func TestAGYResumeRejectsUnavailableEffort(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := &Driver{Kind: "agy", Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=agy", "CAPRI_TEST_RPC_RESUME=1"}}
+	opts := protocol.OpenOptions{Cwd: t.TempDir(), ID: "resume", NativeID: "same-native-id", Model: "alpha", Effort: "medium"}
+	if p, _, err := driver.Open(t.Context(), opts, protocol.Sink{}); p != nil || !errors.Is(err, protocol.ErrInvalid) {
+		t.Fatalf("unsupported saved effort was accepted: peer=%v err=%v", p, err)
+	}
+	opts.SelectingModel = true
+	p, result, err := driver.Open(t.Context(), opts, protocol.Sink{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if result.Model != opts.Model || result.Effort != "high" {
+		t.Fatalf("model picker must see the actual ACP controls: %+v", result)
+	}
+	if err := p.(protocol.Models).SetModel(t.Context(), opts.Model, "low"); err != nil {
+		t.Fatalf("could not replace stale preference: %v", err)
+	}
+}
+
 func TestAGYWorkspaceProcessPool(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -288,12 +312,13 @@ func TestAGYWorkspaceProcessPool(t *testing.T) {
 
 	// Two sessions in the same (cwd, additionalDirectories) — even in different
 	// order / with duplicates — must share one warm agy acp process.
-	p1, r1, err := driver.Open(ctx, protocol.OpenOptions{ID: "s1", Cwd: wsA, AdditionalDirectories: []string{extra2, extra1, wsA}}, protocol.Sink{})
+	sink := protocol.Sink{Emit: func(protocol.Event) {}}
+	p1, r1, err := driver.Open(ctx, protocol.OpenOptions{ID: "s1", Cwd: wsA, AdditionalDirectories: []string{extra2, extra1, wsA}}, sink)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p1.Close()
-	p2, r2, err := driver.Open(ctx, protocol.OpenOptions{ID: "s2", Cwd: wsA, AdditionalDirectories: []string{extra1, extra2, extra1}}, protocol.Sink{})
+	p2, r2, err := driver.Open(ctx, protocol.OpenOptions{ID: "s2", Cwd: wsA, AdditionalDirectories: []string{extra1, extra2, extra1}}, sink)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,6 +360,13 @@ func TestAGYWorkspaceProcessPool(t *testing.T) {
 	// Closing p1 sends session/close while keeping p2's shared process alive.
 	p1.Close()
 	select {
+	case <-p1.(*peer).agyDone:
+	case <-time.After(time.Second):
+		t.Fatal("closed peer's activity watcher remained on the shared process")
+	}
+	select {
+	case <-p2.(*peer).agyDone:
+		t.Fatal("closing sibling session stopped this peer's activity watcher")
 	case <-p2.Done():
 		t.Fatal("closing sibling session unexpectedly killed shared agy process")
 	case <-time.After(100 * time.Millisecond):

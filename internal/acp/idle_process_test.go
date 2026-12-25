@@ -343,6 +343,15 @@ func TestReplayAndActivityDoNotSpawnGrok(t *testing.T) {
 	if _, err := b.ActivityLog(ctx, src, "missing"); !errors.Is(err, protocol.ErrNotFound) {
 		t.Fatalf("unloaded ActivityLog err = %v, want ErrNotFound", err)
 	}
+	if terms, err := b.ListTerminals(id, "/ws"); err != nil || len(terms) != 0 {
+		t.Fatalf("unloaded ListTerminals = %+v, %v", terms, err)
+	}
+	if unloaded, err := b.CheckUnloadedSession(id, "/ws"); err != nil || !unloaded {
+		t.Fatalf("unloaded CheckUnloadedSession = %v, %v", unloaded, err)
+	}
+	if _, err := b.CheckUnloadedSession(id, "/other"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("mismatched cwd CheckUnloadedSession err = %v, want ErrNotFound", err)
+	}
 	if len(b.AgentProcesses()) != 0 {
 		t.Fatalf("activity queries after replay spawned Grok: %v", b.AgentProcesses())
 	}
@@ -350,5 +359,71 @@ func TestReplayAndActivityDoNotSpawnGrok(t *testing.T) {
 	_, meta, err := b.PromptWithOpts(ctx, id, []ContentBlock{{kType: "text", kText: "next"}}, PromptOpts{})
 	if err != nil || meta["loaded"] != true || meta["mode"] != "auto" || toInt64(meta["loads"]) != 1 || len(b.AgentProcesses()) != 1 {
 		t.Fatalf("prompt after deferred replay: meta=%+v, err=%v, processes=%v", meta, err, b.AgentProcesses())
+	}
+}
+
+func TestImplicitEnsureResidentDoesNotBroadcastLoadBoundary(t *testing.T) {
+	dir := t.TempDir()
+	const id = "sess-1"
+	writeSessionFile(t, dir, "/ws", id, []string{histEnvelope(id, 1, 1000000, msgUserChunk("before"))})
+	b := NewBridge(GrokConfig{Bin: os.Args[0], GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json"),
+		SpawnEnv: []string{"CAPRI_IDLE_TEST_DIR=" + dir}, ResidentCap: -1, GrokProcessIdleTimeout: 15 * time.Minute})
+	t.Cleanup(b.Shutdown)
+	allowIdleExit(t, dir)
+	ctx := t.Context()
+
+	if res, err := b.ResumeSession(ctx, id, "/ws"); err != nil || res["deferred"] != true {
+		t.Fatalf("cold replay failed: %v, %v", res, err)
+	}
+	events, unsub := b.Subscribe()
+	defer unsub()
+	if err := b.ensureResident(ctx, id); err != nil {
+		t.Fatalf("ensureResident: %v", err)
+	}
+	deadline := time.After(200 * time.Millisecond)
+	for {
+		select {
+		case ev := <-events:
+			if ev[kType] == "session_load_started" || ev[kType] == "session_load_finished" {
+				t.Fatalf("implicit ensureResident broadcast %v", ev)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+func TestEnsureBootedIgnoresCallerCancelForSharedBoot(t *testing.T) {
+	childDir := t.TempDir()
+	b := NewBridge(GrokConfig{Bin: os.Args[0], GrokHome: childDir, LastSessionFile: filepath.Join(childDir, "last.json"),
+		SpawnEnv: []string{"CAPRI_IDLE_TEST_DIR=" + childDir}, ResidentCap: -1})
+	t.Cleanup(b.Shutdown)
+	allowIdleExit(t, childDir)
+	events, unsub := b.Subscribe()
+	defer unsub()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := b.ensureBooted(canceled)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ensureBooted(canceled) = %v, want context.Canceled", err)
+	}
+	b.mu.Lock()
+	bootOK, bootErr := b.bootOK, b.bootError
+	b.mu.Unlock()
+	if !bootOK || bootErr != "" {
+		t.Fatalf("caller cancel poisoned shared boot: bootOK=%v bootError=%q", bootOK, bootErr)
+	}
+	for {
+		select {
+		case ev := <-events:
+			if ev[kType] == kError {
+				t.Fatalf("caller cancel broadcast bogus error: %v", ev)
+			}
+		default:
+			if err := b.ensureBooted(t.Context()); err != nil {
+				t.Fatalf("follow-up ensureBooted failed: %v", err)
+			}
+			return
+		}
 	}
 }

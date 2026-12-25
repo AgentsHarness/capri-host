@@ -217,16 +217,21 @@ func (d *Driver) pluginsManage(ctx context.Context, src protocol.HistorySource, 
 	action, _ := body["action"].(string)
 	switch action {
 	case "check":
+		var rawList json.RawMessage
+		if err := d.doJSON(ctx, true, http.MethodPost, withLocation("/api/plugin/check", src.Cwd), object{}, &rawList); err != nil {
+			return nil, mapAPIError(err)
+		}
+		// Both array and {data: [...]} responses represent the same POST.
+		if len(rawList) > 0 && rawList[0] == '{' {
+			var env struct{ Data json.RawMessage }
+			if err := json.Unmarshal(rawList, &env); err != nil {
+				return nil, err
+			}
+			rawList = env.Data
+		}
 		var list []ocPluginInfo
-		if err := d.doJSON(ctx, true, http.MethodPost, withLocation("/api/plugin/check", src.Cwd), object{}, &list); err != nil {
-			var env struct {
-				Data []ocPluginInfo `json:"data"`
-			}
-			// Handle wrapped {data:[...]} responses transparently.
-			if envErr := d.postData(ctx, withLocation("/api/plugin/check", src.Cwd), object{}, &env.Data); envErr != nil {
-				return nil, mapAPIError(err)
-			}
-			list = env.Data
+		if err := json.Unmarshal(rawList, &list); err != nil {
+			return nil, err
 		}
 		return normalizePlugins(list), nil
 
@@ -571,6 +576,11 @@ func (d *Driver) inboxList(ctx context.Context, src protocol.HistorySource, _ js
 	if src.NativeID == "" {
 		return []protocol.InboxItem{}, nil
 	}
+	p := d.getPeer(src.NativeID)
+	var version uint64
+	if p != nil {
+		version = p.inboxVersion()
+	}
 	var items []ocInboxItem
 	if err := d.getData(ctx, false, "/api/session/"+url.PathEscape(src.NativeID)+"/inbox", &items); err != nil {
 		if errors.Is(err, errServerNotRunning) {
@@ -582,12 +592,8 @@ func (d *Driver) inboxList(ctx context.Context, src protocol.HistorySource, _ js
 		}
 		return nil, mapAPIError(err)
 	}
-	if p := d.getPeer(src.NativeID); p != nil {
-		p.mu.Lock()
-		p.inbox = items
-		snapshot := p.snapshotInboxLocked()
-		p.mu.Unlock()
-		return snapshot, nil
+	if p != nil {
+		return p.replaceInbox(version, items), nil
 	}
 	out := make([]protocol.InboxItem, 0, len(items))
 	for _, item := range items {

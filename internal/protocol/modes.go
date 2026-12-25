@@ -36,6 +36,16 @@ type ModeController interface {
 	Modes(context.Context, capri.ModePatch) (capri.RuntimeModes, error)
 }
 
+// ModeWriteError carries a reconciled snapshot when a native write can have
+// partial effects. Ordinary validation failures do not replace saved modes.
+type ModeWriteError struct {
+	State capri.RuntimeModes
+	Err   error
+}
+
+func (e *ModeWriteError) Error() string { return e.Err.Error() }
+func (e *ModeWriteError) Unwrap() error { return e.Err }
+
 type LivePermissionController interface {
 	SetLivePermission(context.Context, string) (capri.RuntimeModes, error)
 }

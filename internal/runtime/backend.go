@@ -96,11 +96,15 @@ func (owner sessionOwner) state() *capri.SessionState {
 // A store lends its already-attached peer. The Host only locks and releases
 // connections whose attachment lifetime it manages itself.
 func (owner sessionOwner) acquire(ctx context.Context) (protocol.Peer, func(), error) {
+	return owner.acquireWith(ctx, openIntent{})
+}
+
+func (owner sessionOwner) acquireWith(ctx context.Context, intent openIntent) (protocol.Peer, func(), error) {
 	if current := owner.current; current != nil {
 		if err := current.op.LockContext(ctx); err != nil {
 			return nil, nil, err
 		}
-		if err := current.open(ctx); err != nil {
+		if err := current.openWith(ctx, intent); err != nil {
 			current.endOp()
 			return nil, nil, err
 		}

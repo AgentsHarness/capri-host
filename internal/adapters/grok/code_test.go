@@ -55,6 +55,49 @@ func TestEnvironmentSummary(t *testing.T) {
 	}
 }
 
+func TestUnloadedTerminalListAndAgentHunksDoNotSpawnGrok(t *testing.T) {
+	dir := t.TempDir()
+	cwd := "/ws"
+	const id = "sess-unloaded"
+	encodedCwd := strings.ReplaceAll(cwd, "/", "%2F")
+	sessDir := filepath.Join(dir, "sessions", encodedCwd, id)
+	writeNativeFixture(t, filepath.Join(sessDir, "updates.jsonl"), `{"timestamp":1000,"method":"session/update","params":{"sessionId":"sess-unloaded","_meta":{"agentTimestampMs":1000},"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}`+"\n")
+	d := &Driver{Bridge: acp.NewBridge(acp.GrokConfig{
+		Bin:             "/nonexistent/grok",
+		GrokHome:        dir,
+		LastSessionFile: filepath.Join(dir, "last.json"),
+		ResidentCap:     -1,
+	})}
+	t.Cleanup(d.Shutdown)
+	res, err := d.ResumeSession(t.Context(), id, cwd)
+	if err != nil || res["deferred"] != true {
+		t.Fatalf("ResumeSession = %v, %v", res, err)
+	}
+	actions := map[string]protocol.ProviderHandler{}
+	for _, op := range d.ProviderExtensions() {
+		actions[op.Path] = op.Run
+	}
+	call := func(path, body string) (map[string]any, error) {
+		req := cliInput(cwd, body)
+		req.SessionID = id
+		return actions[path](t.Context(), req)
+	}
+	terms, err := call(capri.GrokTerminalPath, `{"action":"list"}`)
+	if err != nil || len(terms["result"].([]map[string]any)) != 0 {
+		t.Fatalf("terminal list = %#v, %v", terms, err)
+	}
+	if _, err := call(capri.GrokTerminalPath, `{"action":"list","streamId":"t1"}`); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("terminal list with streamId err = %v, want ErrNotFound", err)
+	}
+	hunks, err := call(capri.GrokChangesPath, `{"action":"hunks","source":"agent"}`)
+	if err != nil || len(hunks["result"].(map[string]any)["hunks"].([]any)) != 0 {
+		t.Fatalf("agent hunks = %#v, %v", hunks, err)
+	}
+	if len(d.AgentProcesses()) != 0 {
+		t.Fatalf("read-only unloaded queries spawned Grok: %v", d.AgentProcesses())
+	}
+}
+
 func TestGrokNativeCode(t *testing.T) {
 	dir := t.TempDir()
 	exe := nativeGrokExecutable(t, dir, "http://127.0.0.1:1")

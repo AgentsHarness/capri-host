@@ -38,7 +38,6 @@ type Driver struct {
 	sseMu      sync.Mutex
 	sseCancel  context.CancelFunc
 	sseRunning bool
-	sseReadyMu sync.Mutex
 	sseReady   chan struct{}
 
 	peersMu      sync.RWMutex
@@ -122,6 +121,8 @@ func (d *Driver) Info() capri.RuntimeInfo {
 		capri.CatalogMcpManage:         true,
 		capri.CatalogPlugins:           true,
 		capri.CatalogPluginsManage:     true,
+		capri.CatalogPluginsCheck:      true,
+		capri.CatalogPluginsUpdate:     true,
 		capri.CatalogSkills:            true,
 		capri.CatalogAgents:            true,
 		capri.CatalogChanges:           true,
@@ -142,7 +143,7 @@ func (d *Driver) RunBackground(ctx context.Context) {
 	if !d.Info().Available {
 		return
 	}
-	d.ensureSSE(ctx)
+	d.ensureSSE()
 	<-ctx.Done()
 	d.stopSSE()
 }
@@ -151,13 +152,19 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, sink proto
 	if _, err := d.endpoint(ctx, true); err != nil {
 		return nil, protocol.OpenResult{}, err
 	}
-	d.waitSSEReady(ctx, 2*time.Second)
+	d.ensureSSE()
+	if err := d.waitSSEReady(ctx); err != nil {
+		return nil, protocol.OpenResult{}, err
+	}
 
 	var sess ocSessionInfo
 	if opts.NativeID == "" {
 		agent := cmp.Or(strings.TrimSpace(opts.AgentPreset), "build")
 		if opts.AgentPreset == "" && opts.Plan != nil && *opts.Plan {
 			agent = "plan"
+		}
+		if err := d.validateModes(ctx, opts.Cwd, capri.ModePatch{Permission: opts.Permission, AgentPreset: opts.AgentPreset}); err != nil {
+			return nil, protocol.OpenResult{}, err
 		}
 		payload := object{
 			"location": ocLocation{Directory: opts.Cwd},
@@ -194,9 +201,6 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, sink proto
 	}
 
 	p := newPeer(d, opts.ID, opts.Cwd, sess, sink)
-	if opts.NativeID == "" && opts.Permission != "" {
-		p.permission = opts.Permission
-	}
 
 	d.peersMu.Lock()
 	if d.peers == nil {
@@ -216,9 +220,12 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, sink proto
 		if opts.Model != "" {
 			wantModel := opts.Model
 			wantEffort := opts.Effort
-			if p.model != wantModel || (wantEffort != "" && p.effort != wantEffort) {
+			p.mu.Lock()
+			change := p.model != wantModel || (wantEffort != "" && p.effort != wantEffort)
+			p.mu.Unlock()
+			if change {
 				if err := p.SetModel(ctx, wantModel, wantEffort); err != nil {
-					d.removePeer(p)
+					p.Close()
 					return nil, protocol.OpenResult{}, err
 				}
 			}
@@ -232,12 +239,14 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, sink proto
 	go p.seedBackgroundTasks()
 	go p.seedInbox()
 
+	p.mu.Lock()
 	result := protocol.OpenResult{
 		NativeID:   p.id,
 		Model:      p.model,
 		Effort:     p.effort,
-		WindowSize: p.windowFor(p.model),
+		WindowSize: p.windows[p.model],
 	}
+	p.mu.Unlock()
 	return p, result, nil
 }
 

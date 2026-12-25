@@ -38,8 +38,8 @@ func (d *Driver) notifyArchive(nativeID string) {
 		return
 	}
 	d.archiveMu.Lock()
+	defer d.archiveMu.Unlock()
 	ch := d.archiveCh
-	d.archiveMu.Unlock()
 	if ch == nil {
 		return
 	}

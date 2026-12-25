@@ -95,6 +95,10 @@ func (current *session) noteDrained(rows []queueEntry) {
 }
 
 func (current *session) drain(event protocol.Event) {
+	if event.Type == protocol.SteerDrained && event.Submission != nil {
+		current.settleSteer(event.Submission.ID)
+		return
+	}
 	if !current.hosted || current.settling || current.clearing || event.Drained <= 0 {
 		return
 	}
@@ -116,8 +120,9 @@ func (current *session) drain(event protocol.Event) {
 	current.queueChanged()
 }
 
-func (current *session) cancelSteer(id string) {
-	if !current.hosted || current.clearing || current.settling || id == "" {
+// An explicit prompt ID is authoritative even during a concurrent native clear.
+func (current *session) settleSteer(id string) {
+	if !current.hosted || id == "" {
 		return
 	}
 	index := slices.IndexFunc(current.queue, func(row queueEntry) bool {
@@ -140,7 +145,9 @@ func (current *session) dequeue(event protocol.Event) {
 		// blocks are authoritative, never borrow a subsequent row's images.
 		current.flush()
 		next := protocol.Prompt{ID: uniqueID("steer"), Behavior: capri.Steer}
-		if len(current.drainedInputs) > 0 {
+		if event.Submission != nil {
+			next = *event.Submission
+		} else if len(current.drainedInputs) > 0 {
 			next = current.drainedInputs[0]
 			current.drainedInputs = current.drainedInputs[1:]
 		} else if current.submittedCount() > 0 {

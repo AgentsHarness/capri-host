@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -185,7 +186,7 @@ func serveRPC(kind string, resume bool) {
 			if kind == "agy" && os.Getenv("CAPRI_TEST_AGY_MULTI") == "1" {
 				if frame["method"] == "session/new" {
 					agyNextSeq++
-					sid = "multi-" + strconv.Itoa(agyNextSeq)
+					sid = fmt.Sprintf("00000000-0000-0000-0000-%012d", agyNextSeq)
 				} else if reqID, _ := params["sessionId"].(string); reqID != "" {
 					sid = reqID
 				}

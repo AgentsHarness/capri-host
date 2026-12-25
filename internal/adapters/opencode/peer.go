@@ -24,12 +24,6 @@ type pendingToolMeta struct {
 	shellID string
 }
 
-type steerEntry struct {
-	inboxID  string
-	promptID string
-	blocks   []capri.ContentBlock
-}
-
 type compactOutcome struct {
 	text         string
 	tokensBefore int64
@@ -46,33 +40,44 @@ type peer struct {
 	done     chan struct{}
 	closed   bool
 
-	mu          sync.Mutex
-	model       string
-	effort      string
-	agent       string
-	permission  string
-	customRules []ocPermissionRule
-	windows     map[string]int64
-	commands    []string
-	retrying    bool
-	turnID           string
+	// Serialize native events with HTTP acknowledgements. Never hold eventMu across I/O.
+	eventMu         sync.Mutex
+	turnID          string
+	posted          chan struct{}
+	early           []ocEvent
+	deleting        string
+	deleteCancelled bool
+	lastSeq         *int64
+	recovery        *streamRecovery
+	dialogs         map[string]bool
+
+	mu               sync.Mutex
+	model            string
+	effort           string
+	agent            string
+	permission       string
+	customRules      []ocPermissionRule
+	windows          map[string]int64
+	commands         []string
+	retrying         bool
 	stepStartMs      int64
 	stepFirstTokenMs int64
 	stepStreamedMs   int64
 	stepModel        string
-	thoughts        map[string]protocol.ThoughtSpan
-	tools           map[string]*pendingToolMeta
-	steers          []steerEntry
-	ownPromptIDs    map[string]bool
-	inbox           []ocInboxItem
-	shellCancel     context.CancelFunc
-	shellTurn   string
-	compactCh       chan compactOutcome
-	subagents       map[string]capri.ActivitySubagent
-	bgTasks         map[string]capri.ActivityTask
-	sessionCost     float64
-	sessionTokens   ocTokens
-	hasSessionUsage bool
+	thoughts         map[string]protocol.ThoughtSpan
+	tools            map[string]*pendingToolMeta
+	steers           []steerEntry
+	ownPromptIDs     map[string]bool
+	inbox            []ocInboxItem
+	inboxRevision    uint64
+	shellCancel      context.CancelFunc
+	shellTurn        string
+	compactCh        chan compactOutcome
+	subagents        map[string]capri.ActivitySubagent
+	bgTasks          map[string]capri.ActivityTask
+	sessionCost      float64
+	sessionTokens    ocTokens
+	hasSessionUsage  bool
 }
 
 func newPeer(d *Driver, publicID, cwd string, sess ocSessionInfo, sink protocol.Sink) *peer {
@@ -129,6 +134,11 @@ func (p *peer) Close() {
 		cancel()
 	}
 	p.driver.removePeer(p)
+	p.eventMu.Lock()
+	if p.recovery != nil {
+		p.recovery.cancel()
+	}
+	p.eventMu.Unlock()
 }
 
 func promptParts(blocks []capri.ContentBlock) (text string, files []object) {
@@ -193,43 +203,10 @@ func (p *peer) Start(ctx context.Context, prompt protocol.Prompt) error {
 			if len(files) > 0 {
 				body["files"] = files
 			}
-			p.mu.Lock()
-			p.turnID = prompt.ID
-			p.mu.Unlock()
-			return mapAPIError(p.driver.doJSON(ctx, true, http.MethodPost, "/api/session/"+url.PathEscape(p.id)+"/command", body, nil))
+			return p.submitPrompt(ctx, prompt, "command", body)
 		}
 	}
-	body := object{"text": text}
-	msgID := opencodeMessageID(prompt.ID)
-	if msgID != "" {
-		body["id"] = msgID
-	}
-	if len(files) > 0 {
-		body["files"] = files
-	}
-	p.mu.Lock()
-	p.turnID = prompt.ID
-	if msgID != "" {
-		p.ownPromptIDs[msgID] = true
-	}
-	p.mu.Unlock()
-	var inbox struct {
-		ID string `json:"id"`
-	}
-	if err := p.driver.postData(ctx, "/api/session/"+url.PathEscape(p.id)+"/prompt", body, &inbox); err != nil {
-		if msgID != "" {
-			p.mu.Lock()
-			delete(p.ownPromptIDs, msgID)
-			p.mu.Unlock()
-		}
-		return mapAPIError(err)
-	}
-	if inbox.ID != "" {
-		p.mu.Lock()
-		p.ownPromptIDs[inbox.ID] = true
-		p.mu.Unlock()
-	}
-	return nil
+	return p.sendPrompt(ctx, prompt, false)
 }
 
 func (p *peer) startShell(ctx context.Context, turnID, command string) error {
@@ -297,117 +274,6 @@ func (p *peer) Cancel(ctx context.Context) error {
 		shellCancel()
 	}
 	return mapAPIError(p.driver.doJSON(ctx, true, http.MethodPost, "/api/session/"+url.PathEscape(p.id)+"/interrupt", object{}, nil))
-}
-
-func (p *peer) Steer(ctx context.Context, prompt protocol.Prompt) (bool, error) {
-	text, files := promptParts(prompt.Blocks)
-	body := object{"text": text, "delivery": "steer"}
-	msgID := opencodeMessageID(prompt.ID)
-	if msgID != "" {
-		body["id"] = msgID
-	}
-	if len(files) > 0 {
-		body["files"] = files
-	}
-	if msgID != "" {
-		p.mu.Lock()
-		p.ownPromptIDs[msgID] = true
-		p.mu.Unlock()
-	}
-	var inbox struct {
-		ID string `json:"id"`
-	}
-	if err := p.driver.postData(ctx, "/api/session/"+url.PathEscape(p.id)+"/prompt", body, &inbox); err != nil {
-		if msgID != "" {
-			p.mu.Lock()
-			delete(p.ownPromptIDs, msgID)
-			p.mu.Unlock()
-		}
-		return false, mapAPIError(err)
-	}
-	if inbox.ID == "" {
-		if msgID != "" {
-			p.mu.Lock()
-			delete(p.ownPromptIDs, msgID)
-			p.mu.Unlock()
-		}
-		return false, protocol.ErrConflict
-	}
-	p.mu.Lock()
-	p.steers = append(p.steers, steerEntry{inboxID: inbox.ID, promptID: prompt.ID, blocks: slices.Clone(prompt.Blocks)})
-	if msgID != "" {
-		delete(p.ownPromptIDs, msgID)
-	}
-	delete(p.ownPromptIDs, inbox.ID)
-	var snapshot []protocol.InboxItem
-	if slices.ContainsFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == inbox.ID }) {
-		snapshot = p.snapshotInboxLocked()
-	}
-	p.mu.Unlock()
-	if snapshot != nil {
-		p.emitInbox(snapshot)
-	}
-	return true, nil
-}
-
-func (p *peer) ClearQueue(ctx context.Context) (int, error) {
-	p.mu.Lock()
-	tracked := slices.Clone(p.steers)
-	p.mu.Unlock()
-	if len(tracked) == 0 {
-		return 0, nil
-	}
-	var items []struct {
-		ID string `json:"id"`
-	}
-	if err := p.driver.getData(ctx, true, "/api/session/"+url.PathEscape(p.id)+"/inbox", &items); err != nil {
-		return 0, mapAPIError(err)
-	}
-	present := make(map[string]bool, len(items))
-	for _, item := range items {
-		if item.ID != "" {
-			present[item.ID] = true
-		}
-	}
-	removed := 0
-	deleted := make(map[string]bool)
-	failed := make(map[string]bool)
-	for _, entry := range tracked {
-		if !present[entry.inboxID] {
-			deleted[entry.inboxID] = true
-			continue
-		}
-		if err := p.driver.doJSON(ctx, true, http.MethodDelete, "/api/session/"+url.PathEscape(p.id)+"/inbox/"+url.PathEscape(entry.inboxID), nil, nil); err != nil {
-			var ae *apiError
-			if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
-				deleted[entry.inboxID] = true
-				continue
-			}
-			failed[entry.inboxID] = true
-			continue
-		}
-		deleted[entry.inboxID] = true
-		removed++
-	}
-	var remaining []steerEntry
-	for _, entry := range tracked {
-		if failed[entry.inboxID] && !deleted[entry.inboxID] {
-			remaining = append(remaining, entry)
-		}
-	}
-	p.mu.Lock()
-	p.steers = remaining
-	var kept []ocInboxItem
-	for _, it := range p.inbox {
-		if !deleted[it.ID] {
-			kept = append(kept, it)
-		}
-	}
-	p.inbox = kept
-	snapshot := p.snapshotInboxLocked()
-	p.mu.Unlock()
-	p.emitInbox(snapshot)
-	return removed, nil
 }
 
 func (p *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
@@ -640,44 +506,6 @@ func (d *Driver) routeEvent(ev ocEvent) {
 	}
 }
 
-func (p *peer) snapshotInboxLocked() []protocol.InboxItem {
-	out := make([]protocol.InboxItem, 0, len(p.inbox))
-	for _, item := range p.inbox {
-		promptID := ""
-		for _, entry := range p.steers {
-			if entry.inboxID == item.ID {
-				promptID = entry.promptID
-				break
-			}
-		}
-		out = append(out, item.toProtocol(promptID))
-	}
-	return out
-}
-
-func (p *peer) emitInbox(items []protocol.InboxItem) {
-	if items == nil {
-		items = []protocol.InboxItem{}
-	}
-	p.emit(protocol.Event{Type: protocol.InboxUpdated, InboxItems: items})
-}
-
-func (p *peer) seedInbox() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var items []ocInboxItem
-	if err := p.driver.getData(ctx, false, "/api/session/"+url.PathEscape(p.id)+"/inbox", &items); err != nil {
-		return
-	}
-	p.mu.Lock()
-	p.inbox = items
-	snapshot := p.snapshotInboxLocked()
-	p.mu.Unlock()
-	if len(snapshot) > 0 {
-		p.emitInbox(snapshot)
-	}
-}
-
 func (p *peer) seedBackgroundTasks() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -731,7 +559,7 @@ func (p *peer) ensureStreamStartLocked(stamp int64) int64 {
 	return p.stepFirstTokenMs
 }
 
-func (p *peer) handleEvent(ev ocEvent) {
+func (p *peer) applyEvent(ev ocEvent) {
 	switch ev.Type {
 	case "session.step.started":
 		var data struct {
@@ -1189,155 +1017,11 @@ func (p *peer) handleEvent(ev ocEvent) {
 			p.emit(protocol.Event{Type: protocol.CompactFailed, Text: msg, Compaction: &protocol.Compaction{Reason: "auto"}})
 		}
 
-	case "session.inbox.enqueued":
-		var data struct {
-			InboxID string `json:"inboxID"`
-			Item    struct {
-				Type     string          `json:"type"`
-				Delivery string          `json:"delivery"`
-				Payload  json.RawMessage `json:"payload"`
-			} `json:"item"`
-		}
-		if json.Unmarshal(ev.Data, &data) != nil || data.InboxID == "" {
-			return
-		}
-		entry := ocInboxItem{
-			ID:        data.InboxID,
-			SessionID: p.id,
-			Type:      data.Item.Type,
-			Delivery:  data.Item.Delivery,
-			Payload:   data.Item.Payload,
-		}
-		entry.Time.Created = ev.Created
-		p.mu.Lock()
-		if idx := slices.IndexFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == data.InboxID }); idx >= 0 {
-			p.inbox[idx] = entry
-		} else {
-			p.inbox = append(p.inbox, entry)
-		}
-		snapshot := p.snapshotInboxLocked()
-		p.mu.Unlock()
-		p.emitInbox(snapshot)
+	case "session.inbox.enqueued", "session.inbox.delivery.changed", "session.inbox.cancelled", "session.inbox.delivered":
+		p.handleInboxEvent(ev)
 
-	case "session.inbox.delivery.changed":
-		var data struct {
-			InboxID  string `json:"inboxID"`
-			Delivery string `json:"delivery"`
-		}
-		if json.Unmarshal(ev.Data, &data) != nil || data.InboxID == "" {
-			return
-		}
-		var cancelled *steerEntry
-		p.mu.Lock()
-		if idx := slices.IndexFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == data.InboxID }); idx >= 0 {
-			p.inbox[idx].Delivery = data.Delivery
-		}
-		if data.Delivery == "queue" {
-			if idx := slices.IndexFunc(p.steers, func(e steerEntry) bool { return e.inboxID == data.InboxID }); idx >= 0 {
-				entry := p.steers[idx]
-				cancelled = &entry
-				p.steers = slices.Delete(p.steers, idx, idx+1)
-			}
-		}
-		snapshot := p.snapshotInboxLocked()
-		p.mu.Unlock()
-		if cancelled != nil && cancelled.promptID != "" {
-			p.emit(protocol.Event{Type: protocol.SteerCancelled, TurnID: cancelled.promptID})
-		}
-		p.emitInbox(snapshot)
-
-	case "session.inbox.cancelled":
-		var data struct {
-			InboxID string `json:"inboxID"`
-		}
-		if json.Unmarshal(ev.Data, &data) != nil || data.InboxID == "" {
-			return
-		}
-		var cancelled *steerEntry
-		p.mu.Lock()
-		if idx := slices.IndexFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == data.InboxID }); idx >= 0 {
-			p.inbox = slices.Delete(p.inbox, idx, idx+1)
-		}
-		delete(p.ownPromptIDs, data.InboxID)
-		if idx := slices.IndexFunc(p.steers, func(e steerEntry) bool { return e.inboxID == data.InboxID }); idx >= 0 {
-			entry := p.steers[idx]
-			cancelled = &entry
-			p.steers = slices.Delete(p.steers, idx, idx+1)
-		}
-		snapshot := p.snapshotInboxLocked()
-		p.mu.Unlock()
-		if cancelled != nil && cancelled.promptID != "" {
-			p.emit(protocol.Event{Type: protocol.SteerCancelled, TurnID: cancelled.promptID})
-		}
-		p.emitInbox(snapshot)
-
-	case "session.inbox.delivered":
-		var data struct {
-			InboxID string `json:"inboxID"`
-		}
-		if json.Unmarshal(ev.Data, &data) != nil || data.InboxID == "" {
-			return
-		}
-		var popped *ocInboxItem
-		var delivered *steerEntry
-		var own bool
-		p.mu.Lock()
-		if idx := slices.IndexFunc(p.inbox, func(it ocInboxItem) bool { return it.ID == data.InboxID }); idx >= 0 {
-			item := p.inbox[idx]
-			popped = &item
-			p.inbox = slices.Delete(p.inbox, idx, idx+1)
-		}
-		if idx := slices.IndexFunc(p.steers, func(e steerEntry) bool { return e.inboxID == data.InboxID }); idx >= 0 {
-			entry := p.steers[idx]
-			delivered = &entry
-			p.steers = slices.Delete(p.steers, idx, idx+1)
-		} else if p.ownPromptIDs[data.InboxID] {
-			own = true
-			delete(p.ownPromptIDs, data.InboxID)
-		}
-		snapshot := p.snapshotInboxLocked()
-		p.mu.Unlock()
-		p.emitInbox(snapshot)
-		if delivered != nil {
-			p.emit(protocol.Event{Type: protocol.SteerDrained, Drained: 1})
-			p.emit(protocol.Event{Type: protocol.Dequeue, Steered: delivered.blocks})
-		} else if !own && popped != nil && popped.Type == "user" {
-			_, _, blocks := popped.extractUser()
-			if len(blocks) > 0 {
-				p.emit(protocol.Event{
-					Type: protocol.NativeInput,
-					Submission: &protocol.Prompt{
-						ID:       data.InboxID,
-						Behavior: capri.Steer,
-						Blocks:   blocks,
-					},
-				})
-			}
-		}
-
-	case "session.execution.succeeded":
-		p.clearRetry()
-		p.emit(protocol.Event{Type: protocol.Done})
-
-	case "session.execution.failed":
-		var data struct {
-			Error ocStructuredError `json:"error"`
-		}
-		_ = json.Unmarshal(ev.Data, &data)
-		p.clearRetry()
-		p.emit(protocol.Event{Type: protocol.Failed, Text: cmp.Or(data.Error.Message, "OpenCode 执行失败")})
-
-	case "session.execution.interrupted":
-		var data struct {
-			Reason string `json:"reason"`
-		}
-		_ = json.Unmarshal(ev.Data, &data)
-		p.clearRetry()
-		if data.Reason == "user" || data.Reason == "" {
-			p.emit(protocol.Event{Type: protocol.Cancelled})
-		} else {
-			p.emit(protocol.Event{Type: protocol.Failed, Text: "会话已中断 (" + data.Reason + ")"})
-		}
+	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+		p.finishExecution(ev)
 
 	case "session.model.selected":
 		var data struct {
@@ -1416,8 +1100,8 @@ func (p *peer) handleEvent(ev ocEvent) {
 		var data struct {
 			RequestID string `json:"requestID"`
 		}
-		if json.Unmarshal(ev.Data, &data) == nil && data.RequestID != "" && p.sink.WithdrawInteraction != nil {
-			p.sink.WithdrawInteraction("perm:" + data.RequestID)
+		if json.Unmarshal(ev.Data, &data) == nil && data.RequestID != "" {
+			p.withdrawInteraction("perm:" + data.RequestID)
 		}
 
 	case "form.created":
@@ -1432,8 +1116,8 @@ func (p *peer) handleEvent(ev ocEvent) {
 		var data struct {
 			ID string `json:"id"`
 		}
-		if json.Unmarshal(ev.Data, &data) == nil && data.ID != "" && p.sink.WithdrawInteraction != nil {
-			p.sink.WithdrawInteraction("form:" + data.ID)
+		if json.Unmarshal(ev.Data, &data) == nil && data.ID != "" {
+			p.withdrawInteraction("form:" + data.ID)
 		}
 
 	case "session.shell.started":

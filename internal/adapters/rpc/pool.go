@@ -56,10 +56,14 @@ type peer struct {
 	effort        string
 	turn          string
 	permission    string
+	agentPreset   string
+	dshPlan       *bool
 	options       []any
 	agyEfforts    map[string]agyModelEfforts
 	agyContext    *capri.ContextUsage
 	agyWake       chan struct{}
+	agyCancel     context.CancelFunc
+	agyDone       chan struct{}
 	images        bool
 	tools         map[string]*pendingTool
 	dshBudget     *dshTurnBudget
@@ -95,6 +99,7 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		caps[capri.CatalogMcpManage] = true
 		caps[capri.CatalogPlugins] = true
 		caps[capri.CatalogPluginsManage] = true
+		caps[capri.CatalogPluginsToggle] = true
 		caps[capri.CatalogSkills] = true
 		caps[capri.CatalogHooks] = true
 		caps[capri.CatalogHooksManage] = true
@@ -252,13 +257,9 @@ func (driver *Driver) spawnInitialized(ctx context.Context, receive func(*stdio.
 
 func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sink protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
 	if driver.Kind == "agy" {
-		bin, env := driver.Bin, driver.Env
 		driver = driver.agyWorkspacePool(record.Cwd, record.AdditionalDirectories)
-		driver.start.Lock()
-		driver.Bin, driver.Env = bin, env
-	} else {
-		driver.start.Lock()
 	}
+	driver.start.Lock()
 	defer driver.start.Unlock()
 	if record.NativeID != "" {
 		driver.mu.RLock()
@@ -284,18 +285,17 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 			err = connection.openCodex(ctx, record.Cwd)
 		}
 	} else {
+		if driver.Kind == "agy" && record.NativeID != "" {
+			// Only ACP replies can confirm that a saved selection was restored.
+			connection.model, connection.effort = "", ""
+		}
 		err = connection.openACP(ctx, record)
 		openedACP = err == nil
 		if err == nil && driver.Kind == "agy" && (record.Permission != "" || record.Plan != nil) {
 			_, err = connection.agyModes(ctx, capri.ModePatch{Permission: record.Permission, Plan: record.Plan})
 		}
-		if err == nil && driver.Kind == "agy" && record.NativeID != "" && record.Model != "" {
-			connection.mu.Lock()
-			needModel := record.Model != connection.model || (record.Effort != "" && record.Effort != connection.effort)
-			connection.mu.Unlock()
-			if needModel {
-				_ = connection.setACPModel(ctx, record.Model, record.Effort)
-			}
+		if err == nil && driver.Kind == "agy" && record.NativeID != "" && record.Model != "" && !record.SelectingModel {
+			err = connection.restoreAGYModel(ctx, record.Model, record.Effort)
 		}
 	}
 	if err == nil && (connection.id == "" || record.NativeID != "" && record.NativeID != connection.id) {
@@ -317,15 +317,19 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 		}
 		return nil, protocol.OpenResult{}, err
 	}
+	// start serializes registration and Close. Check ownership before starting a watcher.
+	driver.mu.RLock()
+	duplicate := driver.peers[connection.id] != nil
+	driver.mu.RUnlock()
+	if duplicate {
+		return nil, protocol.OpenResult{}, errors.New("原生会话已打开")
+	}
 	if driver.Kind == "agy" && agyConversationID.MatchString(connection.id) && sink.Emit != nil {
 		connection.startAGYActivity(ctx, record.NativeID != "")
 	}
 	result := protocol.OpenResult{NativeID: connection.id, Model: connection.model, Effort: connection.effort, Fast: connection.codex.fast}
 	driver.mu.Lock()
 	defer driver.mu.Unlock()
-	if driver.peers[connection.id] != nil {
-		return nil, protocol.OpenResult{}, errors.New("原生会话已打开")
-	}
 	driver.peers[connection.id] = connection
 	connection.scheduled.Store(driver.scheduler.targets[connection.id])
 	return connection, result, nil
@@ -425,6 +429,9 @@ func (connection *peer) Close() {
 	}
 	delete(driver.peers, connection.id)
 	driver.mu.Unlock()
+	if connection.agyCancel != nil {
+		connection.agyCancel()
+	}
 	driver.agyCommands.delete(connection.id)
 	connection.mu.Lock()
 	if cancel := connection.codex.cancelSample; cancel != nil {

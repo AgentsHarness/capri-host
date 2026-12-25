@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -83,7 +82,7 @@ func (d *Driver) httpClient() *http.Client {
 	d.clientOnce.Do(func() {
 		d.restClient = &http.Client{
 			Transport: &http.Transport{
-				DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 				MaxIdleConnsPerHost: 16,
 				IdleConnTimeout:     60 * time.Second,
 			},
@@ -436,7 +435,7 @@ func (d *Driver) postData(ctx context.Context, path string, body any, out any) e
 }
 
 // ensureSSE starts a single background SSE reader for the driver if not already running.
-func (d *Driver) ensureSSE(ctx context.Context) {
+func (d *Driver) ensureSSE() {
 	d.sseMu.Lock()
 	defer d.sseMu.Unlock()
 	if d.sseRunning || d.archiveClosed.Load() {
@@ -445,37 +444,48 @@ func (d *Driver) ensureSSE(ctx context.Context) {
 	sseCtx, cancel := context.WithCancel(context.Background())
 	d.sseCancel = cancel
 	d.sseRunning = true
+	d.sseReady = make(chan struct{})
 	go d.runSSE(sseCtx)
-	_ = ctx
 }
 
 func (d *Driver) stopSSE() {
 	d.sseMu.Lock()
-	cancel := d.sseCancel
+	if d.sseCancel != nil {
+		d.sseCancel()
+	}
 	d.sseCancel = nil
 	d.sseRunning = false
 	d.sseMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
 }
 
 func (d *Driver) runSSE(ctx context.Context) {
-	defer func() {
-		d.sseMu.Lock()
-		d.sseRunning = false
-		d.sseMu.Unlock()
-	}()
 	backoff := 200 * time.Millisecond
-	for {
+	for ctx.Err() == nil {
+		connected := false
+		_ = d.readEvents(ctx, "/api/event", func() {
+			connected = true
+			for _, p := range d.snapshotPeers() {
+				p.recoverStream(ctx)
+			}
+			d.sseMu.Lock()
+			if ctx.Err() == nil {
+				close(d.sseReady)
+			}
+			d.sseMu.Unlock()
+		}, d.routeEvent)
 		if ctx.Err() != nil {
 			return
 		}
-		err := d.consumeSSE(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil {
+		if connected {
+			d.sseMu.Lock()
+			if ctx.Err() != nil {
+				d.sseMu.Unlock()
+				return
+			}
+			ready := make(chan struct{})
+			d.sseReady = ready
+			d.sseMu.Unlock()
+			go d.checkOutage(ctx, ready)
 			backoff = 200 * time.Millisecond
 		}
 		select {
@@ -483,18 +493,50 @@ func (d *Driver) runSSE(ctx context.Context) {
 			return
 		case <-time.After(backoff):
 		}
-		if backoff < 5*time.Second {
-			backoff = min(backoff*2, 5*time.Second)
+		backoff = min(backoff*2, 5*time.Second)
+	}
+}
+
+func (d *Driver) checkOutage(ctx context.Context, ready <-chan struct{}) {
+	select {
+	case <-ctx.Done():
+	case <-ready:
+	case <-time.After(30 * time.Second):
+		for _, p := range d.snapshotPeers() {
+			p.eventMu.Lock()
+			select {
+			case <-ready:
+			default:
+				p.endExecution(*disconnectedEvent())
+			}
+			p.eventMu.Unlock()
 		}
 	}
 }
 
-func (d *Driver) consumeSSE(ctx context.Context) error {
+func (d *Driver) waitSSEReady(ctx context.Context) error {
+	d.sseMu.Lock()
+	ready := d.sseReady
+	d.sseMu.Unlock()
+	if ready == nil {
+		return nil
+	}
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(5 * time.Second):
+		return errors.New("OpenCode 事件流连接超时")
+	}
+}
+
+func (d *Driver) readEvents(ctx context.Context, path string, onConnect func(), handle func(ocEvent)) error {
 	ep, err := d.endpoint(ctx, false)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.url+"/api/event", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.url+path, nil)
 	if err != nil {
 		return err
 	}
@@ -510,21 +552,25 @@ func (d *Driver) consumeSSE(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return &apiError{Status: resp.StatusCode}
 	}
-	d.signalSSEReady()
-
+	if onConnect != nil {
+		onConnect()
+	}
 	reader := bufio.NewReaderSize(resp.Body, 64<<10)
 	var dataBuf strings.Builder
-	var wg sync.WaitGroup
-	_ = wg
+	dispatch := func() {
+		var ev ocEvent
+		if json.Unmarshal([]byte(dataBuf.String()), &ev) == nil && ev.Type != "" && ev.Type != "server.connected" {
+			handle(ev)
+		}
+		dataBuf.Reset()
+	}
 	for {
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
 			trimmed := strings.TrimRight(line, "\r\n")
 			if trimmed == "" {
 				if dataBuf.Len() > 0 {
-					payload := dataBuf.String()
-					dataBuf.Reset()
-					d.dispatchRawEvent(payload)
+					dispatch()
 				}
 			} else if after, ok := strings.CutPrefix(trimmed, "data:"); ok {
 				if dataBuf.Len() > 0 {
@@ -535,50 +581,12 @@ func (d *Driver) consumeSSE(ctx context.Context) error {
 		}
 		if err != nil {
 			if dataBuf.Len() > 0 {
-				d.dispatchRawEvent(dataBuf.String())
+				dispatch()
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
 			}
 			return err
 		}
 	}
-}
-
-func (d *Driver) signalSSEReady() {
-	d.sseReadyMu.Lock()
-	if d.sseReady != nil {
-		select {
-		case <-d.sseReady:
-		default:
-			close(d.sseReady)
-		}
-	}
-	d.sseReadyMu.Unlock()
-}
-
-func (d *Driver) waitSSEReady(ctx context.Context, timeout time.Duration) {
-	d.sseReadyMu.Lock()
-	if d.sseReady == nil {
-		d.sseReady = make(chan struct{})
-	}
-	ch := d.sseReady
-	d.sseReadyMu.Unlock()
-	d.ensureSSE(ctx)
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-ch:
-	case <-timer.C:
-	case <-ctx.Done():
-	}
-}
-
-func (d *Driver) dispatchRawEvent(payload string) {
-	var ev ocEvent
-	if json.Unmarshal([]byte(payload), &ev) != nil || ev.Type == "" {
-		return
-	}
-	if ev.Type == "server.connected" {
-		d.signalSSEReady()
-		return
-	}
-	d.routeEvent(ev)
 }

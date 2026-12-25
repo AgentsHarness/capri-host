@@ -99,7 +99,7 @@ func (manager *Manager) SelectModel(ctx context.Context, choice capri.SetModelRe
 	if err := owner.restoreForWrite(ctx); err != nil {
 		return result, err
 	}
-	peer, release, err := owner.acquire(ctx)
+	peer, release, err := owner.acquireWith(ctx, openIntent{selectingModel: true})
 	if err != nil {
 		return result, err
 	}

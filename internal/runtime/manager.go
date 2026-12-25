@@ -383,7 +383,7 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	current := manager.newSession(record)
 	current.op.Lock()
 	defer current.endOp()
-	if err := current.openWithPreset(ctx, preset); err != nil {
+	if err := current.openWith(ctx, openIntent{agentPreset: preset}); err != nil {
 		return "", result, err
 	}
 	if cfg.RuntimeMode != nil && record.Permission == "" {
@@ -593,7 +593,18 @@ func (current *session) LoadSession(ctx context.Context, id, cwd string, _ ...ma
 	} else if current.record.Model != "" {
 		result["models"] = map[string]any{"currentModelId": current.record.Model, "reasoningEffort": current.record.Effort}
 	}
-	if mode.Permission != "" {
+	if mode.Permission != "" || mode.AgentPreset != "" {
+		if restored := current.restoredModeLocked(); restored != nil {
+			if mode.Permission == "" {
+				mode.Permission = restored.Permission
+			}
+			if mode.Plan == nil {
+				mode.Plan = restored.Plan
+			}
+			if mode.AgentPreset == "" {
+				mode.AgentPreset = restored.AgentPreset
+			}
+		}
 		result["modes"] = &mode
 	} else if restored := current.restoredModeLocked(); restored != nil {
 		result["modes"] = restored

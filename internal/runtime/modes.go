@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ func (current *session) restoredModeLocked() *capri.ModePatch {
 		return nil
 	}
 	mode := provider.RestoredMode(capri.ModePatch{Permission: current.record.Permission, Plan: current.record.Plan, AgentPreset: current.record.AgentPreset})
-	if mode.Permission == "" {
+	if mode.Permission == "" && mode.AgentPreset == "" {
 		return nil
 	}
 	return &mode
@@ -124,7 +125,11 @@ func (current *session) applyModes(ctx context.Context, peer protocol.Peer, patc
 	}
 	state, err := readModes(ctx, peer, patch, live)
 	if err != nil {
-		return capri.RuntimeModes{}, err
+		var partial *protocol.ModeWriteError
+		if !errors.As(err, &partial) {
+			return capri.RuntimeModes{}, err
+		}
+		state = partial.State
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
@@ -135,7 +140,7 @@ func (current *session) applyModes(ctx context.Context, peer protocol.Peer, patc
 		oldPermission, oldPlan, oldPreset := current.record.Permission, current.record.Plan, current.record.AgentPreset
 		overrides := source.ModeOverrides()
 		current.record.Permission, current.record.Plan, current.record.AgentPreset = overrides.Permission, overrides.Plan, overrides.AgentPreset
-		if persist && (oldPermission != overrides.Permission || oldPlan != overrides.Plan || oldPreset != overrides.AgentPreset) {
+		if persist && (err != nil || oldPermission != overrides.Permission || oldPlan != overrides.Plan || oldPreset != overrides.AgentPreset) {
 			if err := current.saveLocked(); err != nil {
 				current.record.Permission, current.record.Plan, current.record.AgentPreset = oldPermission, oldPlan, oldPreset
 				detached := current.detachLocked("模式设置保存失败")
@@ -149,7 +154,7 @@ func (current *session) applyModes(ctx context.Context, peer protocol.Peer, patc
 	if persist {
 		current.publish(capri.Event{"type": "modes_update", "modes": state})
 	}
-	return state, nil
+	return state, err
 }
 
 func readModes(ctx context.Context, peer protocol.Peer, patch capri.ModePatch, live bool) (capri.RuntimeModes, error) {

@@ -45,7 +45,7 @@ func agyWorkspaceKey(cwd string, extra []string) string {
 }
 
 func (d *Driver) agyWorkspace(cwd string) *Driver {
-	return &Driver{Kind: d.Kind, Bin: d.Bin, Env: d.Env, startDir: filepath.Clean(cwd), agyCommands: newAGYCommands()}
+	return &Driver{Kind: d.Kind, Bin: d.Bin, Env: slices.Clone(d.Env), startDir: filepath.Clean(cwd), agyCommands: newAGYCommands()}
 }
 
 func (d *Driver) agyWorkspacePool(cwd string, extra []string) *Driver {
@@ -55,12 +55,31 @@ func (d *Driver) agyWorkspacePool(cwd string, extra []string) *Driver {
 	if d.agyPool == nil {
 		d.agyPool = make(map[string]*Driver)
 	}
-	if sub := d.agyPool[key]; sub != nil {
+	// Watchers read the process environment for their whole lifetime.
+	if sub := d.agyPool[key]; sub != nil && (sub.Bin == d.Bin && slices.Equal(sub.Env, d.Env) || !sub.unused()) {
 		return sub
 	}
 	sub := d.agyWorkspace(cwd)
 	d.agyPool[key] = sub
 	return sub
+}
+
+// During Open the peer has not been published to the ACP notification reader yet.
+func (p *peer) restoreAGYModel(ctx context.Context, model, effort string) error {
+	matches := func() bool {
+		return p.model == model && (effort == "" || p.effort == effort)
+	}
+	if matches() {
+		return nil
+	}
+	err := p.setACPModel(ctx, model, effort)
+	if err == nil && !matches() {
+		err = protocol.ErrConflict
+	}
+	if err != nil {
+		return fmt.Errorf("AGY 无法恢复模型 %q 和推理档位 %q：%w", model, effort, err)
+	}
+	return nil
 }
 
 func agyAuthRequired(err error) bool {

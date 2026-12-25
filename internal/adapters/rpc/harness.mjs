@@ -127,6 +127,13 @@ export async function apply(ctx) {
         const agentPreset = agent && ctx.get('agentPresets').composedPreset(agent.ctx)
         frame.result._meta = { ...frame.result._meta, agentPreset }
       }
+    } else if (!frame.method && !frame.error && attaching.has(frame.id)) {
+      const id = attaching.get(frame.id) ?? frame.result?.sessionId
+      const agent = id && ctx.agents.get(id)
+      const agentPreset = agent && ctx.get('agentPresets').composedPreset(agent.ctx)
+      if (agentPreset && frame.result) {
+        frame.result._meta = { ...frame.result._meta, agentPreset }
+      }
     }
     const projected = projectAssistant(describeApproval(frame))
     if (projected) await send(projected)
