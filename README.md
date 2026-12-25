@@ -145,4 +145,4 @@ go build -o capri-host ./cmd/capri-host
 
 [提交问题](https://github.com/AgentsHarness/capri-host/issues) 时请附操作系统、Host 与 Agent 版本、连接模式和复现步骤。分享日志前移除令牌、配对码及敏感路径。
 
-[AgentsHarness](https://github.com/AgentsHarness) · [Capri FE](https://github.com/AgentsHarness/capri-fe) · [Capri Hub](https://github.com/AgentsHarness/capri-hub) · [Linux.do](https://linux.do) · [MIT 许可](LICENSE)
+[AgentsHarness](https://github.com/AgentsHarness) · [Capri FE](https://github.com/AgentsHarness/capri-fe) · [Capri Hub](https://github.com/AgentsHarness/capri-hub) · [Linux.do](https://linux.do) · [MITNC-1.0 许可](LICENSE)
