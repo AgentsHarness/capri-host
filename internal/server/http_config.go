@@ -65,7 +65,7 @@ func (s *Server) writeHostConfig(w http.ResponseWriter, cfgFile config.File) {
 	resp.OK = true
 	resp.CapabilityVersion = capri.CapabilityVersion
 	resp.Running.InstanceID = hostInstanceID
-	for _, key := range []string{"CAPRI_DEFAULT_RUNTIME", "GROK_BIN", "PI_BIN", "CAPRI_PI_SESSIONS_DIR", "CAPRI_PI_APPROVAL_EXTENSION", "CAPRI_AGY_BIN", "CAPRI_CODEX_BIN", "CAPRI_DSH_BIN"} {
+	for _, key := range []string{"CAPRI_DEFAULT_RUNTIME", "GROK_BIN", "PI_BIN", "CAPRI_PI_SESSIONS_DIR", "CAPRI_PI_APPROVAL_EXTENSION", "CAPRI_AGY_BIN", "CAPRI_CODEX_BIN", "CAPRI_DSH_BIN", "CAPRI_OPENCODE_BIN"} {
 		if os.Getenv(key) != "" {
 			resp.RuntimeEnv = append(resp.RuntimeEnv, key)
 		}

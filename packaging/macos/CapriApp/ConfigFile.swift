@@ -18,6 +18,7 @@ struct ConfigFile: Codable, Equatable {
     var agyBin: String?
     var codexBin: String?
     var dshBin: String?
+    var openCodeBin: String?
     /// 后端专用：传给 grok agent 子进程的额外环境变量。
     var agentEnv: [String: String]?
     /// 后端专用，设置界面不暴露：解码出来只为原样写回，不在 UI 里出现，
@@ -53,6 +54,7 @@ struct ConfigFile: Codable, Equatable {
         case agyBin = "agy_bin"
         case codexBin = "codex_bin"
         case dshBin = "dsh_bin"
+        case openCodeBin = "opencode_bin"
         case agentEnv = "agent_env"
         case hubQUICPin = "hub_quic_pin"
         case hubQUICHost = "hub_quic_host"

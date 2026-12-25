@@ -25,6 +25,7 @@ type Record struct {
 	Created      int64               `json:"created"`
 	Updated      int64               `json:"updated"`
 	Model        string              `json:"model,omitempty"`
+	AgentPreset  string              `json:"agentPreset,omitempty"`
 	Plan         *bool               `json:"plan,omitempty"`
 	Permission   string              `json:"permission,omitempty"`
 	Effort       string              `json:"effort,omitempty"`
@@ -78,7 +79,7 @@ func (r *Record) applyNative(title string, updated, size int64) {
 
 func (r Record) options() protocol.OpenOptions {
 	opts := protocol.OpenOptions{ID: r.ID, Cwd: r.Cwd, NativeID: r.NativeID, File: r.File,
-		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Permission: r.Permission, Plan: r.Plan}
+		RequireFile: r.Persisted, Model: r.Model, Effort: r.Effort, Fast: r.Fast, AgentPreset: r.AgentPreset, Permission: r.Permission, Plan: r.Plan}
 	if r.WorkspaceRoots != nil {
 		opts.AdditionalDirectories = append([]string(nil), r.AdditionalDirectories...)
 	}

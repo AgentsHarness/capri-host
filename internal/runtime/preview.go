@@ -171,8 +171,14 @@ func (manager *Manager) discoverModels(ctx context.Context, driver protocol.Driv
 	return catalog, err
 }
 
-func (manager *Manager) previewModes(ctx context.Context, driver protocol.Driver) (capri.RuntimeModes, error) {
-	modes, err := driver.(protocol.ModePreviewer).PreviewModes(ctx)
+func (manager *Manager) previewModes(ctx context.Context, driver protocol.Driver, cwd string) (capri.RuntimeModes, error) {
+	var modes capri.RuntimeModes
+	var err error
+	if p, ok := driver.(protocol.CwdModePreviewer); ok && cwd != "" {
+		modes, err = p.PreviewModesForCwd(ctx, cwd)
+	} else {
+		modes, err = driver.(protocol.ModePreviewer).PreviewModes(ctx)
+	}
 	if err != nil {
 		return modes, err
 	}
@@ -180,7 +186,8 @@ func (manager *Manager) previewModes(ctx context.Context, driver protocol.Driver
 	if len(data.Permissions) > 0 {
 		modes.Options = data.Permissions
 	}
-	if len(data.Presets) > 0 {
+	complete, ok := driver.(interface{ CompleteModePreview() bool })
+	if len(data.Presets) > 0 && (len(modes.AgentPresets) == 0 || !ok || !complete.CompleteModePreview()) {
 		modes.AgentPresets = data.Presets
 	}
 	for _, preset := range modes.AgentPresets {

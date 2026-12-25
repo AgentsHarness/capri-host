@@ -92,6 +92,22 @@ func nonToolDuration(start, end int64, tools []toolInterval) int64 {
 	return remaining
 }
 
+func asInt64(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	default:
+		return 0
+	}
+}
+
 // Basic counts and timings work for every adapter. A usage_update may
 // additionally contain a normalized per-call usage, independent of context.
 func (current *session) historyMetrics(ctx context.Context, from, to int64) (protocol.Metrics, error) {
@@ -103,6 +119,8 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 	starts := make(map[string]int64)
 	var tools []toolInterval
 	var turnOutput, timedOutput, durationMs int64
+	var genOutput, genDurationMs, apiOutput int64
+	var ttftSum, ttftCount int64
 	var partial bool
 	lastPrompt := ""
 	hasUser := false
@@ -111,8 +129,7 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 		params, _ := row["params"].(map[string]any)
 		update, _ := params["update"].(map[string]any)
 		meta, _ := params["_meta"].(map[string]any)
-		stamp, _ := meta["agentTimestampMs"].(float64)
-		ms := int64(stamp)
+		ms := asInt64(meta["agentTimestampMs"])
 		id, _ := update["toolCallId"].(string)
 		switch update["sessionUpdate"] {
 		case "user_message_chunk":
@@ -130,8 +147,7 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 			// Codex reports output (including reasoning) for model calls,
 			// but only reports elapsed time for the whole turn.
 			if hasUser && !partial && turnOutput > 0 && update["stop_reason"] != "incomplete" && len(starts) == 0 {
-				elapsed, _ := update["elapsed_ms"].(float64)
-				if dt := nonToolDuration(ms-int64(elapsed), ms, tools); dt > 0 {
+				if dt := nonToolDuration(ms-asInt64(update["elapsed_ms"]), ms, tools); dt > 0 {
 					timedOutput += turnOutput
 					durationMs += dt
 				}
@@ -168,14 +184,33 @@ func (current *session) historyMetrics(ctx context.Context, from, to int64) (pro
 				continue
 			}
 			turnOutput += usage.OutputTokens
+			if usage.GenDurationMs > 0 && usage.OutputTokens > 0 {
+				genOutput += usage.OutputTokens
+				genDurationMs += usage.GenDurationMs
+			}
+			if usage.APIDurationMs > 0 && usage.OutputTokens > 0 {
+				apiOutput += usage.OutputTokens
+			}
+			if usage.FirstTokenMs > 0 {
+				ttftSum += usage.FirstTokenMs
+				ttftCount++
+			}
 			model, _ := update["modelId"].(string)
 			m.Add(model, usage, ms/1000, !counted && hasUser)
 			counted = true
 		}
 	}
 	m.SetTotals(m.Report.Total)
-	if durationMs > 0 {
+	switch {
+	case genDurationMs > 0:
+		m.Stats.TokensPerSec = float64(genOutput) * 1000 / float64(genDurationMs)
+	case durationMs > 0:
 		m.Stats.TokensPerSec = float64(timedOutput) * 1000 / float64(durationMs)
+	case m.Stats.LLMDurationMs > 0 && apiOutput > 0:
+		m.Stats.TokensPerSec = float64(apiOutput) * 1000 / float64(m.Stats.LLMDurationMs)
+	}
+	if ttftCount > 0 {
+		m.Stats.FirstTokenAvgMs = ttftSum / ttftCount
 	}
 	return m, nil
 }
@@ -207,7 +242,7 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	if err != nil && reader == nil {
 		return m, record, err
 	}
-	if record.TimedTurns > 0 {
+	if m.Stats.FirstTokenAvgMs == 0 && record.TimedTurns > 0 {
 		m.Stats.FirstTokenAvgMs = record.FirstTokenMs / record.TimedTurns
 	}
 	// An external Pi process may have advanced the file since the last
@@ -322,7 +357,12 @@ func (current *session) SessionDetails(ctx context.Context, id string) (any, err
 		d.ConversationID = record.NativeID
 	}
 	if c := m.Stats.Context; c != nil {
-		d.Context = &capri.ContextDetail{Used: c.Used, Total: c.Size, TurnCount: m.Stats.Turns, ToolCallCount: m.Stats.Steps, MessageCount: m.Messages, CompactionCount: m.Compactions}
+		d.Context = &capri.ContextDetail{
+			Used: c.Used, Total: c.Size, TurnCount: m.Stats.Turns, ToolCallCount: m.Stats.Steps,
+			MessageCount: m.Messages, CompactionCount: m.Compactions,
+			AutoCompactThresholdPercent: m.AutoCompactThresholdPercent,
+			UsageCategories:             m.UsageCategories,
+		}
 		if c.Used != nil && c.Size > 0 {
 			free := max(0, c.Size-*c.Used)
 			pct := min(100, float64(*c.Used)*100/float64(c.Size))

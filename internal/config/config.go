@@ -29,6 +29,7 @@ type Config struct {
 	AGYBin              string
 	CodexBin            string
 	DSHBin              string
+	OpenCodeBin         string
 	// Hub relay mode: set HUB_URL to pair with capri-hub and serve
 	// requests through it (hub is the browser-facing endpoint).
 	HubURL      string
@@ -142,6 +143,7 @@ func merge(file File) Config {
 		AGYBin:              envOr("CAPRI_AGY_BIN", strOr(strings.TrimSpace(file.AGYBin), "agy")),
 		CodexBin:            envOr("CAPRI_CODEX_BIN", strOr(strings.TrimSpace(file.CodexBin), "codex")),
 		DSHBin:              envOr("CAPRI_DSH_BIN", strOr(strings.TrimSpace(file.DSHBin), "dsh")),
+		OpenCodeBin:         envOr("CAPRI_OPENCODE_BIN", strOr(strings.TrimSpace(file.OpenCodeBin), "opencode")),
 		HubURL:              envOr("HUB_URL", strings.TrimSpace(file.HubURL)),
 		HubPairCode:         envOr("HUB_PAIR_CODE", strings.TrimSpace(file.HubPairCode)),
 		HostToken:           os.Getenv("HOST_TOKEN"),

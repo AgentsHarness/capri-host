@@ -164,7 +164,9 @@ func (current *session) openWithPreset(ctx context.Context, agentPreset string) 
 		WithdrawInteraction: func(nativeID string) { current.withdrawInteraction(generation, nativeID) },
 	}
 	options := record.options()
-	options.AgentPreset = agentPreset
+	if agentPreset != "" {
+		options.AgentPreset = agentPreset
+	}
 	current.manager.residents.Store(current, record.ID)
 	peer, result, err := driver.Open(deadline, options, sink)
 	// A new Codex thread lives only in app-server until its first write.
@@ -554,6 +556,19 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 			}
 			current.record.Context = &window
 			current.publish(capri.Event{"type": "usage", "used": window.Used, "size": window.Size})
+		}
+		return
+	}
+	if event.Type == protocol.Modes {
+		if event.Modes != nil {
+			if event.Modes.Permission != "" {
+				current.record.Permission = event.Modes.Permission
+			}
+			current.record.Plan = event.Modes.Plan
+			if event.Modes.AgentPreset != "" {
+				current.record.AgentPreset = event.Modes.AgentPreset
+			}
+			current.publish(capri.Event{"type": "modes_update", "modes": *event.Modes})
 		}
 		return
 	}

@@ -12,6 +12,10 @@ type ModePreviewer interface {
 	PreviewModes(context.Context) (capri.RuntimeModes, error)
 }
 
+type CwdModePreviewer interface {
+	PreviewModesForCwd(context.Context, string) (capri.RuntimeModes, error)
+}
+
 // RestoredMode reports the effective settings from the saved overrides without
 // opening a peer. Leave permission empty if only the native session knows it.
 type RestoredMode interface {
@@ -34,4 +38,8 @@ type ModeController interface {
 
 type LivePermissionController interface {
 	SetLivePermission(context.Context, string) (capri.RuntimeModes, error)
+}
+
+type LiveModeController interface {
+	SetLiveModes(context.Context, capri.ModePatch) (capri.RuntimeModes, error)
 }

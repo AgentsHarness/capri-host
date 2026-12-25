@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -13,7 +14,7 @@ func (current *session) restoredModeLocked() *capri.ModePatch {
 	if !ok {
 		return nil
 	}
-	mode := provider.RestoredMode(capri.ModePatch{Permission: current.record.Permission, Plan: current.record.Plan})
+	mode := provider.RestoredMode(capri.ModePatch{Permission: current.record.Permission, Plan: current.record.Plan, AgentPreset: current.record.AgentPreset})
 	if mode.Permission == "" {
 		return nil
 	}
@@ -22,17 +23,25 @@ func (current *session) restoredModeLocked() *capri.ModePatch {
 
 func (manager *Manager) RuntimeModes(ctx context.Context, req capri.RuntimeModesRequest, patch *capri.ModePatch) (capri.RuntimeModes, error) {
 	var empty capri.RuntimeModes
-	if req.RuntimeID == "" || patch != nil && (req.SessionID == "" || patch.Permission == "" && patch.Plan == nil) {
+	if req.RuntimeID == "" || patch != nil && (req.SessionID == "" || patch.Permission == "" && patch.Plan == nil && patch.AgentPreset == "") {
 		return empty, protocol.ErrInvalid
 	}
 	driver := manager.registry.Load().drivers[req.RuntimeID]
 	if driver == nil || !manager.runtimeInfo(driver).Capabilities[capri.SessionModes] {
 		return empty, unsupported
 	}
+	if patch != nil && patch.AgentPreset != "" {
+		if !manager.runtimeInfo(driver).Capabilities[capri.AgentPresetSwitch] {
+			return empty, unsupported
+		}
+		if strings.TrimSpace(patch.AgentPreset) != patch.AgentPreset {
+			return empty, protocol.ErrInvalid
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if req.SessionID == "" {
-		return manager.previewModes(ctx, driver)
+		return manager.previewModes(ctx, driver, req.Cwd)
 	}
 	owner, err := manager.resolve(req.SessionID)
 	if err != nil {
@@ -54,22 +63,33 @@ func (manager *Manager) RuntimeModes(ctx context.Context, req capri.RuntimeModes
 			}
 			return state, err
 		}
-		state, err := manager.previewModes(ctx, driver)
+		cwd := req.Cwd
+		current := owner.current
+		var record Record
+		var saved *capri.ModePatch
+		if current != nil {
+			current.mu.Lock()
+			record, saved = current.record, current.restoredModeLocked()
+			current.mu.Unlock()
+			if record.Cwd != "" {
+				cwd = record.Cwd
+			}
+		}
+		state, err := manager.previewModes(ctx, driver, cwd)
 		if err != nil {
 			return empty, err
 		}
 		state.Deferred = true
-		current := owner.current
 		if current == nil {
 			return state, nil
 		}
-		current.mu.Lock()
-		record, saved := current.record, current.restoredModeLocked()
-		current.mu.Unlock()
 		if saved != nil {
 			state.Permission = saved.Permission
 			if saved.Plan != nil && state.Plan != nil {
 				state.Plan = saved.Plan
+			}
+			if saved.AgentPreset != "" {
+				state.AgentPreset = saved.AgentPreset
 			}
 		}
 		if provider, ok := driver.(interface {
@@ -99,6 +119,11 @@ func (current *session) applyModes(ctx context.Context, peer protocol.Peer, patc
 	if blocked || live && patch.Plan != nil {
 		return capri.RuntimeModes{}, protocol.ErrBusy
 	}
+	if live && patch.AgentPreset != "" {
+		if _, ok := peer.(protocol.LiveModeController); !ok {
+			return capri.RuntimeModes{}, protocol.ErrBusy
+		}
+	}
 	state, err := readModes(ctx, peer, patch, live)
 	if err != nil {
 		return capri.RuntimeModes{}, err
@@ -109,12 +134,12 @@ func (current *session) applyModes(ctx context.Context, peer protocol.Peer, patc
 		return capri.RuntimeModes{}, protocol.ErrConflict
 	}
 	if source, ok := peer.(protocol.ModeOverrides); ok {
-		oldPermission, oldPlan := current.record.Permission, current.record.Plan
+		oldPermission, oldPlan, oldPreset := current.record.Permission, current.record.Plan, current.record.AgentPreset
 		overrides := source.ModeOverrides()
-		current.record.Permission, current.record.Plan = overrides.Permission, overrides.Plan
-		if persist && (oldPermission != overrides.Permission || oldPlan != overrides.Plan) {
+		current.record.Permission, current.record.Plan, current.record.AgentPreset = overrides.Permission, overrides.Plan, overrides.AgentPreset
+		if persist && (oldPermission != overrides.Permission || oldPlan != overrides.Plan || oldPreset != overrides.AgentPreset) {
 			if err := current.saveLocked(); err != nil {
-				current.record.Permission, current.record.Plan = oldPermission, oldPlan
+				current.record.Permission, current.record.Plan, current.record.AgentPreset = oldPermission, oldPlan, oldPreset
 				detached := current.detachLocked("模式设置保存失败")
 				current.mu.Unlock()
 				detached.Close()
@@ -133,11 +158,15 @@ func readModes(ctx context.Context, peer protocol.Peer, patch capri.ModePatch, l
 	var state capri.RuntimeModes
 	var err error
 	if live {
-		controller, ok := peer.(protocol.LivePermissionController)
-		if !ok {
+		if controller, ok := peer.(protocol.LiveModeController); ok {
+			state, err = controller.SetLiveModes(ctx, patch)
+		} else if patch.AgentPreset != "" {
+			return state, protocol.ErrBusy
+		} else if controller, ok := peer.(protocol.LivePermissionController); ok {
+			state, err = controller.SetLivePermission(ctx, patch.Permission)
+		} else {
 			return state, protocol.ErrBusy
 		}
-		state, err = controller.SetLivePermission(ctx, patch.Permission)
 	} else if controller, ok := peer.(protocol.ModeController); ok {
 		state, err = controller.Modes(ctx, patch)
 	} else {
@@ -146,7 +175,9 @@ func readModes(ctx context.Context, peer protocol.Peer, patch capri.ModePatch, l
 	if err != nil {
 		return capri.RuntimeModes{}, err
 	}
-	if patch.Permission != "" && state.Permission != patch.Permission || patch.Plan != nil && (state.Plan == nil || *patch.Plan != *state.Plan) {
+	if patch.Permission != "" && state.Permission != patch.Permission ||
+		patch.Plan != nil && (state.Plan == nil || *patch.Plan != *state.Plan) ||
+		patch.AgentPreset != "" && state.AgentPreset != patch.AgentPreset {
 		return capri.RuntimeModes{}, protocol.ErrConflict
 	}
 	select {

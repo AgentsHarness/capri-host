@@ -36,6 +36,7 @@ type File struct {
 	AGYBin              string `json:"agy_bin,omitempty"`
 	CodexBin            string `json:"codex_bin,omitempty"`
 	DSHBin              string `json:"dsh_bin,omitempty"`
+	OpenCodeBin         string `json:"opencode_bin,omitempty"`
 	// AgentEnv 是额外传给本机 grok agent 子进程的环境变量。代理变量由
 	// proxy / agent_proxy 生成；这里同名的键优先，其余变量继续从 host
 	// 进程继承。

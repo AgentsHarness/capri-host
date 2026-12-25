@@ -68,8 +68,21 @@ func activityTask(row map[string]any) capri.ActivityTask {
 
 func (b *Bridge) ActivityTasks(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityTask], error) {
 	var out protocol.ActivityRows[capri.ActivityTask]
-	if !b.HasSession(src.ID) {
+	if err := b.pinProcess(ctx); err != nil {
+		return out, err
+	}
+	defer b.unpinProcess()
+	b.mu.Lock()
+	s := b.sessions[src.ID]
+	unloaded := s != nil && s.unloaded
+	b.mu.Unlock()
+	if s == nil {
 		return out, protocol.ErrUnsupported
+	}
+	// An unloaded session has no resident Grok actor and cannot own live tasks;
+	// avoid booting Grok during history replay or idle activity refreshes.
+	if unloaded {
+		return out, nil
 	}
 	reply, err := b.TaskList(ctx, src.ID)
 	rows, partial, err := registryRows(reply, err, "tasks")
@@ -95,11 +108,19 @@ func (b *Bridge) ActivityTasks(ctx context.Context, src protocol.HistorySource) 
 
 func (b *Bridge) ActivitySubagents(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivitySubagent], error) {
 	var out protocol.ActivityRows[capri.ActivitySubagent]
+	if err := b.pinProcess(ctx); err != nil {
+		return out, err
+	}
+	defer b.unpinProcess()
 	b.mu.Lock()
 	s := b.sessions[src.ID]
 	if s == nil {
 		b.mu.Unlock()
 		return out, protocol.ErrUnsupported
+	}
+	if s.unloaded {
+		b.mu.Unlock()
+		return out, nil
 	}
 	missing := maps.Clone(s.messageTargets)
 	b.mu.Unlock()
@@ -171,7 +192,15 @@ func (b *Bridge) ActivityLog(ctx context.Context, src protocol.HistorySource, id
 	if !errors.Is(err, ErrTaskLogNotFound) {
 		return log, err
 	}
-	if !b.HasSession(src.ID) {
+	if err := b.pinProcess(ctx); err != nil {
+		return nil, err
+	}
+	defer b.unpinProcess()
+	b.mu.Lock()
+	s := b.sessions[src.ID]
+	resident := s != nil && !s.unloaded
+	b.mu.Unlock()
+	if !resident {
 		return nil, protocol.ErrNotFound
 	}
 	reply, err := b.TaskList(ctx, src.ID)

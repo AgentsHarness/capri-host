@@ -306,8 +306,16 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	}
 	choice := capri.SetModelRequest{RuntimeID: kind, ModelID: cfg.RuntimeModel, ReasoningEffort: cfg.RuntimeEffort, ContextWindow: cfg.RuntimeContextWindow, Fast: cfg.RuntimeFast}
 	if cfg.RuntimeMode != nil {
-		if cfg.RuntimeMode.Permission == "" && cfg.RuntimeMode.Plan == nil {
+		if cfg.RuntimeMode.Permission == "" && cfg.RuntimeMode.Plan == nil && cfg.RuntimeMode.AgentPreset == "" {
 			return "", result, protocol.ErrInvalid
+		}
+		if cfg.RuntimeMode.AgentPreset != "" {
+			if !manager.runtimeInfo(driver).Capabilities[capri.AgentPresetSwitch] {
+				return "", result, unsupported
+			}
+			if strings.TrimSpace(cfg.RuntimeMode.AgentPreset) != cfg.RuntimeMode.AgentPreset {
+				return "", result, protocol.ErrInvalid
+			}
 		}
 		if !manager.runtimeInfo(driver).Capabilities[capri.SessionModes] {
 			return "", result, unsupported
@@ -359,12 +367,16 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	}
 	if provider, ok := driver.(protocol.RestoredMode); ok && cfg.RuntimeMode != nil {
 		mode := provider.RestoredMode(*cfg.RuntimeMode)
-		record.Permission, record.Plan = mode.Permission, mode.Plan
+		record.Permission, record.Plan, record.AgentPreset = mode.Permission, mode.Plan, mode.AgentPreset
+	}
+	preset := cfg.AgentPreset
+	if preset == "" && cfg.RuntimeMode != nil {
+		preset = cfg.RuntimeMode.AgentPreset
 	}
 	current := manager.newSession(record)
 	current.op.Lock()
 	defer current.endOp()
-	if err := current.openWithPreset(ctx, cfg.AgentPreset); err != nil {
+	if err := current.openWithPreset(ctx, preset); err != nil {
 		return "", result, err
 	}
 	if cfg.RuntimeMode != nil && record.Permission == "" {
@@ -389,6 +401,18 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	}
 	current.mu.Lock()
 	attached := current.peer
+	if source, ok := attached.(protocol.ModeOverrides); ok {
+		overrides := source.ModeOverrides()
+		if overrides.Permission != "" {
+			current.record.Permission = overrides.Permission
+		}
+		if overrides.Plan != nil {
+			current.record.Plan = overrides.Plan
+		}
+		if overrides.AgentPreset != "" {
+			current.record.AgentPreset = overrides.AgentPreset
+		}
+	}
 	current.mu.Unlock()
 	manager.capturePreview(ctx, driver, attached, result.Models)
 	manager.mu.Lock()

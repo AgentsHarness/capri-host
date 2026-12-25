@@ -17,6 +17,7 @@ type RuntimePatch struct {
 	CodexBin       *string `json:"codex_bin"`
 	DSHBin         *string `json:"dsh_bin"`
 	GrokBin        *string `json:"grok_bin"`
+	OpenCodeBin    *string `json:"opencode_bin"`
 	PiBin          *string `json:"pi_bin"`
 }
 
@@ -30,7 +31,8 @@ var commands = map[string]func() string{
 		}
 		return stdio.Find("grok")
 	},
-	"pi": func() string { return stdio.Find("pi") },
+	"opencode": func() string { return stdio.Find("opencode") },
+	"pi":       func() string { return stdio.Find("pi") },
 }
 
 // Detect accepts only a registered identifier, never an arbitrary path.
@@ -46,7 +48,7 @@ func Detect(id string) (string, bool) {
 // reuse the same installation, including a custom binary outside PATH.
 func Configured(id string, cfg config.Config) (string, bool) {
 	bin, known := map[string]string{
-		"agy": cfg.AGYBin, "codex": cfg.CodexBin, "dsh": cfg.DSHBin, "grok": cfg.GrokBin, "pi": cfg.PiBin,
+		"agy": cfg.AGYBin, "codex": cfg.CodexBin, "dsh": cfg.DSHBin, "grok": cfg.GrokBin, "opencode": cfg.OpenCodeBin, "pi": cfg.PiBin,
 	}[id]
 	return stdio.Find(bin), known
 }
@@ -69,6 +71,7 @@ func (p RuntimePatch) Apply(f *config.File) error {
 		{"codex", p.CodexBin, &next.CodexBin},
 		{"dsh", p.DSHBin, &next.DSHBin},
 		{"grok", p.GrokBin, &next.GrokBin},
+		{"opencode", p.OpenCodeBin, &next.OpenCodeBin},
 		{"pi", p.PiBin, &next.PiBin},
 	} {
 		if bin.value == nil {

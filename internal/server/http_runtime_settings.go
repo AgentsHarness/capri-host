@@ -99,7 +99,7 @@ func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		if request.Target == "agy" || request.Target == "codex" || request.Target == "dsh" || request.Target == "pi" || request.Target == "grok" {
+		if request.Target == "agy" || request.Target == "codex" || request.Target == "dsh" || request.Target == "opencode" || request.Target == "pi" || request.Target == "grok" {
 			stdio.RefreshPath(r.Context())
 		}
 		path, known = catalog.Detect(request.Target)

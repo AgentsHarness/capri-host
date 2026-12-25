@@ -39,6 +39,7 @@ Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设
 | `agy_bin` | `CAPRI_AGY_BIN` | 自动查找 `agy`。填写命令名或绝对路径，Host 自动追加 `acp` |
 | `dsh_bin` | `CAPRI_DSH_BIN` | 自动查找 `dsh`，可指定命令名或绝对路径 |
 | `codex_bin` | `CAPRI_CODEX_BIN` | 自动查找 `codex`，可指定命令名或绝对路径 |
+| `opencode_bin` | `CAPRI_OPENCODE_BIN` | 自动查找 `opencode`，直连 OpenCode V2 原生 HTTP/SSE 服务 |
 
 ```json
 {
@@ -64,6 +65,7 @@ Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设
 | Codex | 创建前可预览 | `model/list` 分页读取可见模型、输入类型和档位，选择作为下一次 `turn/start` 的参数。`model/rerouted` 更新当前值 |
 | Antigravity CLI | 首次建会话后，草稿可预览缓存的模型目录 | 从 ACP `configOptions` 读取模型、思考档位和模式。可用档位以当前模型为准 |
 | DSH | 创建前可预览 | `configOptions` 支持提供者分组，先选模型再按当前选择器设置强度。图片取自 ACP 握手 |
+| OpenCode | 服务已运行时可预览（不启动进程） | 直连 OpenCode V2 `/api/model`，支持 `providerID/model`（含多层 `/`）、variants 推理档位、图片能力及上下文窗口 |
 
 Antigravity CLI 支持用 `/clone` 复制完整对话，用 `/fork` 选择分叉点。Host 通过独立 ACP 连接回放原生历史并调用 `session/fork`。agy 1.6.3 仅提供最新进度。支持分叉游标的版本可以选择带有可用游标的回复。子会话沿用主目录与附加目录。
 

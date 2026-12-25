@@ -33,7 +33,7 @@ func TestRuntimeSettingsSaveClearAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]string{
-		"default_runtime": " pi ", "pi_bin": " " + bin, "codex_bin": bin, "dsh_bin": bin, "agy_bin": bin,
+		"default_runtime": " pi ", "pi_bin": " " + bin, "codex_bin": bin, "dsh_bin": bin, "agy_bin": bin, "opencode_bin": bin,
 		"pi_sessions_dir": dir, "pi_approval_extension": extension,
 	})
 	rec := postJSON(t, s, "/api/host/config", string(body))
@@ -48,7 +48,7 @@ func TestRuntimeSettingsSaveClearAndRestart(t *testing.T) {
 		t.Fatalf("missing settings metadata: %s", rec.Body.String())
 	}
 	f := response.Config
-	if f.PiBin != bin || f.DefaultRuntime != "pi" || f.CodexBin != bin || f.DSHBin != bin || f.AGYBin != bin || f.PiSessionsDir != dir || f.PiApprovalExtension != extension {
+	if f.PiBin != bin || f.DefaultRuntime != "pi" || f.CodexBin != bin || f.DSHBin != bin || f.AGYBin != bin || f.OpenCodeBin != bin || f.PiSessionsDir != dir || f.PiApprovalExtension != extension {
 		t.Fatalf("incomplete response: %+v", f)
 	}
 	if loaded := config.Load(); loaded.DefaultRuntime != "codex" || loaded.PiBin != bin || loaded.PiApprovalExtension != extension {
@@ -139,6 +139,9 @@ func TestDetectRuntimeUsesAllowlistAndOnlyLooksUpExecutables(t *testing.T) {
 		if rec.Code != http.StatusOK || decodeBody(t, rec)["path"] != bin {
 			t.Fatalf("probe failed: %s", rec.Body.String())
 		}
+	}
+	if rec := postJSON(t, s, path, `{"target":"opencode"}`); rec.Code != http.StatusOK || decodeBody(t, rec)["ok"] != true {
+		t.Fatalf("opencode probe failed: %s", rec.Body.String())
 	}
 	// The CUA MCP profile must use the DSH selected by this Host, even if a
 	// different version is installed on the default search path.

@@ -223,14 +223,16 @@ type Sink struct {
 
 // Metrics holds the current branch's metadata and the full session's consumption.
 type Metrics struct {
-	Stats                 capri.Stats
-	Report                *capri.UsageReport
-	Model, Effort, API    string
-	Messages, Compactions *int64
-	CostByModel           map[string]int64
-	EstimatedByModel      map[string]bool
-	MissingCost           map[string]bool
-	Incomplete            bool
+	Stats                       capri.Stats
+	Report                      *capri.UsageReport
+	Model, Effort, API          string
+	Messages, Compactions       *int64
+	AutoCompactThresholdPercent *float64
+	UsageCategories             []capri.ContextCategory
+	CostByModel                 map[string]int64
+	EstimatedByModel            map[string]bool
+	MissingCost                 map[string]bool
+	Incomplete                  bool
 }
 
 type NativeStats interface {

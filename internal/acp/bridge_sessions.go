@@ -714,6 +714,7 @@ func (b *Bridge) forgetSessionLocked(sessionID string) {
 // The timeline endpoint can replay Grok's own history. Reserve the roster
 // entry now and let the ordinary unloaded-session path attach on first use.
 func (b *Bridge) resumeLocal(id, cwd string, meta []map[string]any) (map[string]any, error) {
+	cwd = normCwd(cwd)
 	b.mu.Lock()
 	s := b.sessions[id]
 	cold := s == nil || s.unloaded
@@ -739,7 +740,7 @@ func (b *Bridge) resumeLocal(id, cwd string, meta []map[string]any) (map[string]
 		s = &SessionState{SessionID: id, Cwd: cwd, CreatedAt: time.Now().UnixMilli(), unloaded: true, restorePermission: b.permMode}
 		b.sessions[id] = s
 	}
-	if !s.unloaded || s.Cwd != cwd || s.historyWrite || s.loading != 0 || s.closing || s.restoring != nil {
+	if !s.unloaded || normCwd(s.Cwd) != cwd || s.historyWrite || s.loading != 0 || s.closing || s.restoring != nil {
 		b.mu.Unlock()
 		return nil, nil
 	}

@@ -1,6 +1,9 @@
 package runtime
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -162,5 +165,76 @@ func TestMetricsOneTurnAndPartialCost(t *testing.T) {
 	free := u.ModelUsage["free"]
 	if m.Report.Total.Turns != 1 || u.ModelCalls != 2 || u.TotalTokens != 10 || u.CostUSDTicks != nil || !u.CostIsPartial || free.CostUSDTicks == nil || *free.CostUSDTicks != 0 || u.ModelUsage["other"].CostUSDTicks != nil {
 		t.Fatal(u)
+	}
+}
+
+func TestHistoryMetricsPerCallGenRateAndTTFT(t *testing.T) {
+	dir := t.TempDir()
+	driver := &testDriver{kind: "opencode"}
+	m := newTestManager(dir, driver)
+	defer m.Shutdown()
+	current := m.newSession(Record{ID: "oc_1", Runtime: "opencode", Cwd: dir, NativeID: "ses_1"})
+	m.sessions[current.record.ID] = current
+	var buf []byte
+	for _, row := range []map[string]any{
+		{
+			"params": map[string]any{
+				"update": map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "hi"}},
+				"_meta":  map[string]any{"promptId": "p1", "agentTimestampMs": int64(1000)},
+			},
+		},
+		{
+			"params": map[string]any{
+				"update": map[string]any{
+					"sessionUpdate": "usage_update",
+					"modelId":       "m1",
+					"usage": protocol.UsageDelta{
+						Tokens:        capri.Tokens{InputTokens: 100, OutputTokens: 300, TotalTokens: 400, ModelCalls: 1},
+						APIDurationMs: 6500,
+						GenDurationMs: 1500,
+						FirstTokenMs:  5000,
+					},
+				},
+				"_meta": map[string]any{"promptId": "p1", "agentTimestampMs": int64(7500)},
+			},
+		},
+		{
+			"params": map[string]any{
+				"update": map[string]any{
+					"sessionUpdate": "usage_update",
+					"modelId":       "m1",
+					"usage": protocol.UsageDelta{
+						Tokens:        capri.Tokens{InputTokens: 200, OutputTokens: 150, TotalTokens: 350, ModelCalls: 1},
+						APIDurationMs: 3500,
+						GenDurationMs: 1500,
+						FirstTokenMs:  2000,
+					},
+				},
+				"_meta": map[string]any{"promptId": "p1", "agentTimestampMs": int64(11000)},
+			},
+		},
+		{
+			"params": map[string]any{
+				"update": map[string]any{"sessionUpdate": "turn_completed", "stop_reason": "end_turn", "elapsed_ms": int64(10000)},
+				"_meta":  map[string]any{"promptId": "p1", "agentTimestampMs": int64(11000)},
+			},
+		},
+	} {
+		line, _ := json.Marshal(row)
+		buf = append(buf, line...)
+		buf = append(buf, '\n')
+	}
+	if err := os.MkdirAll(filepath.Dir(current.path(".jsonl")), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(current.path(".jsonl"), buf, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := current.historyMetrics(t.Context(), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Stats.LLMDurationMs != 10000 || stats.Stats.FirstTokenAvgMs != 3500 || stats.Stats.TokensPerSec != 150 {
+		t.Fatalf("unexpected stats: llm=%d ttft=%d tps=%v", stats.Stats.LLMDurationMs, stats.Stats.FirstTokenAvgMs, stats.Stats.TokensPerSec)
 	}
 }

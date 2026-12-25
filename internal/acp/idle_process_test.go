@@ -9,6 +9,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 // Run the test binary as a real stdio child. Block between EOF and exit so
@@ -310,5 +312,43 @@ func TestIdleProcessTaskLifecycle(t *testing.T) {
 	b.sweepIdleProcess(ctx, now.Add(15*time.Minute))
 	if len(b.AgentProcesses()) != 0 {
 		t.Fatal("finished task kept process alive")
+	}
+}
+
+func TestReplayAndActivityDoNotSpawnGrok(t *testing.T) {
+	dir := t.TempDir()
+	const id = "sess-1"
+	writeSessionFile(t, dir, "/ws", id, []string{histEnvelope(id, 1, 1000000, msgUserChunk("before"))})
+	b := NewBridge(GrokConfig{Bin: os.Args[0], GrokHome: dir, LastSessionFile: filepath.Join(dir, "last.json"),
+		SpawnEnv: []string{"CAPRI_IDLE_TEST_DIR=" + dir}, ResidentCap: -1, GrokProcessIdleTimeout: 15 * time.Minute})
+	t.Cleanup(b.Shutdown)
+	allowIdleExit(t, dir)
+	ctx := t.Context()
+
+	res, err := b.ResumeSession(ctx, id, "/ws/", map[string]any{"autoMode": true})
+	if err != nil || res["deferred"] != true || !b.SessionUnloaded(id) || len(b.AgentProcesses()) != 0 {
+		t.Fatalf("cold replay resumed the process: %v, %v", res, err)
+	}
+	page, err := b.SessionUpdates(ctx, id, "/ws")
+	if err != nil || !slices.Equal(pageTexts(t, page), []string{"before"}) || len(b.AgentProcesses()) != 0 {
+		t.Fatalf("local replay spawned process: %+v, err=%v, processes=%v", page, err, b.AgentProcesses())
+	}
+	src := protocol.HistorySource{ID: id, NativeID: id, Cwd: "/ws"}
+	if tasks, err := b.ActivityTasks(ctx, src); err != nil || tasks.Partial || len(tasks.Items) != 0 {
+		t.Fatalf("unloaded ActivityTasks = %+v, %v", tasks, err)
+	}
+	if agents, err := b.ActivitySubagents(ctx, src); err != nil || agents.Partial || len(agents.Items) != 0 {
+		t.Fatalf("unloaded ActivitySubagents = %+v, %v", agents, err)
+	}
+	if _, err := b.ActivityLog(ctx, src, "missing"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("unloaded ActivityLog err = %v, want ErrNotFound", err)
+	}
+	if len(b.AgentProcesses()) != 0 {
+		t.Fatalf("activity queries after replay spawned Grok: %v", b.AgentProcesses())
+	}
+	// Sending a new message is what wakes Grok and loads the session.
+	_, meta, err := b.PromptWithOpts(ctx, id, []ContentBlock{{kType: "text", kText: "next"}}, PromptOpts{})
+	if err != nil || meta["loaded"] != true || meta["mode"] != "auto" || toInt64(meta["loads"]) != 1 || len(b.AgentProcesses()) != 1 {
+		t.Fatalf("prompt after deferred replay: meta=%+v, err=%v, processes=%v", meta, err, b.AgentProcesses())
 	}
 }

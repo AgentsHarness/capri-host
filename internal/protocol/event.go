@@ -24,6 +24,7 @@ const (
 	ToolUpdate        Kind = "tool_call_update"
 	Usage             Kind = "usage"
 	Model             Kind = "model"
+	Modes             Kind = "modes_update"
 	MCPServerStatus   Kind = "mcp_server_status"
 	MCPServersUpdated Kind = "mcp_servers_updated"
 	Dequeue           Kind = "dequeue"
@@ -59,6 +60,7 @@ type Event struct {
 	Compaction     *Compaction
 	Usage          *UsageDelta
 	Model          string
+	Modes          *capri.RuntimeModes
 	Effort         *string // Optional replacement when cycling the native model or thinking level.
 	API            string
 
@@ -92,6 +94,8 @@ type MCPStatus struct {
 type UsageDelta struct {
 	capri.Tokens
 	APIDurationMs int64  `json:"apiDurationMs,omitempty"`
+	GenDurationMs int64  `json:"genDurationMs,omitempty"`
+	FirstTokenMs  int64  `json:"firstTokenMs,omitempty"`
 	CostUSDTicks  *int64 `json:"costUsdTicks,omitempty"`
 	CostEstimated bool   `json:"costEstimated,omitempty"`
 }

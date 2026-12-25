@@ -3,6 +3,7 @@ package adapters
 
 import (
 	"github.com/AgentsHarness/capri-host/internal/adapters/grok"
+	"github.com/AgentsHarness/capri-host/internal/adapters/opencode"
 	"github.com/AgentsHarness/capri-host/internal/adapters/pi"
 	"github.com/AgentsHarness/capri-host/internal/adapters/rpc"
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -15,7 +16,7 @@ import (
 // Drivers with a configured command only run when that command resolves.
 func Builtins(cfg config.Config, bus *eventbus.EventBus) []protocol.Driver {
 	var drivers []protocol.Driver
-	for _, id := range []string{"agy", "codex", "dsh", "grok", "pi"} {
+	for _, id := range []string{"agy", "codex", "dsh", "grok", "opencode", "pi"} {
 		drivers = append(drivers, Builtin(cfg, bus, id))
 	}
 	return drivers
@@ -31,6 +32,8 @@ func Builtin(cfg config.Config, bus *eventbus.EventBus, id string) protocol.Driv
 		return &rpc.Driver{Kind: id, Bin: stdio.Find(cfg.DSHBin), Env: cfg.AgentEnv()}
 	case "grok":
 		return grok.New(cfg, bus)
+	case "opencode":
+		return opencode.New(stdio.Find(cfg.OpenCodeBin), cfg.AgentEnv())
 	case "pi":
 		return pi.Driver{Bin: stdio.Find(cfg.PiBin), Env: cfg.AgentEnv(), SessionsDir: cfg.PiSessionsDir, ApprovalExtension: cfg.PiApprovalExtension}
 	}

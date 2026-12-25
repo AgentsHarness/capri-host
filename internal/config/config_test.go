@@ -20,14 +20,16 @@ func TestRuntimeCommands(t *testing.T) {
 	t.Setenv("CAPRI_CODEX_BIN", "")
 	t.Setenv("CAPRI_DSH_BIN", "")
 	t.Setenv("CAPRI_AGY_BIN", "")
-	if cfg := Load(); cfg.CodexBin != "codex" || cfg.DSHBin != "dsh" || cfg.AGYBin != "agy" {
-		t.Fatalf("default commands = %q, %q, %q", cfg.CodexBin, cfg.DSHBin, cfg.AGYBin)
+	t.Setenv("CAPRI_OPENCODE_BIN", "")
+	if cfg := Load(); cfg.CodexBin != "codex" || cfg.DSHBin != "dsh" || cfg.AGYBin != "agy" || cfg.OpenCodeBin != "opencode" {
+		t.Fatalf("default commands = %q, %q, %q, %q", cfg.CodexBin, cfg.DSHBin, cfg.AGYBin, cfg.OpenCodeBin)
 	}
 	t.Setenv("CAPRI_CODEX_BIN", "env-codex")
 	t.Setenv("CAPRI_AGY_BIN", "env-agy")
-	cfg := merge(File{CodexBin: "file-codex", DSHBin: "file-dsh", AGYBin: "file-agy"})
-	if cfg.CodexBin != "env-codex" || cfg.DSHBin != "file-dsh" || cfg.AGYBin != "env-agy" {
-		t.Fatalf("configured commands = %q, %q, %q", cfg.CodexBin, cfg.DSHBin, cfg.AGYBin)
+	t.Setenv("CAPRI_OPENCODE_BIN", "env-opencode")
+	cfg := merge(File{CodexBin: "file-codex", DSHBin: "file-dsh", AGYBin: "file-agy", OpenCodeBin: "file-opencode"})
+	if cfg.CodexBin != "env-codex" || cfg.DSHBin != "file-dsh" || cfg.AGYBin != "env-agy" || cfg.OpenCodeBin != "env-opencode" {
+		t.Fatalf("configured commands = %q, %q, %q, %q", cfg.CodexBin, cfg.DSHBin, cfg.AGYBin, cfg.OpenCodeBin)
 	}
 }
 
