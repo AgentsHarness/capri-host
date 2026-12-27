@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/timeline"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -548,14 +550,10 @@ func buildTool(id, name, status string, input object, content []ocToolContent, m
 	if len(meta) > 0 {
 		out = make(object, len(meta)+2)
 		for k, v := range meta {
-			if k == "diff" {
+			if k == "diff" || k == "files" || k == "filediff" {
 				continue
 			}
 			out[k] = v
-		}
-		if diff, ok := meta["diff"].(string); ok && strings.TrimSpace(diff) != "" {
-			extra["toolFormat"] = "patch.v1"
-			tool.Content = appendContentText(tool.Content, diff)
 		}
 		if _, hasExit := out["exitCode"]; !hasExit {
 			if code, ok := meta["exit"]; ok {
@@ -563,10 +561,38 @@ func buildTool(id, name, status string, input object, content []ocToolContent, m
 			}
 		}
 	}
+	patch, ins, del, patchPaths, hasPatch := extractToolPatch(kind, status, input, meta, errText)
+	if hasPatch {
+		extra["toolFormat"] = "patch.v1"
+		if extra["locations"] == nil && len(patchPaths) > 0 {
+			locs := make([]object, 0, len(patchPaths))
+			seen := make(map[string]bool, len(patchPaths))
+			for _, p := range patchPaths {
+				if p == "" || seen[p] {
+					continue
+				}
+				seen[p] = true
+				locs = append(locs, object{"path": p})
+			}
+			if len(locs) > 0 {
+				extra["locations"] = locs
+			}
+		}
+		if out == nil {
+			out = object{}
+		}
+		if _, has := out["insertions"]; !has {
+			out["insertions"] = ins
+		}
+		if _, has := out["deletions"]; !has {
+			out["deletions"] = del
+		}
+		tool.Content = appendContentText(tool.Content, patch)
+	}
 	for _, block := range content {
 		switch block.Type {
 		case "text":
-			if block.Text != "" {
+			if !hasPatch && block.Text != "" {
 				tool.Content = appendContentText(tool.Content, block.Text)
 			}
 		case "file", "image":
@@ -578,7 +604,7 @@ func buildTool(id, name, status string, input object, content []ocToolContent, m
 				tool.Content = appendContentBlock(tool.Content, object{
 					"type": "image", "data": block.Data, "mimeType": mime,
 				})
-			} else if block.Name != "" {
+			} else if !hasPatch && block.Name != "" {
 				tool.Content = appendContentText(tool.Content, block.Name)
 			}
 		}
@@ -596,6 +622,246 @@ func buildTool(id, name, status string, input object, content []ocToolContent, m
 		tool.RawOutput = out
 	}
 	return tool
+}
+
+func extractToolPatch(kind, status string, input, meta object, errText string) (patch string, ins, del int, paths []string, ok bool) {
+	st := strings.ToLower(strings.TrimSpace(status))
+	if st == "failed" || st == "error" || errText != "" {
+		return "", 0, 0, nil, false
+	}
+	defaultPath := firstString(input, "path", "filePath", "file_path")
+
+	// OpenCode V2 edit & patch tools emit metadata.files = [{file, patch, status, additions, deletions}].
+	if files, ok := meta["files"].([]any); ok && len(files) > 0 {
+		var buf strings.Builder
+		totalIns, totalDel := 0, 0
+		for _, raw := range files {
+			entry, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			file := cmp.Or(firstString(entry, "file", "path", "newPath", "oldPath"), defaultPath)
+			fileStatus := firstString(entry, "status")
+			p := firstString(entry, "patch", "diff")
+			var entryIns, entryDel int
+			var hasCounts bool
+			if p == "" {
+				before, hasBefore := firstStringRaw(entry, "before", "oldText", "old_text")
+				after, hasAfter := firstStringRaw(entry, "after", "newText", "new_text")
+				if (hasBefore || hasAfter) && before != after {
+					p, entryIns, entryDel = timeline.UnifiedPatch(file, before, after, 3)
+					hasCounts = true
+				}
+			}
+			p = cleanUnifiedPatch(p, file, fileStatus)
+			if p == "" {
+				continue
+			}
+			if file != "" {
+				paths = append(paths, file)
+			}
+			buf.WriteString(p)
+			if !hasCounts {
+				addVal, hasAdd := exitCodeFloat(entry["additions"])
+				delVal, hasDel := exitCodeFloat(entry["deletions"])
+				if hasAdd || hasDel {
+					entryIns, entryDel = max(0, addVal), max(0, delVal)
+				} else {
+					entryIns, entryDel = countUnifiedPatchLines(p)
+				}
+			}
+			totalIns += entryIns
+			totalDel += entryDel
+		}
+		if buf.Len() > 0 {
+			return buf.String(), totalIns, totalDel, paths, true
+		}
+	}
+
+	// Legacy/custom metadata.diff unified patch string.
+	if diff, ok := meta["diff"].(string); ok && strings.TrimSpace(diff) != "" {
+		p := cleanUnifiedPatch(diff, defaultPath, "")
+		if p != "" {
+			i, d := countUnifiedPatchLines(p)
+			return p, i, d, nil, true
+		}
+	}
+
+	// Alternate metadata.filediff object shape.
+	if fd, ok := meta["filediff"].(map[string]any); ok {
+		file := cmp.Or(firstString(fd, "file", "path"), defaultPath)
+		fileStatus := firstString(fd, "status")
+		p := firstString(fd, "patch", "diff")
+		var i, d int
+		var hasCounts bool
+		if p == "" {
+			before, hasBefore := firstStringRaw(fd, "before", "oldText", "old_text")
+			after, hasAfter := firstStringRaw(fd, "after", "newText", "new_text")
+			if (hasBefore || hasAfter) && before != after {
+				p, i, d = timeline.UnifiedPatch(file, before, after, 3)
+				hasCounts = true
+			}
+		}
+		p = cleanUnifiedPatch(p, file, fileStatus)
+		if p != "" {
+			if file != "" {
+				paths = append(paths, file)
+			}
+			if !hasCounts {
+				addVal, hasAdd := exitCodeFloat(fd["additions"])
+				delVal, hasDel := exitCodeFloat(fd["deletions"])
+				if hasAdd || hasDel {
+					i, d = max(0, addVal), max(0, delVal)
+				} else {
+					i, d = countUnifiedPatchLines(p)
+				}
+			}
+			return p, i, d, paths, true
+		}
+	}
+
+	// Fallback when completed write/edit lacks metadata diffs (OpenCode V2 write emits no metadata.files).
+	if st == "completed" {
+		switch kind {
+		case "write":
+			if contentStr, ok := input["content"].(string); ok && contentStr != "" {
+				p, i, d := timeline.UnifiedPatch(defaultPath, "", contentStr, 3)
+				if p != "" {
+					return p, i, d, nil, true
+				}
+			}
+		case "edit":
+			oldStr, hasOld := firstStringRaw(input, "oldString", "old_string", "oldText", "old_text")
+			newStr, hasNew := firstStringRaw(input, "newString", "new_string", "newText", "new_text")
+			if hasOld && hasNew && oldStr != newStr {
+				p, i, d := timeline.UnifiedPatch(defaultPath, oldStr, newStr, 3)
+				if p != "" {
+					return p, i, d, nil, true
+				}
+			}
+		}
+	}
+	return "", 0, 0, nil, false
+}
+
+// cleanUnifiedPatch strips jsdiff preamble lines ("Index: ...", "===...")
+// emitted by OpenCode V2 so Capri FE's unified diff parser does not treat them
+// as equal lines inside a hunk, and ensures file headers precede bare hunks.
+func cleanUnifiedPatch(raw, filePath, status string) string {
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	if strings.TrimSpace(s) == "" {
+		return ""
+	}
+	s = strings.Trim(s, "\n")
+	lines := strings.Split(s, "\n")
+	start := 0
+	for start < len(lines) {
+		line := lines[start]
+		if line == "" || strings.HasPrefix(line, "Index: ") || isEqualsRule(line) {
+			start++
+			continue
+		}
+		break
+	}
+	if start >= len(lines) {
+		return ""
+	}
+	body := strings.Join(lines[start:], "\n")
+	if strings.HasPrefix(body, "@@") && filePath != "" {
+		oldHdr, newHdr := filePath, filePath
+		switch status {
+		case "added":
+			oldHdr = "/dev/null"
+		case "deleted":
+			newHdr = "/dev/null"
+		}
+		body = "--- " + oldHdr + "\n+++ " + newHdr + "\n" + body
+	}
+	if !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	return body
+}
+
+func isEqualsRule(line string) bool {
+	if len(line) < 3 {
+		return false
+	}
+	for i := 0; i < len(line); i++ {
+		if line[i] != '=' {
+			return false
+		}
+	}
+	return true
+}
+
+func countUnifiedPatchLines(patch string) (ins, del int) {
+	oldLeft, newLeft := 0, 0
+	for line := range strings.SplitSeq(strings.TrimSuffix(patch, "\n"), "\n") {
+		inHunk := oldLeft > 0 || newLeft > 0
+		if strings.HasPrefix(line, "@@") {
+			oldLeft, newLeft = parseHunkSpan(line)
+			continue
+		}
+		if !inHunk && (strings.HasPrefix(line, "diff --git") ||
+			strings.HasPrefix(line, "index ") ||
+			strings.HasPrefix(line, "--- ") ||
+			strings.HasPrefix(line, "+++ ") ||
+			strings.HasPrefix(line, "new file") ||
+			strings.HasPrefix(line, "deleted file") ||
+			strings.HasPrefix(line, "similarity") ||
+			strings.HasPrefix(line, "rename ") ||
+			strings.HasPrefix(line, "Binary files")) {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "+"):
+			newLeft--
+			ins++
+		case strings.HasPrefix(line, "-"):
+			oldLeft--
+			del++
+		case strings.HasPrefix(line, " "):
+			oldLeft--
+			newLeft--
+		}
+	}
+	return ins, del
+}
+
+func parseHunkSpan(header string) (oldCount, newCount int) {
+	rest, ok := strings.CutPrefix(header, "@@ -")
+	if !ok {
+		return 0, 0
+	}
+	oldPart, after, ok := strings.Cut(rest, " +")
+	if !ok {
+		return 0, 0
+	}
+	newPart, _, ok := strings.Cut(after, " @@")
+	if !ok {
+		return 0, 0
+	}
+	parseCount := func(spec string) int {
+		if _, cnt, hasComma := strings.Cut(spec, ","); hasComma {
+			n, err := strconv.Atoi(cnt)
+			if err == nil && n >= 0 {
+				return n
+			}
+			return 0
+		}
+		return 1
+	}
+	return parseCount(oldPart), parseCount(newPart)
+}
+
+func firstStringRaw(m object, keys ...string) (string, bool) {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 func appendContentText(existing any, text string) []any {

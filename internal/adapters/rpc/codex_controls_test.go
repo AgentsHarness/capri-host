@@ -1,12 +1,90 @@
 package rpc
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
+
+func TestCodexPredictionFencedJSON(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{`{"suggestion":"run tests"}`, "run tests", true},
+		{"```json\n{\"suggestion\":\" run tests \"}\n```", "run tests", true},
+		{"```\n{\"suggestion\":\"follow up\"}\n```", "follow up", true},
+		{"```json\n{\"suggestion\":null}\n```", "", false},
+		{"```json\nnot json\n```", "", false},
+		{"```json\n{\"suggestion\":\"a\"}\n```\nextra", "", false},
+		{"plain text", "", false},
+	} {
+		got, ok := parsePredictionSuggestion(tc.raw)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("parsePredictionSuggestion(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestCodexSubmissionsUnmaterializedAndCanceled(t *testing.T) {
+	if os.Getenv("CAPRI_CODEX_SUBMISSIONS_FIXTURE") == "1" {
+		scanner := bufio.NewScanner(os.Stdin)
+		encoder := json.NewEncoder(os.Stdout)
+		for scanner.Scan() {
+			var frame object
+			if json.Unmarshal(scanner.Bytes(), &frame) != nil {
+				return
+			}
+			params := stdio.Map(frame["params"])
+			if frame["method"] == "thread/queue/list" && params["threadId"] == "draft-thread" {
+				_ = encoder.Encode(object{
+					"id": frame["id"],
+					"error": object{
+						"code":    -32600,
+						"message": "thread draft-thread is not materialized yet; includeTurns is unavailable before first user message",
+					},
+				})
+			}
+		}
+		return
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client, err := stdio.Spawn(bin, t.TempDir(), []string{"CAPRI_CODEX_SUBMISSIONS_FIXTURE=1"}, []string{"-test.run=^TestCodexSubmissionsUnmaterializedAndCanceled$"}, func(*stdio.Client, object) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	p := &peer{id: "draft-thread", client: client}
+	res, err := p.codexSubmissions(ctx, object{"limit": float64(100)})
+	if err != nil {
+		t.Fatalf("unmaterialized submissions/read returned error: %v", err)
+	}
+	page, ok := res.(object)
+	if !ok || len(stdio.List(page["data"])) != 0 {
+		t.Fatalf("expected empty submissions page, got %#v", res)
+	}
+
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	if _, err := p.codexSubmissions(canceled, object{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
 
 func TestCodexPredictionSample(t *testing.T) {
 	var events []protocol.Event

@@ -143,42 +143,51 @@ func (b *Bridge) MemoryForget(ctx context.Context, sessionID, path, expectedCont
 	}, 30*time.Second)
 }
 
-// TogglePlanMode sends x.ai/toggle_plan_mode: {sessionId} — switches the
-// session's plan mode on/off. The agent only handles this method as a
-// fire-and-forget NOTIFICATION (no request branch; a request-style call
-// would get -32601 method_not_found), so the host writes it without a
-// JSON-RPC id and returns a bare ok — the frontend applies its local
-// desired state. SessionId defaults to the active session.
+// TogglePlanMode switches the session's plan mode on/off using the standard
+// ACP session/set_mode RPC ("plan" ↔ "default"). Computing the target mode
+// before sending the RPC prevents racing an agent current_mode_update echo and
+// ensures Grok actually persists and toggles plan_mode state.
 func (b *Bridge) TogglePlanMode(ctx context.Context, sessionID string) (map[string]any, error) {
 	sessionID, err := b.acquireSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer b.unpinProcess()
-	res, err := b.XaiNotify(ctx, "x.ai/toggle_plan_mode", map[string]any{kSessionID: sessionID})
-	if err != nil {
+	b.mu.Lock()
+	newMode := "plan"
+	if act := b.sessions[sessionID]; act != nil {
+		if mm, ok := act.modes.(map[string]any); ok && currentModeIDOf(mm) == "plan" {
+			newMode = "default"
+		}
+	}
+	b.mu.Unlock()
+	if _, err := b.request(ctx, "session/set_mode", map[string]any{
+		kSessionID: sessionID,
+		"modeId":   newMode,
+	}, 30*time.Second); err != nil {
 		return nil, err
 	}
 	b.mu.Lock()
-	newMode := "plan"
+	var modes any
 	if act := b.sessions[sessionID]; act != nil {
 		mm, ok := act.modes.(map[string]any)
 		if !ok || mm == nil {
 			mm = map[string]any{}
 			act.modes = mm
 		}
-		if cur, _ := mm["currentModeId"].(string); cur == "plan" {
-			newMode = "default"
-		}
-		mm["currentModeId"] = newMode
+		delete(mm, "current_mode_id")
+		mm[kCurrentModeId] = newMode
+		modes = cloneAny(act.modes)
+	} else {
+		modes = map[string]any{kCurrentModeId: newMode}
 	}
 	b.mu.Unlock()
 	b.Broadcast(Event{
 		kType:      "modes_update",
-		"modes":    map[string]any{"currentModeId": newMode},
+		"modes":    modes,
 		kSessionID: sessionID,
 	})
-	return res, nil
+	return map[string]any{"ok": true}, nil
 }
 
 // PermissionsReset sends x.ai/permissions/reset: {sessionId} — clears the

@@ -1,6 +1,7 @@
 package grok
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/grokapi"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/timeline"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -572,49 +574,211 @@ func (d *Driver) catalogChanges(ctx context.Context, src protocol.HistorySource,
 		return nil, err
 	}
 	if unloaded {
-		return capri.CatalogChangesPayload{Files: []capri.CatalogDiffFile{}}, nil
+		return capri.CatalogChangesPayload{Files: timelineToCatalogDiffs(d.LocalSessionDiffs(src.NativeID, src.Cwd))}, nil
 	}
-	reply, err := d.sessionCatalogCall(ctx, src, "x.ai/hunk-tracker/get-hunks", map[string]any{"source": "agent"})
-	if err != nil {
-		return nil, err
-	}
-	data, err := nativeObject(reply)
-	if err != nil {
-		return nil, err
-	}
-	var order []string
-	byPath := map[string]*capri.CatalogDiffFile{}
-	for _, rawHunk := range stdio.List(data["hunks"]) {
-		hunk := stdio.Map(rawHunk)
-		if stdio.Text(stdio.Map(hunk["source"])["type"]) != "agent" {
-			continue
-		}
-		path := stdio.Text(hunk["path"])
-		patch := stdio.Text(hunk["patch"])
-		if path == "" || patch == "" {
-			continue
-		}
-		entry, ok := byPath[path]
-		if !ok {
-			entry = &capri.CatalogDiffFile{Path: path}
-			byPath[path] = entry
-			order = append(order, path)
-		}
-		if entry.Patch != "" {
-			entry.Patch += "\n"
-		}
-		entry.Patch += patch
-		for _, line := range strings.Split(patch, "\n") {
-			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-				entry.Additions++
-			} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
-				entry.Deletions++
+	if reply, err := d.sessionCatalogCall(ctx, src, "x.ai/hunk-tracker/get-hunks", map[string]any{"source": "agent"}); err == nil {
+		if data, err := nativeObject(reply); err == nil {
+			if files := grokHunksToCatalogDiffs(src.Cwd, stdio.List(data["hunks"])); len(files) > 0 {
+				return capri.CatalogChangesPayload{Files: files}, nil
 			}
 		}
 	}
-	files := make([]capri.CatalogDiffFile, 0, len(order))
-	for _, path := range order {
-		files = append(files, *byPath[path])
+	return capri.CatalogChangesPayload{Files: timelineToCatalogDiffs(d.LocalSessionDiffs(src.NativeID, src.Cwd))}, nil
+}
+
+func timelineToCatalogDiffs(rows []timeline.SessionDiffFile) []capri.CatalogDiffFile {
+	out := make([]capri.CatalogDiffFile, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, capri.CatalogDiffFile{
+			Path:      r.Path,
+			Patch:     r.Patch,
+			Additions: r.Additions,
+			Deletions: r.Deletions,
+			Status:    r.Status,
+		})
 	}
-	return capri.CatalogChangesPayload{Files: files}, nil
+	return out
+}
+
+func isGrokAgentHunkSource(raw any) bool {
+	switch src := raw.(type) {
+	case string:
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(src)), "agent")
+	case map[string]any:
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(stdio.Text(src["type"]))), "agent")
+	default:
+		return false
+	}
+}
+
+func resolveRealPath(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	dir := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return clean
+		}
+		tail = append(tail, filepath.Base(dir))
+		dir = parent
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+	}
+}
+
+func normalizeGrokDiffPath(cwd, realCwd, raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == "/dev/null" {
+		return ""
+	}
+	p = strings.TrimPrefix(p, "a/")
+	p = strings.TrimPrefix(p, "b/")
+	if filepath.IsAbs(p) {
+		clean := filepath.Clean(p)
+		for _, base := range []string{cwd, realCwd} {
+			if base == "" {
+				continue
+			}
+			if rel, err := filepath.Rel(base, clean); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return filepath.ToSlash(rel)
+			}
+		}
+		if realCwd != "" {
+			if realP := resolveRealPath(clean); realP != clean {
+				if rel, err := filepath.Rel(realCwd, realP); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					return filepath.ToSlash(rel)
+				}
+			}
+		}
+	}
+	return filepath.ToSlash(p)
+}
+
+func grokHunksToCatalogDiffs(cwd string, rawHunks []any) []capri.CatalogDiffFile {
+	cleanCwd := ""
+	realCwd := ""
+	if cwd != "" {
+		cleanCwd = filepath.Clean(cwd)
+		realCwd = resolveRealPath(cleanCwd)
+	}
+	acc := timeline.NewSessionDiffAccumulator(cleanCwd)
+	seenPath := map[string]bool{}
+	for _, rawHunk := range rawHunks {
+		hunk := stdio.Map(rawHunk)
+		if hunk == nil || !isGrokAgentHunkSource(hunk["source"]) {
+			continue
+		}
+		path := normalizeGrokDiffPath(cleanCwd, realCwd, stdio.Text(hunk["path"]))
+		if path == "" {
+			continue
+		}
+		if patch := stdio.Text(hunk["patch"]); patch != "" {
+			seenPath[path] = true
+			acc.AddPatch(path, patch, "")
+			continue
+		}
+		patch, status := synthesizeGrokHunkPatch(path, !seenPath[path], hunk)
+		if patch == "" {
+			continue
+		}
+		seenPath[path] = true
+		acc.AddPatch(path, patch, status)
+	}
+	return timelineToCatalogDiffs(acc.Files())
+}
+
+func synthesizeGrokHunkPatch(path string, includeHeader bool, hunk map[string]any) (string, string) {
+	oldText := cmp.Or(stdio.Text(hunk["oldText"]), stdio.Text(hunk["old_text"]))
+	newText := cmp.Or(stdio.Text(hunk["newText"]), stdio.Text(hunk["new_text"]))
+	if oldText == "" && newText == "" {
+		return "", ""
+	}
+	oldLines := timeline.SplitDiffLines(oldText)
+	newLines := timeline.SplitDiffLines(newText)
+	if len(oldLines) == 0 && len(newLines) == 0 {
+		return "", ""
+	}
+	lineInfo := stdio.Map(hunk["lineInfo"])
+	if lineInfo == nil {
+		lineInfo = stdio.Map(hunk["line_info"])
+	}
+	oldStart, hasOldStart := asIntVal(lineInfo["oldStart"])
+	if !hasOldStart {
+		oldStart, hasOldStart = asIntVal(lineInfo["old_start"])
+	}
+	newStart, hasNewStart := asIntVal(lineInfo["newStart"])
+	if !hasNewStart {
+		newStart, hasNewStart = asIntVal(lineInfo["new_start"])
+	}
+	oldCount := len(oldLines)
+	newCount := len(newLines)
+	status := "modified"
+	if oldCount == 0 && newCount > 0 && hasOldStart && oldStart == 0 {
+		status = "added"
+	} else if newCount == 0 && oldCount > 0 && hasNewStart && newStart == 0 {
+		status = "deleted"
+	}
+	if !hasOldStart {
+		if oldCount > 0 {
+			oldStart = 1
+		} else {
+			oldStart = 0
+		}
+	}
+	if !hasNewStart {
+		if newCount > 0 {
+			newStart = 1
+		} else {
+			newStart = 0
+		}
+	}
+
+	var b strings.Builder
+	if includeHeader {
+		switch status {
+		case "added":
+			fmt.Fprintf(&b, "--- /dev/null\n+++ b/%s\n", path)
+		case "deleted":
+			fmt.Fprintf(&b, "--- a/%s\n+++ /dev/null\n", path)
+		default:
+			fmt.Fprintf(&b, "--- a/%s\n+++ b/%s\n", path, path)
+		}
+	}
+	fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
+	switch {
+	case oldCount == 0:
+		for _, line := range newLines {
+			b.WriteByte('+')
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	case newCount == 0:
+		for _, line := range oldLines {
+			b.WriteByte('-')
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	default:
+		for _, op := range timeline.DiffLines(oldLines, newLines) {
+			switch op.Kind {
+			case timeline.DiffEqual:
+				b.WriteByte(' ')
+			case timeline.DiffDelete:
+				b.WriteByte('-')
+			case timeline.DiffInsert:
+				b.WriteByte('+')
+			}
+			b.WriteString(op.Text)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String(), status
 }

@@ -52,9 +52,9 @@ function selectedCapabilities(api, input) {
 
 export async function share(ctx, agent, input, write) {
   let api = ctx.get('liveshareShares')
-  if (!write && input.action === 'status') return { enabled: !!api, relay: api?.relay().effective }
+  if (!write && input.action === 'status') return { enabled: !!api, relay: api?.relay()?.effective }
   if (write && input.action === 'enable') api = await enable(ctx)
-  if (!api && !write && input.action === 'list' && input.activeOnly) return []
+  if (!api && !write && input.action === 'list') return []
   if (!api) throw new Error('请先启动 DSH LiveShare')
   if (!write && input.action === 'offers') return capabilityOffers(api)
   if (write && input.action === 'setRelay') {
@@ -65,10 +65,10 @@ export async function share(ctx, agent, input, write) {
   if (write && input.action === 'clearRelay') return api.setRelay({ relayUrl: null })
   if (write && input.action === 'test') return api.testRelay()
 
-  const { shares } = await api.list()
+  const { shares = [] } = (await api.list()) ?? {}
   lifetime(ctx, shares, [agent.id])
-  const mine = shares.filter(row => row.sessionIds.includes(agent.id))
-  if (write && input.action === 'enable') return { enabled: true, relay: api.relay().effective, shares: mine }
+  const mine = shares.filter(row => row.sessionIds?.includes(agent.id))
+  if (write && input.action === 'enable') return { enabled: true, relay: api.relay()?.effective, shares: mine }
   if (!write && input.action === 'list') return mine
   if (write && input.action === 'create') {
     const { sessionMode, allowsFork, ttlMinutes } = permission(input)

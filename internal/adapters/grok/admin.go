@@ -33,7 +33,7 @@ func normalizeMCPServers(res map[string]any) ([]any, error) {
 
 func (d *Driver) handleTogglePlanMode(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
 	if _, err := d.TogglePlanMode(ctx, req.SessionID); err != nil {
-		return nil, &protocol.MethodError{Method: "_x.ai/toggle_plan_mode", Err: err}
+		return nil, &protocol.MethodError{Method: "session/set_mode", Err: err}
 	}
 	return map[string]any{"ok": true}, nil
 }

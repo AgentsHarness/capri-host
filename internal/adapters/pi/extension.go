@@ -97,7 +97,7 @@ func (p *peer) invoke(ctx context.Context, route string, input object) (any, err
 		return nil, protocol.ErrConflict
 	}
 	if response.Error != "" {
-		return nil, errors.New(stdio.RedactText(response.Error))
+		return nil, &protocol.RPCError{Msg: stdio.RedactText(response.Error)}
 	}
 	return response.Value, nil
 }

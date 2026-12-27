@@ -294,3 +294,88 @@ func compactToolUpdate(update map[string]any) {
 	}
 	raw["output"] = values
 }
+
+// LocalSessionDiffs aggregates completed file edits directly from Grok's
+// local updates.jsonl (after applying rewind_marker truncation) without
+// waking or spawning the Grok process.
+func (b *Bridge) LocalSessionDiffs(sessionID, cwd string) []timeline.SessionDiffFile {
+	if sessionID == "" || cwd == "" {
+		return []timeline.SessionDiffFile{}
+	}
+	page, err := b.localUpdatesPage(sessionID, cwd, SessionUpdatesOpts{})
+	if err != nil || len(page.Updates) == 0 {
+		return []timeline.SessionDiffFile{}
+	}
+	cleanCwd := filepath.Clean(cwd)
+	realCwd := resolveRealPath(cleanCwd)
+	rows := make([]map[string]any, 0, len(page.Updates))
+	for _, raw := range page.Updates {
+		row, ok := raw.(map[string]any)
+		if !ok || row == nil {
+			continue
+		}
+		if params, ok := row[kParams].(map[string]any); ok {
+			if up, ok := params[kUpdate].(map[string]any); ok {
+				normalizeDiffContentBlocks(up["content"], cleanCwd, realCwd)
+			}
+		}
+		rows = append(rows, row)
+	}
+	acc := timeline.NewSessionDiffAccumulator(cleanCwd)
+	acc.CollectFromReplay(rows)
+	return acc.Files()
+}
+
+func resolveRealPath(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	dir := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return clean
+		}
+		tail = append(tail, filepath.Base(dir))
+		dir = parent
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+	}
+}
+
+func normalizeDiffContentBlocks(raw any, cleanCwd, realCwd string) {
+	blocks, ok := raw.([]any)
+	if !ok {
+		return
+	}
+	for _, item := range blocks {
+		m, ok := item.(map[string]any)
+		if !ok || m["type"] != "diff" {
+			continue
+		}
+		if p, ok := m["path"].(string); ok && p != "" && realCwd != "" && filepath.IsAbs(p) {
+			clean := filepath.Clean(p)
+			if rel, err := filepath.Rel(cleanCwd, clean); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				realP := resolveRealPath(clean)
+				if rel, err := filepath.Rel(realCwd, realP); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					m["path"] = filepath.Join(cleanCwd, rel)
+				}
+			}
+		}
+		// Coalesce JSON null oldText/newText when the sibling side is a string
+		// so SessionDiffAccumulator.CollectFromReplay accepts pure adds/deletes.
+		_, oldStr := m["oldText"].(string)
+		_, newStr := m["newText"].(string)
+		if !oldStr && m["oldText"] == nil && newStr {
+			m["oldText"] = ""
+		} else if !newStr && m["newText"] == nil && oldStr {
+			m["newText"] = ""
+		}
+	}
+}

@@ -2,6 +2,8 @@ package pi
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -30,7 +32,40 @@ func (p *peer) Compact(ctx context.Context, instructions string) (object, error)
 	if instructions != "" {
 		command["customInstructions"] = instructions
 	}
-	return p.Call(ctx, command)
+	res, err := p.Call(ctx, command)
+	if err != nil {
+		var rejected *stdio.Rejection
+		if errors.As(err, &rejected) {
+			return nil, mapPiCompactRejection(rejected)
+		}
+		return nil, err
+	}
+	return res, nil
+}
+
+// Pi returns an explicit RPC rejection for business preconditions (e.g. session
+// too small, already compacted, invalid instructions). Classify those as 4xx so
+// the HTTP layer never reports a live agent refusal as 502 Bad Gateway.
+func mapPiCompactRejection(rejected *stdio.Rejection) error {
+	msg := stdio.RedactText(rejected.Message)
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "invalid"):
+		return &protocol.HTTPError{Code: http.StatusBadRequest, Msg: msg}
+	case strings.Contains(lower, "nothing to compact"),
+		strings.Contains(lower, "too small"),
+		strings.Contains(lower, "already compact"),
+		strings.Contains(lower, "no messages"),
+		strings.Contains(lower, "cannot compact"),
+		strings.Contains(lower, "no model"),
+		strings.Contains(lower, "busy"),
+		strings.Contains(lower, "streaming"),
+		strings.Contains(lower, "cancel"),
+		strings.Contains(lower, "abort"):
+		return &protocol.HTTPError{Code: http.StatusConflict, Msg: msg}
+	default:
+		return &stdio.Rejection{Code: rejected.Code, Message: msg}
+	}
 }
 
 func compactionEvent(frame object) protocol.Event {

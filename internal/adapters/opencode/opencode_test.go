@@ -1912,3 +1912,197 @@ func TestOpenCodeInboxSyncAndControl(t *testing.T) {
 		t.Fatalf("unexpected events: steerCancel=%v remoteNative=%v ownNative=%v", sawSteerCancel, sawRemoteNative, sawOwnNative)
 	}
 }
+
+func extractToolText(content any) string {
+	blocks, _ := content.([]any)
+	var parts []string
+	for _, raw := range blocks {
+		block, _ := raw.(map[string]any)
+		inner, _ := block["content"].(map[string]any)
+		if text, ok := inner["text"].(string); ok {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func TestOpenCodeEditWritePatchDiffsLiveAndReplay(t *testing.T) {
+	// 1. Live SSE edit tool with OpenCode V2 metadata.files + jsdiff preamble + receipt text.
+	var emitted []protocol.Event
+	p := newPeer(&Driver{}, "pub_edit", "/repo", ocSessionInfo{ID: "ses_edit"}, protocol.Sink{
+		Emit: func(ev protocol.Event) { emitted = append(emitted, ev) },
+	})
+	p.applyEvent(ocEvent{
+		Type:    "session.tool.input.started",
+		Created: 1000,
+		Data:    json.RawMessage(`{"id":"tc_edit","name":"edit"}`),
+	})
+	p.applyEvent(ocEvent{
+		Type:    "session.tool.called",
+		Created: 1010,
+		Data:    json.RawMessage(`{"id":"tc_edit","input":{"path":"src/math.ts","oldString":"export function add(a: number, b: number): number {\n  return a + b\n}","newString":"export function add(a: number, b: number): number {\n  return a + b\n}\n\nexport function negate(n: number): number {\n  return -n\n}"}}`),
+	})
+	v2Patch := "Index: src/math.ts\n===================================================================\n--- src/math.ts\n+++ src/math.ts\n@@ -1,3 +1,7 @@\n export function add(a: number, b: number): number {\n   return a + b\n }\n+\n+export function negate(n: number): number {\n+  return -n\n+}\n"
+	successData, _ := json.Marshal(object{
+		"id":      "tc_edit",
+		"content": []object{{"type": "text", "text": "Edited src/math.ts (1 replacement)"}},
+		"metadata": object{
+			"files": []object{{
+				"file":      "src/math.ts",
+				"patch":     v2Patch,
+				"status":    "modified",
+				"additions": 4,
+				"deletions": 0,
+			}},
+		},
+	})
+	p.applyEvent(ocEvent{Type: "session.tool.success", Created: 1120, Data: successData})
+
+	var liveUpdate *protocol.Tool
+	for _, ev := range emitted {
+		if ev.Type == protocol.ToolUpdate && ev.Tool != nil && ev.Tool.ID == "tc_edit" {
+			liveUpdate = ev.Tool
+		}
+	}
+	if liveUpdate == nil {
+		t.Fatalf("missing live ToolUpdate for tc_edit: %+v", emitted)
+	}
+	if liveUpdate.Extra["toolFormat"] != "patch.v1" {
+		t.Fatalf("expected toolFormat=patch.v1, got %+v", liveUpdate.Extra)
+	}
+	gotPatch := extractToolText(liveUpdate.Content)
+	if strings.Contains(gotPatch, "Index:") || strings.Contains(gotPatch, "====") {
+		t.Fatalf("expected jsdiff preamble stripped, got:\n%s", gotPatch)
+	}
+	if strings.Contains(gotPatch, "Edited src/math.ts") {
+		t.Fatalf("expected receipt text omitted from patch.v1 content, got:\n%s", gotPatch)
+	}
+	if !strings.HasPrefix(gotPatch, "--- src/math.ts\n+++ src/math.ts\n@@ -1,3 +1,7 @@\n") || !strings.Contains(gotPatch, "+export function negate") {
+		t.Fatalf("unexpected live unified patch:\n%s", gotPatch)
+	}
+	rawOut, _ := liveUpdate.RawOutput.(object)
+	if rawOut["insertions"] != 4 || rawOut["deletions"] != 0 || rawOut["durationMs"] != int64(120) {
+		t.Fatalf("unexpected live RawOutput: %+v", rawOut)
+	}
+	if _, leaked := rawOut["files"]; leaked {
+		t.Fatalf("expected raw metadata.files omitted from RawOutput, got %+v", rawOut)
+	}
+
+	// 2. Replay across V2 edit (metadata.files), multi-file patch (locations from files),
+	// write fallback (input.content), edit fallback (oldString/newString), filediff, and failed edit.
+	editPart, _ := json.Marshal(object{
+		"type": "tool", "id": "p_edit", "name": "edit",
+		"time": object{"created": 2000, "ran": 2000, "completed": 2050},
+		"state": object{
+			"status":   "completed",
+			"input":    object{"path": "src/math.ts"},
+			"content":  []object{{"type": "text", "text": "Edited src/math.ts (1 replacement)"}},
+			"metadata": object{"files": []object{{"file": "src/math.ts", "patch": v2Patch, "status": "modified", "additions": 4, "deletions": 0}}},
+		},
+	})
+	patchPart, _ := json.Marshal(object{
+		"type": "tool", "id": "p_patch", "name": "patch",
+		"time": object{"created": 2060, "ran": 2060, "completed": 2090},
+		"state": object{
+			"status":  "completed",
+			"input":   object{"patchText": "*** Begin Patch\n*** End Patch"},
+			"content": []object{{"type": "text", "text": "Success. Updated the following files:\nM a.ts\nA b.ts"}},
+			"metadata": object{"files": []object{
+				{"file": "a.ts", "status": "modified", "patch": "@@ -1,1 +1,1 @@\n-old\n+new\n", "additions": 1, "deletions": 1},
+				{"file": "b.ts", "status": "added", "patch": "@@ -0,0 +1,2 @@\n+one\n+two\n", "additions": 2, "deletions": 0},
+			}},
+		},
+	})
+	writePart, _ := json.Marshal(object{
+		"type": "tool", "id": "p_write", "name": "write",
+		"time": object{"created": 2100, "ran": 2100, "completed": 2120},
+		"state": object{
+			"status":  "completed",
+			"input":   object{"path": "src/new.ts", "content": "export const x = 1\nexport const y = 2\n"},
+			"content": []object{{"type": "text", "text": "Created file successfully: src/new.ts"}},
+		},
+	})
+	fallbackEditPart, _ := json.Marshal(object{
+		"type": "tool", "id": "p_fallback", "name": "edit",
+		"time": object{"created": 2130, "ran": 2130, "completed": 2140},
+		"state": object{
+			"status":  "completed",
+			"input":   object{"path": "src/old.ts", "oldString": "const a = 1", "newString": "const a = 2\nconst b = 3"},
+			"content": []object{{"type": "text", "text": "Edited src/old.ts (1 replacement)"}},
+		},
+	})
+	failedEditPart, _ := json.Marshal(object{
+		"type": "tool", "id": "p_failed", "name": "edit",
+		"time": object{"created": 2150, "ran": 2150, "completed": 2160},
+		"state": object{
+			"status":   "error",
+			"input":    object{"path": "src/fail.ts", "oldString": "x", "newString": "y"},
+			"metadata": object{"files": []object{{"file": "src/fail.ts", "patch": v2Patch, "additions": 4, "deletions": 0}}},
+			"error":    object{"message": "Could not find oldString"},
+		},
+	})
+
+	msgs := []ocMessage{
+		{ID: "msg_u1", Type: "user", Text: "edit files"},
+		{ID: "msg_a1", Type: "assistant", Content: []json.RawMessage{editPart, patchPart, writePart, fallbackEditPart, failedEditPart}},
+		{ID: "msg_i1", Type: "idle", Outcome: "succeeded"},
+	}
+	rows := buildReplayRows("opencode_pub", msgs)
+	updates := map[string]map[string]any{}
+	for _, row := range rows {
+		params, _ := row["params"].(map[string]any)
+		upd, _ := params["update"].(map[string]any)
+		if upd["sessionUpdate"] == "tool_call_update" {
+			if id, _ := upd["toolCallId"].(string); id != "" {
+				updates[id] = upd
+			}
+		}
+	}
+
+	// Verify replay V2 edit.
+	if u := updates["p_edit"]; u == nil || u["toolFormat"] != "patch.v1" || !strings.Contains(extractToolText(u["content"]), "+export function negate") || strings.Contains(extractToolText(u["content"]), "Index:") {
+		t.Fatalf("unexpected replay p_edit update: %+v", u)
+	}
+	if ro, _ := updates["p_edit"]["rawOutput"].(map[string]any); ro["insertions"] != 4 || ro["deletions"] != 0 {
+		t.Fatalf("unexpected replay p_edit counts: %+v", ro)
+	}
+
+	// Verify multi-file patch populates locations and file headers.
+	pUpd := updates["p_patch"]
+	pText := extractToolText(pUpd["content"])
+	if pUpd["toolFormat"] != "patch.v1" || !strings.Contains(pText, "--- a.ts\n+++ a.ts\n") || !strings.Contains(pText, "--- /dev/null\n+++ b.ts\n") {
+		t.Fatalf("unexpected replay p_patch update: %+v text=%q", pUpd, pText)
+	}
+	if locs, _ := pUpd["locations"].([]object); len(locs) != 2 || locs[0]["path"] != "a.ts" || locs[1]["path"] != "b.ts" {
+		t.Fatalf("expected locations from patch metadata.files, got %#v", pUpd["locations"])
+	}
+	if ro, _ := pUpd["rawOutput"].(map[string]any); ro["insertions"] != 3 || ro["deletions"] != 1 {
+		t.Fatalf("unexpected p_patch counts: %+v", ro)
+	}
+
+	// Verify write tool fallback synthesizes unified patch.
+	wUpd := updates["p_write"]
+	wText := extractToolText(wUpd["content"])
+	if wUpd["toolFormat"] != "patch.v1" || !strings.Contains(wText, "+export const x = 1") || !strings.Contains(wText, "+export const y = 2") || strings.Contains(wText, "Created file") {
+		t.Fatalf("unexpected replay p_write update: %+v text=%q", wUpd, wText)
+	}
+	if ro, _ := wUpd["rawOutput"].(map[string]any); ro["insertions"] != 2 || ro["deletions"] != 0 {
+		t.Fatalf("unexpected p_write counts: %+v", ro)
+	}
+
+	// Verify edit fallback from oldString/newString.
+	fUpd := updates["p_fallback"]
+	fText := extractToolText(fUpd["content"])
+	if fUpd["toolFormat"] != "patch.v1" || !strings.Contains(fText, "-const a = 1") || !strings.Contains(fText, "+const b = 3") {
+		t.Fatalf("unexpected replay p_fallback update: %+v text=%q", fUpd, fText)
+	}
+	if ro, _ := fUpd["rawOutput"].(map[string]any); ro["insertions"] != 2 || ro["deletions"] != 1 {
+		t.Fatalf("unexpected p_fallback counts: %+v", ro)
+	}
+
+	// Verify failed edit does NOT emit patch.v1 and retains error message.
+	errUpd := updates["p_failed"]
+	if errUpd["toolFormat"] == "patch.v1" || errUpd["status"] != "failed" || !strings.Contains(extractToolText(errUpd["content"]), "Could not find oldString") {
+		t.Fatalf("failed edit must not emit patch.v1: %+v", errUpd)
+	}
+}

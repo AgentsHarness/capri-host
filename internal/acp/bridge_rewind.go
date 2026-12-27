@@ -50,10 +50,16 @@ func (b *Bridge) checkpoints(ctx context.Context, source protocol.HistorySource)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) != len(view.promptStarts) {
+	timeline := rewindTimeline(view)
+	if len(rows) != len(timeline.promptStarts) {
 		return nil, fmt.Errorf("%w，历史与原生回退点尚未同步，请刷新后重选", protocol.ErrConflict)
 	}
-	revision := historyDigest(view.branchEntryID(source.ID, source.Cwd, len(rows)-1), view.conversationDigest(len(rows)), original)
+	for i, start := range timeline.promptStarts {
+		if first := &timeline.lines[timeline.order[start]]; first.hasPromptIndex && first.promptIndex != i {
+			return nil, fmt.Errorf("%w，历史与原生回退点尚未同步，请刷新后重选", protocol.ErrConflict)
+		}
+	}
+	revision := historyDigest(timeline.branchEntryID(source.ID, source.Cwd, len(rows)-1), timeline.conversationDigest(len(rows)), original)
 	seen := make(map[int64]bool, len(rows))
 	for _, row := range rows {
 		index := row["index"].(int64)
@@ -63,7 +69,7 @@ func (b *Bridge) checkpoints(ctx context.Context, source protocol.HistorySource)
 		seen[index] = true
 		point := capri.RewindPoint{Index: int(index), Timestamp: row["timestamp"], HasFileChanges: row["hasFileChanges"] == true}
 		point.Summary, _ = row["summary"].(string)
-		point.EntryID = historyDigest(revision, view.branchEntryID(source.ID, source.Cwd, int(index)))
+		point.EntryID = historyDigest(revision, timeline.branchEntryID(source.ID, source.Cwd, int(index)))
 		points[index] = point
 	}
 	// Native restore spans the suffix. A prompt with no edits of its own
@@ -74,9 +80,191 @@ func (b *Bridge) checkpoints(ctx context.Context, source protocol.HistorySource)
 	return points, nil
 }
 
+// rewindTimeline aligns surviving file-order updates with Grok's native rewind
+// prompt_index space. Modern Grok sessions tag every rewindable prompt with
+// update._meta.promptIndex (0, 1, ...) while omitting it on direct user shell
+// commands (!cmd). When a direct shell command precedes promptIndex 0, the
+// generic userRunTurnTracker counts it before seenMarker flips true; rebuild
+// the surviving promptStarts and rewind_marker cuts from marked runs alone so
+// rewind points stay 1-to-1 with native indices while still hashing all
+// surviving messages into the revision digest.
+func rewindTimeline(view *normalizedHistory) *normalizedHistory {
+	firstMarked := -1
+	for i := range view.lines {
+		m := &view.lines[i]
+		if m.isUserChunk && m.hasPromptIndex {
+			firstMarked = m.promptIndex
+			break
+		}
+	}
+	if firstMarked != 0 {
+		return view
+	}
+	out := make([]int, 0, len(view.lines))
+	var promptStarts []int
+	inMarked := false
+	currentPI := -1
+	for idx := range view.lines {
+		m := &view.lines[idx]
+		if m.isRewind {
+			if m.hasRewindTarget && m.rewindTarget >= 0 && m.rewindTarget < len(promptStarts) {
+				out = out[:promptStarts[m.rewindTarget]]
+				promptStarts = promptStarts[:m.rewindTarget]
+			}
+			inMarked = false
+			continue
+		}
+		if m.isUserChunk && m.hasPromptIndex {
+			if !inMarked || m.promptIndex != currentPI {
+				promptStarts = append(promptStarts, len(out))
+				inMarked = true
+				currentPI = m.promptIndex
+			}
+		} else {
+			inMarked = false
+		}
+		out = append(out, idx)
+	}
+	return &normalizedHistory{
+		lines:        view.lines,
+		order:        out,
+		promptStarts: promptStarts,
+	}
+}
+
+// reserveRewind pins the session for a rewind operation. If the session is
+// deferred/unloaded (e.g. opened via resumeLocal after /clone, /fork or idle
+// unload), verify its native files first and restore it to resident before
+// proceeding. Read-only listing shares extensionUsers and waits for an
+// in-flight cold restore instead of reporting a running turn; preview and
+// execute require exclusive historyWrite.
+func (b *Bridge) reserveRewind(ctx context.Context, id, cwd string, write bool) (protocol.HistorySource, func(), error) {
+	if err := b.pinProcess(ctx); err != nil {
+		return protocol.HistorySource{}, nil, err
+	}
+	turnBusyLocked := func(st *SessionState) bool {
+		return st.historyWrite || st.closing || st.compact != nil || st.switchingModel ||
+			st.Busy || st.AwaitingInput || queueHoldsWork(b.queueSnapshots[id])
+	}
+	busyLocked := func(st *SessionState) bool {
+		if turnBusyLocked(st) || st.loading > 0 {
+			return true
+		}
+		return write && st.extensionUsers > 0
+	}
+	b.mu.Lock()
+	for {
+		s := b.sessions[id]
+		if s == nil || cwd != "" && s.Cwd != cwd {
+			b.mu.Unlock()
+			b.unpinProcess()
+			return protocol.HistorySource{}, nil, &HTTPError{Code: 404, Msg: "暂无活动会话或工作目录不匹配"}
+		}
+		if !safeSessionID(id) || id == "." {
+			b.mu.Unlock()
+			b.unpinProcess()
+			return protocol.HistorySource{}, nil, protocol.ErrInvalid
+		}
+		if s.restoring != nil && !turnBusyLocked(s) {
+			done := s.restoring
+			b.mu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				b.unpinProcess()
+				return protocol.HistorySource{}, nil, ctx.Err()
+			}
+			b.mu.Lock()
+			continue
+		}
+		if busyLocked(s) {
+			b.mu.Unlock()
+			b.unpinProcess()
+			return protocol.HistorySource{}, nil, protocol.ErrBusy
+		}
+		source := protocol.HistorySource{ID: id, NativeID: id, Cwd: s.Cwd}
+		if !s.unloaded {
+			if write {
+				s.historyWrite = true
+				b.mu.Unlock()
+				return source, func() {
+					b.mu.Lock()
+					s.historyWrite = false
+					b.mu.Unlock()
+					b.unpinProcess()
+				}, nil
+			}
+			s.extensionUsers++
+			b.mu.Unlock()
+			return source, func() {
+				b.mu.Lock()
+				s.extensionUsers--
+				b.mu.Unlock()
+				b.unpinProcess()
+			}, nil
+		}
+		// Hold extensionUsers while checking native files and restoring the
+		// unloaded actor (ensureResident rejects s.historyWrite).
+		s.extensionUsers++
+		b.mu.Unlock()
+		if err := b.checkHistorySource(source); err != nil {
+			b.mu.Lock()
+			s.extensionUsers--
+			b.mu.Unlock()
+			b.unpinProcess()
+			return protocol.HistorySource{}, nil, err
+		}
+		if err := b.ensureResident(ctx, id); err != nil {
+			b.mu.Lock()
+			s.extensionUsers--
+			b.mu.Unlock()
+			b.unpinProcess()
+			return protocol.HistorySource{}, nil, err
+		}
+		b.mu.Lock()
+		if b.sessions[id] != s || s.unloaded {
+			s.extensionUsers--
+			b.mu.Unlock()
+			b.unpinProcess()
+			return protocol.HistorySource{}, nil, fmt.Errorf("%w，请先重新打开会话", protocol.ErrConflict)
+		}
+		if !write {
+			if busyLocked(s) {
+				s.extensionUsers--
+				b.mu.Unlock()
+				b.unpinProcess()
+				return protocol.HistorySource{}, nil, protocol.ErrBusy
+			}
+			source.Cwd = s.Cwd
+			b.mu.Unlock()
+			return source, func() {
+				b.mu.Lock()
+				s.extensionUsers--
+				b.mu.Unlock()
+				b.unpinProcess()
+			}, nil
+		}
+		s.extensionUsers--
+		if busyLocked(s) {
+			b.mu.Unlock()
+			b.unpinProcess()
+			return protocol.HistorySource{}, nil, protocol.ErrBusy
+		}
+		s.historyWrite = true
+		source.Cwd = s.Cwd
+		b.mu.Unlock()
+		return source, func() {
+			b.mu.Lock()
+			s.historyWrite = false
+			b.mu.Unlock()
+			b.unpinProcess()
+		}, nil
+	}
+}
+
 func (b *Bridge) Rewind(ctx context.Context, req capri.RewindRequest) (capri.RewindResult, error) {
 	var out capri.RewindResult
-	source, release, err := b.reserveHistory(req.SessionID, req.Cwd)
+	source, release, err := b.reserveRewind(ctx, req.SessionID, req.Cwd, req.Action != capri.RewindActionList)
 	if err != nil {
 		return out, err
 	}

@@ -220,13 +220,17 @@ func (p *peer) sessionState(ctx context.Context, changed bool) (object, error) {
 }
 
 func (p *peer) readSession(ctx context.Context, input object) (any, error) {
+	var (
+		res any
+		err error
+	)
 	switch input["action"] {
 	case "state":
-		return p.sessionState(ctx, false)
+		res, err = p.sessionState(ctx, false)
 	case "ui":
 		return p.display.snapshot(), nil
 	case "last":
-		return p.Call(ctx, object{"type": "get_last_assistant_text"})
+		res, err = p.Call(ctx, object{"type": "get_last_assistant_text"})
 	case "entries", "messages":
 		offset, limit := pageValue(input, "offset", 0), pageValue(input, "limit", 40)
 		if offset < 0 || limit < 1 || limit > 100 {
@@ -237,9 +241,10 @@ func (p *peer) readSession(ctx context.Context, input object) (any, error) {
 		if after := stdio.Text(input["since"]); key == "entries" && after != "" {
 			request["since"] = after
 		}
-		result, err := p.Call(ctx, request)
-		if err != nil {
-			return nil, err
+		result, callErr := p.Call(ctx, request)
+		if callErr != nil {
+			err = callErr
+			break
 		}
 		rows := stdio.List(result[key])
 		if rows == nil {
@@ -253,6 +258,10 @@ func (p *peer) readSession(ctx context.Context, input object) (any, error) {
 	default:
 		return nil, protocol.ErrInvalid
 	}
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return res, err
 }
 
 func pageValue(input object, key string, fallback int) int {

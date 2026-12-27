@@ -81,6 +81,7 @@ function activationProvider(ctx, config, changed) {
   }
   return {
     busy: () => handles.size > 0 || closing.size > 0,
+    async settle(id) { if (closing.has(id)) await closing.get(id) },
     async resolveAgent(id) { return { agent: await resolve(id) } },
     async create(request) { await resolve(request.sessionId, request); return { sessionId: request.sessionId } },
   }
@@ -247,4 +248,8 @@ export async function sideAgent(id) {
   const found = await activation.resolveAgent(id)
   if (found.error) throw found.error
   return found.agent
+}
+
+export async function settleSide(id) {
+  await activation?.settle?.(id)
 }

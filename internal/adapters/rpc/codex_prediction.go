@@ -101,15 +101,11 @@ func (p *peer) samplePrediction(ctx context.Context, source, trigger string) err
 }
 
 func (p *peer) emitPrediction(source string, response object) {
-	var result struct {
-		Suggestion string `json:"suggestion"`
-	}
-	if source == "" || response["sourceTurnId"] != source ||
-		json.Unmarshal([]byte(stdio.Text(response["text"])), &result) != nil {
+	if source == "" || response["sourceTurnId"] != source {
 		return
 	}
-	text := strings.TrimSpace(result.Suggestion)
-	if text == "" {
+	text, ok := parsePredictionSuggestion(stdio.Text(response["text"]))
+	if !ok {
 		return
 	}
 	p.mu.Lock()
@@ -121,4 +117,24 @@ func (p *peer) emitPrediction(source string, response object) {
 	if current {
 		p.sink.Emit(protocol.Event{Type: protocol.Prediction, PredictionTurnID: source, Text: text})
 	}
+}
+
+// thread/sample does not enforce a structured output schema, so models may
+// wrap the JSON object in markdown code fences. Unwrap a single outer fence
+// before strict JSON decoding.
+func parsePredictionSuggestion(raw string) (string, bool) {
+	payload := strings.TrimSpace(raw)
+	if strings.HasPrefix(payload, "```") && strings.HasSuffix(payload, "```") {
+		if nl := strings.IndexByte(payload, '\n'); nl > 0 && nl < len(payload)-3 {
+			payload = strings.TrimSpace(payload[nl+1 : len(payload)-3])
+		}
+	}
+	var result struct {
+		Suggestion string `json:"suggestion"`
+	}
+	if json.Unmarshal([]byte(payload), &result) != nil {
+		return "", false
+	}
+	text := strings.TrimSpace(result.Suggestion)
+	return text, text != ""
 }

@@ -27,7 +27,9 @@ type dshPatch struct {
 		Provider        string
 		Model           string
 		Providers       map[string]struct {
-			Models []struct {
+			DisplayName string `yaml:"displayName"`
+			Reasoning   string `yaml:"reasoning"`
+			Models      []struct {
 				ID            string
 				Name          string
 				Input         []string
@@ -38,13 +40,22 @@ type dshPatch struct {
 	}
 }
 
-func dshPatchPaths(home string) []string {
+func dshPatchFiles(home string) []string {
 	return []string{filepath.Join(home, "profiles", "acp", "cordis.patch.yml"), filepath.Join(home, "cordis.patch.yml")}
+}
+
+// dshPatchPaths feeds Driver.PreviewSources() for runtime preview cache
+// invalidation. Include the ACP profile manifest (profiles/acp/package.json),
+// which pins DSH's provider bundles and out-of-tree plugins (and is not
+// rewritten on normal startup), so bundle changes and upgrades past
+// pre-disambiguation dsh.json snapshots automatically bust stale cached catalogs.
+func dshPatchPaths(home string) []string {
+	return append(dshPatchFiles(home), filepath.Join(home, "profiles", "acp", "package.json"))
 }
 
 func dshPatches(home string) ([]dshPatch, error) {
 	var patches []dshPatch
-	for _, path := range dshPatchPaths(home) {
+	for _, path := range dshPatchFiles(home) {
 		data, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
 			continue
@@ -70,6 +81,7 @@ func dshPreview(home string) (capri.ModelCatalog, error) {
 		return capri.ModelCatalog{}, err
 	}
 	byProvider := map[string][]capri.CatalogModel{}
+	providerNames := map[string]string{}
 	var catalog capri.ModelCatalog
 	for _, patch := range patches {
 		cfg := patch.Config
@@ -81,6 +93,7 @@ func dshPreview(home string) (capri.ModelCatalog, error) {
 		case "llm-pi-ai":
 			if patch.Disabled {
 				clear(byProvider)
+				clear(providerNames)
 				continue
 			}
 			for provider, entry := range cfg.Providers {
@@ -88,6 +101,7 @@ func dshPreview(home string) (capri.ModelCatalog, error) {
 					continue
 				}
 				byProvider[provider] = nil
+				providerNames[provider] = dshProviderDisplayName(entry.DisplayName, provider)
 				for _, m := range entry.Models {
 					if m.ID == "" {
 						continue
@@ -99,23 +113,53 @@ func dshPreview(home string) (capri.ModelCatalog, error) {
 						row.Name = m.ID
 					}
 					if len(m.Efforts) > 0 {
-						options := []any{object{"value": "", "name": "Provider default"}}
 						levels := slices.Sorted(maps.Keys(m.Efforts))
 						order := []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 						slices.SortStableFunc(levels, func(a, b string) int { return cmp.Compare(slices.Index(order, a), slices.Index(order, b)) })
+						// Mirror dsh-llm-pi-ai's impliedReasoningLevel: when "off" or a
+						// provider-level reasoning default is present, DSH ACP omits the
+						// synthetic "Provider default" ("") choice.
+						defaultEffort := ""
+						if entry.Reasoning != "" && slices.Contains(levels, entry.Reasoning) {
+							defaultEffort = entry.Reasoning
+						} else if slices.Contains(levels, "off") {
+							defaultEffort = "off"
+						}
+						var options []any
+						if defaultEffort == "" {
+							options = append(options, object{"value": "", "name": "Provider default"})
+						}
 						for _, value := range levels {
-							options = append(options, object{"value": value, "name": value})
+							label := value
+							if len(label) > 0 {
+								label = strings.ToUpper(label[:1]) + label[1:]
+							}
+							options = append(options, object{"value": value, "name": label})
 						}
 						readDSHEfforts(&row, []any{object{"id": "reasoning_effort", "options": options}})
+						if defaultEffort != "" {
+							row.DefaultEffort = defaultEffort
+							for i := range row.EffortOptions {
+								if row.EffortOptions[i].Value == defaultEffort {
+									row.EffortOptions[i].Default = true
+								}
+							}
+						}
 					}
 					byProvider[provider] = append(byProvider[provider], row)
 				}
 			}
 		}
 	}
+	var groups []string
 	for _, provider := range slices.Sorted(maps.Keys(byProvider)) {
-		catalog.AvailableModels = append(catalog.AvailableModels, byProvider[provider]...)
+		label := dshProviderDisplayName(providerNames[provider], provider)
+		for _, row := range byProvider[provider] {
+			catalog.AvailableModels = append(catalog.AvailableModels, row)
+			groups = append(groups, label)
+		}
 	}
+	disambiguateDSHModels(catalog.AvailableModels, groups)
 	for _, row := range catalog.AvailableModels {
 		if row.SupportsImages != nil && *row.SupportsImages {
 			catalog.SupportsImages = new(true)

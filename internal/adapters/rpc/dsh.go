@@ -3,6 +3,7 @@ package rpc
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -102,26 +103,122 @@ func acpConfig(options []any, id string) object {
 	return nil
 }
 
+type groupedOption struct {
+	option object
+	group  string
+}
+
 // ACP select options may be grouped by provider. The value itself is
 // opaque (DSH currently encodes a JSON tuple), including any whitespace.
 func selectOptions(entry object) []object {
-	var out []object
+	grouped := selectOptionsWithGroup(entry, "")
+	out := make([]object, 0, len(grouped))
+	for _, item := range grouped {
+		out = append(out, item.option)
+	}
+	return out
+}
+
+func selectOptionsWithGroup(entry object, group string) []groupedOption {
+	var out []groupedOption
 	for _, v := range stdio.List(entry["options"]) {
 		option := stdio.Map(v)
 		if option["options"] != nil {
-			out = append(out, selectOptions(option)...)
+			nextGroup := cmp.Or(stdio.Text(option["name"]), stdio.Text(option["group"]), group)
+			out = append(out, selectOptionsWithGroup(option, nextGroup)...)
 		} else if _, ok := option["value"].(string); ok {
-			out = append(out, option)
+			out = append(out, groupedOption{option: option, group: group})
 		}
 	}
 	return out
+}
+
+func parseDSHModelTuple(id string) (provider, model string, ok bool) {
+	var tuple []string
+	if len(id) < 2 || id[0] != '[' || json.Unmarshal([]byte(id), &tuple) != nil || len(tuple) != 2 {
+		return "", "", false
+	}
+	if tuple[0] == "" && tuple[1] == "" {
+		return "", "", false
+	}
+	return tuple[0], tuple[1], true
+}
+
+func dshProviderDisplayName(label, provider string) string {
+	trimmed := strings.TrimSpace(label)
+	switch strings.ToLower(cmp.Or(trimmed, provider)) {
+	case "deepseek-official":
+		return "DeepSeek API"
+	case "deepseek-account":
+		return "DeepSeek Account"
+	}
+	return cmp.Or(trimmed, provider)
+}
+
+// DSH encodes opaque model IDs as JSON tuples `["provider","model"]`. When two
+// providers advertise the same model display name (e.g. DeepSeek API and
+// DeepSeek Account both listing "DeepSeek-V4-Pro"), disambiguate with the
+// human-readable provider label so the UI never falls back to the raw JSON array.
+func disambiguateDSHModels(rows []capri.CatalogModel, groups []string) {
+	for i := range rows {
+		trimmed := strings.TrimSpace(rows[i].Name)
+		if trimmed == "" {
+			if provider, model, ok := parseDSHModelTuple(rows[i].ModelID); ok {
+				rows[i].Name = cmp.Or(model, provider)
+			}
+		} else if provider, model, ok := parseDSHModelTuple(trimmed); ok {
+			rows[i].Name = cmp.Or(model, provider)
+		} else {
+			rows[i].Name = trimmed
+		}
+	}
+	counts := make(map[string]int, len(rows))
+	for _, row := range rows {
+		if key := strings.ToLower(strings.TrimSpace(row.Name)); key != "" {
+			counts[key]++
+		}
+	}
+	for i := range rows {
+		key := strings.ToLower(strings.TrimSpace(rows[i].Name))
+		if counts[key] <= 1 {
+			continue
+		}
+		var groupLabel string
+		if i < len(groups) {
+			groupLabel = groups[i]
+		}
+		provider, _, _ := parseDSHModelTuple(rows[i].ModelID)
+		if providerLabel := dshProviderDisplayName(groupLabel, provider); providerLabel != "" {
+			rows[i].Name = rows[i].Name + " · " + providerLabel
+		}
+	}
+	clear(counts)
+	for _, row := range rows {
+		if key := strings.ToLower(strings.TrimSpace(row.Name)); key != "" {
+			counts[key]++
+		}
+	}
+	for i := range rows {
+		key := strings.ToLower(strings.TrimSpace(rows[i].Name))
+		if counts[key] <= 1 {
+			continue
+		}
+		if provider, model, ok := parseDSHModelTuple(rows[i].ModelID); ok {
+			suffix := cmp.Or(model, provider)
+			if suffix != "" {
+				rows[i].Name = rows[i].Name + " · " + suffix
+			}
+		}
+	}
 }
 
 func (connection *peer) acpModels() capri.ModelCatalog {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	rows := []capri.CatalogModel{}
-	for _, option := range selectOptions(acpConfig(connection.options, "model")) {
+	groups := []string{}
+	for _, item := range selectOptionsWithGroup(acpConfig(connection.options, "model"), "") {
+		option := item.option
 		model := stdio.Text(option["value"])
 		if model == "" {
 			continue
@@ -136,6 +233,10 @@ func (connection *peer) acpModels() capri.ModelCatalog {
 			applyAGYEfforts(&row, connection.agyEfforts)
 		}
 		rows = append(rows, row)
+		groups = append(groups, item.group)
+	}
+	if connection.driver == nil || connection.driver.Kind == "dsh" {
+		disambiguateDSHModels(rows, groups)
 	}
 	return capri.ModelCatalog{SupportsImages: new(connection.images), AvailableModels: rows, CurrentModelID: connection.model, ReasoningEffort: connection.effort}
 }

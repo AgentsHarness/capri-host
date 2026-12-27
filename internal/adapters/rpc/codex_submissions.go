@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"math"
 	"net/http"
 	"strings"
@@ -14,7 +15,19 @@ import (
 )
 
 func (p *peer) codexSubmissions(ctx context.Context, input object) (any, error) {
-	return p.threadCall(ctx, "thread/queue/list", fields(input, "limit", "cursor"))
+	result, err := p.threadCall(ctx, "thread/queue/list", fields(input, "limit", "cursor"))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var rejection *stdio.Rejection
+		if input["cursor"] == nil && errors.As(err, &rejection) && rejection.Code == -32600 &&
+			strings.HasPrefix(rejection.Message, "thread "+p.id+" is not materialized yet;") {
+			return object{"data": []any{}, "nextCursor": nil}, nil
+		}
+		return nil, err
+	}
+	return result, nil
 }
 
 func (p *peer) changeCodexSubmissions(ctx context.Context, input object) (any, error) {

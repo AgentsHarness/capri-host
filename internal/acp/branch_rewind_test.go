@@ -4,10 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
@@ -382,5 +389,529 @@ func TestRewindFilesContainmentAndRecheck(t *testing.T) {
 	}
 	if data, err := os.ReadFile(outside); err != nil || string(data) != "keep" {
 		t.Fatal(err)
+	}
+}
+
+func TestRewindRestoresUnloadedSession(t *testing.T) {
+	home := t.TempDir()
+	b, w := historyBridge(t, home)
+	cwd := "/ws"
+	const id = "sess-1"
+	writeSessionFile(t, home, cwd, id, []string{
+		histEnvelope(id, 1, 1000, msgUserChunk("first")),
+		histEnvelope(id, 2, 1001, msgAgentChunk("reply")),
+	})
+	b.mu.Lock()
+	b.sessions[id].unloaded = true
+	b.mu.Unlock()
+
+	var result capri.RewindResult
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		result, err = b.Rewind(t.Context(), capri.RewindRequest{
+			Action: capri.RewindActionList,
+			Target: capri.Target{SessionID: id, Cwd: cwd},
+		})
+		done <- err
+	}()
+	// ensureResident sends session/load first, then rewindPoints sends _x.ai/rewind/points.
+	resolveNext(t, b, w, map[string]any{"sessionId": id})
+	resolveNext(t, b, w, map[string]any{
+		"points": []any{map[string]any{"index": 0, "has_file_changes": false}},
+	})
+	if err := <-done; err != nil {
+		t.Fatalf("Rewind on unloaded session failed: %v", err)
+	}
+	if b.SessionUnloaded(id) {
+		t.Fatal("expected session to become resident after Rewind restore")
+	}
+	if len(result.Points) != 1 || result.Points[0].EntryID == "" {
+		t.Fatalf("unexpected rewind points: %+v", result.Points)
+	}
+}
+
+func TestRewindUnloadedRejectsAliasedSessionWithoutWakingAgent(t *testing.T) {
+	home := t.TempDir()
+	b, w := historyBridge(t, home)
+	cwd := t.TempDir()
+	const id = "sess-1"
+	origin := writeSessionFile(t, home, cwd, "another", []string{histEnvelope(id, 1, 1000, msgUserChunk("first"))})
+	target := sessionUpdatesFile(home, cwd, id)
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(origin, target); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	b.sessions[id].Cwd = cwd
+	b.sessions[id].unloaded = true
+	b.mu.Unlock()
+
+	if _, err := b.Rewind(t.Context(), capri.RewindRequest{
+		Action: capri.RewindActionList,
+		Target: capri.Target{SessionID: id, Cwd: cwd},
+	}); !errors.Is(err, protocol.ErrConflict) || w.last() != nil {
+		t.Fatalf("expected ErrConflict with no agent calls, got err=%v last=%v", err, w.last())
+	}
+}
+
+func TestRewindSkipsLeadingUnmarkedShellBeforePromptZero(t *testing.T) {
+	home := t.TempDir()
+	b, w := historyBridge(t, home)
+	const id = "sess-1"
+	const cwd = "/ws"
+
+	shellChunk := func(cmd string) map[string]any {
+		return map[string]any{
+			"sessionUpdate": "user_message_chunk",
+			"content": map[string]any{
+				"type":  "text",
+				"text":  cmd,
+				"_meta": map[string]any{"bash_command": cmd},
+			},
+			"_meta": map[string]any{"modelId": "offline"},
+		}
+	}
+	listWith := func(lines []string, nativePoints []any) ([]capri.RewindPoint, error) {
+		t.Helper()
+		writeSessionFile(t, home, cwd, id, lines)
+		var res capri.RewindResult
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			res, err = b.Rewind(t.Context(), capri.RewindRequest{
+				Action: capri.RewindActionList,
+				Target: capri.Target{SessionID: id, Cwd: cwd},
+			})
+			done <- err
+		}()
+		resolveNext(t, b, w, map[string]any{"rewind_points": nativePoints})
+		return res.Points, <-done
+	}
+
+	// Suite A sequence: direct !shell command (no promptIndex), Turn 0 (file edit),
+	// direct !shell command between turns, Turn 1 (cancelled), /compact markers.
+	base := []string{
+		histEnvelope(id, 1, 1000, shellChunk("echo CAPRI_GROK_SHELL_VERIFIED")),
+		histEnvelope(id, 2, 1001, map[string]any{"sessionUpdate": "turn_completed", "stop_reason": "end_turn"}),
+		histEnvelope(id, 3, 1010, msgUserChunkMeta("Edit src/math.ts", map[string]any{"promptIndex": 0})),
+		histEnvelope(id, 4, 1011, msgAgentChunk("edited")),
+		histEnvelope(id, 5, 1012, map[string]any{"sessionUpdate": "turn_completed", "stop_reason": "end_turn"}),
+		histEnvelope(id, 6, 1020, shellChunk("echo BETWEEN")),
+		histEnvelope(id, 7, 1030, msgUserChunkMeta("Write an essay", map[string]any{"promptIndex": 1})),
+		histEnvelope(id, 8, 1031, msgAgentChunk("partial")),
+		histEnvelope(id, 9, 1032, map[string]any{"sessionUpdate": "turn_completed", "stop_reason": "cancelled"}),
+		histEnvelope(id, 10, 1040, map[string]any{"sessionUpdate": "compaction_checkpoint"}),
+		histEnvelope(id, 11, 1041, map[string]any{"sessionUpdate": "auto_compact_completed"}),
+	}
+	twoNative := []any{
+		map[string]any{"prompt_index": 0, "has_file_changes": true, "prompt_preview": "Edit src/math.ts"},
+		map[string]any{"prompt_index": 1, "has_file_changes": false, "prompt_preview": "Write an essay"},
+	}
+
+	pts, err := listWith(base, twoNative)
+	if err != nil || len(pts) != 2 {
+		t.Fatalf("list after leading !shell failed: pts=%+v err=%v", pts, err)
+	}
+	if !pts[0].HasFileChanges || pts[1].HasFileChanges || pts[0].EntryID == "" || pts[1].EntryID == "" || pts[0].EntryID == pts[1].EntryID {
+		t.Fatalf("unexpected rewind points: %+v", pts)
+	}
+
+	// Mutating the leading !shell record must still invalidate the revision digest.
+	editedShell := append([]string(nil), base...)
+	editedShell[0] = histEnvelope(id, 1, 1000, shellChunk("echo CHANGED"))
+	pts2, err := listWith(editedShell, twoNative)
+	if err != nil || len(pts2) != 2 || pts2[0].EntryID == pts[0].EntryID || pts2[1].EntryID == pts[1].EntryID {
+		t.Fatalf("changing leading !shell must invalidate EntryIDs: before=%+v after=%+v err=%v", pts, pts2, err)
+	}
+
+	// After rewinding to target_prompt_index=1, rewind_marker must cut Turn 1
+	// and keep Turn 0 (promptIndex=0) despite the leading unmarked !shell.
+	afterRewind := append(append([]string(nil), base...),
+		histEnvelope(id, 12, 1050, msgRewindMarker(1)),
+	)
+	oneNative := []any{twoNative[0]}
+	kept, err := listWith(afterRewind, oneNative)
+	if err != nil || len(kept) != 1 || kept[0].Index != 0 || kept[0].EntryID == "" {
+		t.Fatalf("list after rewind_marker(1) with leading !shell failed: kept=%+v err=%v", kept, err)
+	}
+
+	// Appending a new promptIndex=1 after rewind_marker(1) must produce a fresh EntryID.
+	afterFollowUp := append(append([]string(nil), afterRewind...),
+		histEnvelope(id, 13, 1060, msgUserChunkMeta("Write an essay", map[string]any{"promptIndex": 1})),
+	)
+	reborn, err := listWith(afterFollowUp, twoNative)
+	if err != nil || len(reborn) != 2 || reborn[1].EntryID == pts[1].EntryID {
+		t.Fatalf("post-rewind promptIndex=1 must get a fresh EntryID: before=%+v after=%+v err=%v", pts, reborn, err)
+	}
+
+	// Safety invariant: even when total user_message_chunk count (1 !shell + 1 prompt)
+	// equals len(nativePoints) == 2, a missing promptIndex=1 on disk must fail ErrConflict.
+	missingTurn1 := base[:5]
+	if _, err := listWith(missingTurn1, twoNative); !errors.Is(err, protocol.ErrConflict) {
+		t.Fatalf("expected ErrConflict when promptIndex=1 is missing on disk, got %v", err)
+	}
+
+	// Safety invariant: a promptIndex gap (0 -> 2) must fail ErrConflict.
+	gapped := []string{
+		histEnvelope(id, 1, 1000, shellChunk("echo CAPRI_GROK_SHELL_VERIFIED")),
+		histEnvelope(id, 2, 1010, msgUserChunkMeta("P0", map[string]any{"promptIndex": 0})),
+		histEnvelope(id, 3, 1020, msgUserChunkMeta("P2", map[string]any{"promptIndex": 2})),
+	}
+	if _, err := listWith(gapped, twoNative); !errors.Is(err, protocol.ErrConflict) {
+		t.Fatalf("expected ErrConflict for promptIndex gap, got %v", err)
+	}
+}
+
+func TestRewindListWaitsForColdRestoreAndAllowsConcurrentExtensionUsers(t *testing.T) {
+	home := t.TempDir()
+	b, w := historyBridge(t, home)
+	const id = "sess-1"
+	const cwd = "/ws"
+	writeSessionFile(t, home, cwd, id, []string{
+		histEnvelope(id, 1, 1000, msgUserChunkMeta("first", map[string]any{"promptIndex": 0})),
+		histEnvelope(id, 2, 1001, msgAgentChunk("reply")),
+	})
+	b.mu.Lock()
+	b.sessions[id].unloaded = true
+	b.mu.Unlock()
+
+	// Simulate a post-/clone session-switch background read (e.g. catalogChanges
+	// or MCPList) holding ReserveSessionAction while restoring the unloaded actor.
+	extDone := make(chan func(), 1)
+	extErr := make(chan error, 1)
+	go func() {
+		release, err := b.ReserveSessionAction(t.Context(), id, cwd)
+		if err != nil {
+			extErr <- err
+			return
+		}
+		extDone <- release
+	}()
+	// Wait until ReserveSessionAction has entered session/load (s.restoring != nil, s.loading > 0).
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		b.mu.Lock()
+		inRestore := b.sessions[id].restoring != nil && b.sessions[id].loading > 0 && b.sessions[id].extensionUsers > 0
+		b.mu.Unlock()
+		if inRestore {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ReserveSessionAction did not enter cold restore")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Call Rewind(list) while the cold restore is STILL in flight.
+	var listRes capri.RewindResult
+	listDone := make(chan error, 1)
+	go func() {
+		var err error
+		listRes, err = b.Rewind(t.Context(), capri.RewindRequest{
+			Action: capri.RewindActionList,
+			Target: capri.Target{SessionID: id, Cwd: cwd},
+		})
+		listDone <- err
+	}()
+	// Give Rewind(list) a moment to park on s.restoring rather than rejecting with ErrBusy.
+	time.Sleep(25 * time.Millisecond)
+	select {
+	case err := <-listDone:
+		t.Fatalf("Rewind(list) returned early during cold restore: %v", err)
+	default:
+	}
+
+	// Complete session/load; ReserveSessionAction still holds extensionUsers == 1.
+	resolveNext(t, b, w, map[string]any{"sessionId": id})
+	var releaseExt func()
+	select {
+	case err := <-extErr:
+		t.Fatalf("ReserveSessionAction failed: %v", err)
+	case releaseExt = <-extDone:
+	}
+
+	// Rewind(list) proceeds even while extensionUsers == 1.
+	resolveNext(t, b, w, map[string]any{
+		"rewind_points": []any{map[string]any{"prompt_index": 0, "has_file_changes": false, "prompt_preview": "first"}},
+	})
+	if err := <-listDone; err != nil || len(listRes.Points) != 1 || listRes.Points[0].EntryID == "" {
+		releaseExt()
+		t.Fatalf("Rewind(list) during cold restore / extensionUsers failed: res=%+v err=%v", listRes, err)
+	}
+
+	// Mutating Rewind(execute) must still reject while extensionUsers > 0.
+	if _, err := b.Rewind(t.Context(), capri.RewindRequest{
+		Action:    capri.RewindActionExecute,
+		Mode:      capri.ConversationOnly,
+		EntryID:   listRes.Points[0].EntryID,
+		Confirmed: true,
+		Target:    capri.Target{SessionID: id, Cwd: cwd},
+	}); !errors.Is(err, protocol.ErrBusy) {
+		releaseExt()
+		t.Fatalf("Rewind(execute) with active extensionUsers = %v, want ErrBusy", err)
+	}
+	releaseExt()
+
+	// Real running turn must still reject Rewind(list) with ErrBusy.
+	b.mu.Lock()
+	b.sessions[id].Busy = true
+	b.mu.Unlock()
+	if _, err := b.Rewind(t.Context(), capri.RewindRequest{
+		Action: capri.RewindActionList,
+		Target: capri.Target{SessionID: id, Cwd: cwd},
+	}); !errors.Is(err, protocol.ErrBusy) {
+		t.Fatalf("Rewind(list) while Busy = %v, want ErrBusy", err)
+	}
+}
+
+func TestGrokNativeRewindAfterDirectShellCancelCompactClone(t *testing.T) {
+	t.Setenv("ACP_INIT_CLIENT_IDENTIFIER", "")
+	bin := os.Getenv("CAPRI_TEST_GROK_BIN")
+	if bin == "" {
+		t.Skip("set CAPRI_TEST_GROK_BIN to run the isolated native test")
+	}
+	if !filepath.IsAbs(bin) {
+		t.Fatal("expected an absolute binary path")
+	}
+	dir := t.TempDir()
+	home, cwd := filepath.Join(dir, ".grok"), filepath.Join(dir, "repo")
+	srcDir := filepath.Join(cwd, "src")
+	for _, path := range []string{home, cwd, srcDir} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mathFile := filepath.Join(srcDir, "math.ts")
+	const origMath = "export const add = (a: number, b: number) => a + b;\n"
+	const editedMath = "export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\n"
+	if err := os.WriteFile(mathFile, []byte(origMath), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "src/math.ts"}, {"-c", "user.name=offline", "-c", "user.email=test@example.org", "commit", "-qm", "base"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cwd
+		cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+
+	var phase atomic.Int32 // 1 = edit math.ts, 2 = slow cancel turn, 3 = compact
+	slowStarted := make(chan struct{}, 1)
+	slowRelease := make(chan struct{})
+	var cancelOnce sync.Once
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		var req struct {
+			Tools    []json.RawMessage `json:"tools"`
+			Messages []struct {
+				Role string `json:"role"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		switch phase.Load() {
+		case 1:
+			if len(req.Tools) > 0 && len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == "user" {
+				args, _ := json.Marshal(map[string]string{"file_path": mathFile, "content": editedMath})
+				fmt.Fprintf(w, `data: {"id":"fixture","object":"chat.completion.chunk","created":1700000000,"model":"offline","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"edit_1","type":"function","function":{"name":"write","arguments":%q}}]},"finish_reason":null}]}`+"\n\n", args)
+				fmt.Fprint(w, `data: {"id":"fixture","object":"chat.completion.chunk","created":1700000000,"model":"offline","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+				return
+			}
+			fmt.Fprint(w, `data: {"id":"fixture","object":"chat.completion.chunk","created":1700000000,"model":"offline","choices":[{"index":0,"delta":{"role":"assistant","content":"Added sub() to src/math.ts."},"finish_reason":null}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"id":"fixture","object":"chat.completion.chunk","created":1700000000,"model":"offline","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+		case 2:
+			fmt.Fprint(w, `data: {"id":"fixture","object":"chat.completion.chunk","created":1700000000,"model":"offline","choices":[{"index":0,"delta":{"role":"assistant","content":"Compilers transform source code... "},"finish_reason":null}]}`+"\n\n")
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			select {
+			case slowStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-slowRelease:
+			case <-r.Context().Done():
+			}
+		default:
+			text := "Summary: " + strings.Repeat("Edited src/math.ts and started an essay. ", 18)
+			fmt.Fprintf(w, "data: {\"id\":\"fixture\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"offline\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":%q},\"finish_reason\":null}]}\n\n", text)
+			fmt.Fprint(w, `data: {"id":"fixture","object":"chat.completion.chunk","created":1700000000,"model":"offline","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+		}
+	}))
+	defer model.Close()
+
+	cfg := nativeGrokConfig(t, dir, model.URL)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	b := NewBridge(cfg)
+	defer b.Shutdown()
+	id, err := b.CreateSession(ctx, SessionConfig{Cwd: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, unsubscribe := b.Subscribe()
+	defer unsubscribe()
+
+	runTurn := func(blocks []ContentBlock, wantStop string, approve bool, cancelOnStream bool) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			stop, _, err := b.PromptWithOpts(ctx, id, blocks, PromptOpts{})
+			if err == nil && stop != wantStop {
+				err = fmt.Errorf("stop = %q, want %q", stop, wantStop)
+			}
+			done <- err
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			case <-slowStarted:
+				if cancelOnStream {
+					cancelOnce.Do(func() {
+						time.Sleep(150 * time.Millisecond)
+						b.Cancel(id)
+						close(slowRelease)
+					})
+				}
+			case ev := <-events:
+				if ev["type"] != "client_request" || !approve {
+					continue
+				}
+				if err := b.RespondInteraction(capri.ClientResponse{
+					RequestID: ev["requestId"].(string), SessionID: ev["sessionId"].(string),
+					InteractionKind: ev["interactionKind"].(string), ReceivedAt: ev["receivedAt"].(int64),
+					Result: map[string]any{"outcome": "accepted", "optionId": "allow-once"},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+
+	// 1. Direct user shell command (!echo CAPRI_GROK_SHELL_VERIFIED)
+	runTurn([]ContentBlock{{
+		"type":  "text",
+		"text":  "echo CAPRI_GROK_SHELL_VERIFIED",
+		"_meta": map[string]any{"bash_command": "echo CAPRI_GROK_SHELL_VERIFIED"},
+	}}, "end_turn", true, false)
+
+	// 2. Turn 1: Edit src/math.ts
+	phase.Store(1)
+	runTurn([]ContentBlock{{"type": "text", "text": "Edit src/math.ts to add sub()"}}, "end_turn", true, false)
+	if got, err := os.ReadFile(mathFile); err != nil || string(got) != editedMath {
+		t.Fatalf("math.ts not edited: got=%q err=%v", got, err)
+	}
+
+	// 3. Cancelled streaming turn
+	phase.Store(2)
+	runTurn([]ContentBlock{{"type": "text", "text": "Write a 40-line essay about compilers"}}, "cancelled", false, true)
+
+	// 4. /compact
+	phase.Store(3)
+	if _, err := b.CompactSession(ctx, id, ""); err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+
+	// 5. /clone + deferred local resume (unloaded=true)
+	source := protocol.HistorySource{ID: id, NativeID: id, Cwd: cwd}
+	cloned, err := b.Branch(ctx, source, capri.BranchActionClone, "")
+	if err != nil || cloned.Session == nil {
+		t.Fatalf("Branch(clone): res=%+v err=%v", cloned, err)
+	}
+	cloneID := cloned.Session.ID
+	if _, err := b.ResumeSession(ctx, cloneID, cwd); err != nil {
+		t.Fatalf("ResumeSession(clone): %v", err)
+	}
+
+	// Immediately race a background CommandCatalog (cold restore) with Rewind(list) on the clone.
+	cmdDone := make(chan error, 1)
+	go func() {
+		_, err := b.CommandCatalog(ctx, cloneID, false)
+		cmdDone <- err
+	}()
+	cloneList, err := b.Rewind(ctx, capri.RewindRequest{
+		Action: capri.RewindActionList,
+		Target: capri.Target{SessionID: cloneID, Cwd: cwd},
+	})
+	if err != nil || len(cloneList.Points) != 2 {
+		t.Fatalf("Rewind(list) on cloned session: res=%+v err=%v", cloneList, err)
+	}
+	<-cmdDone
+
+	// Execute conversation_only rewind on the clone to index 1 (undo cancelled turn),
+	// then list again to confirm promptIndex 0 survives despite leading !shell.
+	if _, err := b.Rewind(ctx, capri.RewindRequest{
+		Action:    capri.RewindActionExecute,
+		Mode:      capri.ConversationOnly,
+		EntryID:   cloneList.Points[1].EntryID,
+		Confirmed: true,
+		Target:    capri.Target{SessionID: cloneID, Cwd: cwd},
+	}); err != nil {
+		t.Fatalf("Rewind(execute, 1) on clone: %v", err)
+	}
+	// Wait briefly for Grok's async rewind_marker flush, then list again.
+	var afterCloneRewind capri.RewindResult
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		afterCloneRewind, err = b.Rewind(ctx, capri.RewindRequest{
+			Action: capri.RewindActionList,
+			Target: capri.Target{SessionID: cloneID, Cwd: cwd},
+		})
+		if err == nil && len(afterCloneRewind.Points) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Rewind(list) on clone after rewind(1): res=%+v err=%v", afterCloneRewind, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Rewind on the main session (list -> preview -> execute all to index 0).
+	mainList, err := b.Rewind(ctx, capri.RewindRequest{
+		Action: capri.RewindActionList,
+		Target: capri.Target{SessionID: id, Cwd: cwd},
+	})
+	if err != nil || len(mainList.Points) != 2 || !mainList.Points[0].HasFileChanges {
+		t.Fatalf("Rewind(list) on main session: res=%+v err=%v", mainList, err)
+	}
+	preview, err := b.Rewind(ctx, capri.RewindRequest{
+		Action:  capri.RewindActionPreview,
+		Mode:    capri.ConversationAndFiles,
+		EntryID: mainList.Points[0].EntryID,
+		Target:  capri.Target{SessionID: id, Cwd: cwd},
+	})
+	if err != nil || preview.PreviewID == "" {
+		t.Fatalf("Rewind(preview, 0) on main: res=%+v err=%v", preview, err)
+	}
+	applied, err := b.Rewind(ctx, capri.RewindRequest{
+		Action:           capri.RewindActionExecute,
+		Mode:             capri.ConversationAndFiles,
+		EntryID:          mainList.Points[0].EntryID,
+		PreviewID:        preview.PreviewID,
+		Confirmed:        true,
+		ConfirmConflicts: len(preview.Conflicts) > 0,
+		Target:           capri.Target{SessionID: id, Cwd: cwd},
+	})
+	if err != nil || applied.Warning != "" {
+		t.Fatalf("Rewind(execute, 0, all) on main: res=%+v err=%v", applied, err)
+	}
+	if got, err := os.ReadFile(mathFile); err != nil || string(got) != origMath {
+		t.Fatalf("src/math.ts not restored after rewind(0, all): got=%q err=%v", got, err)
 	}
 }

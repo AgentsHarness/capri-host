@@ -370,10 +370,9 @@ func TestAdminExtensionMethodsWirePayloads(t *testing.T) {
 	}
 }
 
-// toggle_plan_mode and permissions/reset are fire-and-forget notifications
-// (the agent handles them only in its ext_notification path — a
-// request-style call would get -32601): the bridge writes them WITHOUT a
-// JSON-RPC id, returns a bare ok immediately, and never waits for a reply.
+// permissions/reset is a fire-and-forget notification (the agent handles it
+// only in its ext_notification path): the bridge writes it WITHOUT a JSON-RPC
+// id, returns a bare ok immediately, and never waits for a reply.
 func TestNotificationExtensionMethodsWirePayloads(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -382,12 +381,6 @@ func TestNotificationExtensionMethodsWirePayloads(t *testing.T) {
 		method string
 		params map[string]any
 	}{
-		{
-			name:   "toggle_plan_mode",
-			call:   func(b *Bridge) (map[string]any, error) { return b.TogglePlanMode(ctx, "") },
-			method: "_x.ai/toggle_plan_mode",
-			params: map[string]any{"sessionId": "s1"},
-		},
 		{
 			name:   "permissions/reset",
 			call:   func(b *Bridge) (map[string]any, error) { return b.PermissionsReset(ctx, "") },
@@ -425,6 +418,110 @@ func TestNotificationExtensionMethodsWirePayloads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TogglePlanMode uses session/set_mode ("plan" ↔ "default"), preserves cached
+// mode metadata, and never flips back when the agent echoes current_mode_update
+// before the RPC returns.
+func TestTogglePlanModeRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	b, w := readyBridge()
+	b.mu.Lock()
+	b.sessions["s1"].modes = map[string]any{
+		"currentModeId":  "default",
+		"availableModes": []any{map[string]any{"id": "default"}, map[string]any{"id": "plan"}},
+	}
+	b.mu.Unlock()
+	ch, unsub := b.Subscribe()
+	defer unsub()
+
+	callToggle := func(simulateAgentEcho string) {
+		t.Helper()
+		w.mu.Lock()
+		before := len(w.lines)
+		w.mu.Unlock()
+		done := make(chan callResult, 1)
+		go func() {
+			res, err := b.TogglePlanMode(ctx, "")
+			done <- callResult{res, err}
+		}()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			w.mu.Lock()
+			have := len(w.lines) > before
+			w.mu.Unlock()
+			if have {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if simulateAgentEcho != "" {
+			// Agent emits current_mode_update before replying to session/set_mode.
+			b.handleSessionUpdate(map[string]any{
+				kSessionID: "s1",
+				kUpdate: map[string]any{
+					kSessionUpdate: "current_mode_update",
+					kCurrentModeId: simulateAgentEcho,
+				},
+			})
+		}
+		resolveNext(t, b, w, map[string]any{})
+		cr := <-done
+		if cr.err != nil {
+			t.Fatalf("TogglePlanMode err = %v", cr.err)
+		}
+		if cr.res.(map[string]any)["ok"] != true {
+			t.Fatalf("TogglePlanMode res = %v, want ok:true", cr.res)
+		}
+	}
+
+	// 1st click: default -> plan
+	callToggle("plan")
+	msg := w.last()
+	if msg["method"] != "session/set_mode" || msg["params"].(map[string]any)["modeId"] != "plan" {
+		t.Fatalf("1st toggle wire = %v", msg)
+	}
+	b.mu.Lock()
+	cached := b.sessions["s1"].modes.(map[string]any)
+	if cached["currentModeId"] != "plan" || cached["availableModes"] == nil {
+		b.mu.Unlock()
+		t.Fatalf("after 1st toggle cached modes = %v", cached)
+	}
+	b.mu.Unlock()
+
+	// 2nd click: plan -> default (even when agent echoes "default" mid-RPC!)
+	callToggle("default")
+	msg = w.last()
+	if msg["method"] != "session/set_mode" || msg["params"].(map[string]any)["modeId"] != "default" {
+		t.Fatalf("2nd toggle wire = %v", msg)
+	}
+	b.mu.Lock()
+	cached = b.sessions["s1"].modes.(map[string]any)
+	if cached["currentModeId"] != "default" || cached["availableModes"] == nil {
+		b.mu.Unlock()
+		t.Fatalf("after 2nd toggle cached modes = %v", cached)
+	}
+	// Also verify snake_case current_mode_id="plan" toggles off cleanly.
+	b.sessions["s1"].modes = map[string]any{"current_mode_id": "plan"}
+	b.mu.Unlock()
+
+	callToggle("")
+	msg = w.last()
+	if msg["params"].(map[string]any)["modeId"] != "default" {
+		t.Fatalf("snake_case toggle wire = %v", msg)
+	}
+	var lastMode string
+	for len(ch) > 0 {
+		ev := <-ch
+		if ev[kType] == "modes_update" {
+			if m, ok := ev["modes"].(map[string]any); ok {
+				lastMode, _ = m[kCurrentModeId].(string)
+			}
+		}
+	}
+	if lastMode != "default" {
+		t.Fatalf("final modes_update currentModeId = %q, want default", lastMode)
 	}
 }
 

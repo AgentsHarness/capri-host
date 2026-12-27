@@ -109,3 +109,135 @@ func TestManualCompactNativeLifecycle(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelTurnClearsQueueRunningPromptForCompact(t *testing.T) {
+	b, w := readyBridge()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := b.PromptWithOpts(t.Context(), "s1", []ContentBlock{{kType: "text", kText: "stream"}}, PromptOpts{})
+		done <- err
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for (w.last() == nil || w.last()["method"] != "session/prompt") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	promptID := w.last()["id"]
+
+	// Real Grok emits x.ai/queue/changed with runningPromptId at turn start,
+	// and omits a trailing empty queue/changed when the turn is cancelled.
+	b.handleXaiNotification("x.ai/queue/changed", map[string]any{
+		"sessionId":       "s1",
+		"entries":         []any{},
+		"runningPromptId": "grok-uuid-1",
+		"runningText":     "stream",
+		"runningKind":     "prompt",
+	})
+	b.handleSessionUpdate(map[string]any{
+		"sessionId": "s1",
+		"update": map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": "partial"},
+		},
+	})
+
+	b.Cancel("s1")
+	b.handleXaiNotification("x.ai/session_notification", map[string]any{
+		"sessionId": "s1",
+		"update": map[string]any{
+			"sessionUpdate": "turn_completed",
+			"prompt_id":     "grok-uuid-1",
+			"stop_reason":   "cancelled",
+		},
+	})
+	b.handleXaiNotification("x.ai/session/prompt_complete", map[string]any{
+		"sessionId":  "s1",
+		"promptId":   "grok-uuid-1",
+		"stopReason": "cancelled",
+	})
+	b.onAgentMessage(map[string]any{
+		"id": promptID,
+		"result": map[string]any{
+			"stopReason": "cancelled",
+			"_meta":      map[string]any{"promptId": "grok-uuid-1"},
+		},
+	})
+	if err := <-done; err != nil {
+		t.Fatalf("PromptWithOpts err = %v", err)
+	}
+	if s := b.SessionStateOf("s1"); s == nil || s.Busy {
+		t.Fatalf("expected idle session after cancel, got %+v", s)
+	}
+	if snap := b.QueueStatus("s1"); snap["runningPromptId"] != nil {
+		t.Fatalf("expected stale runningPromptId cleared after cancel, got %v", snap)
+	}
+
+	compactDone := make(chan error, 1)
+	go func() {
+		_, err := b.CompactSession(t.Context(), "s1", "")
+		compactDone <- err
+	}()
+	resolveNext(t, b, w, map[string]any{})
+	if err := <-compactDone; err != nil {
+		t.Fatalf("CompactSession after cancelled turn failed: %v", err)
+	}
+}
+
+func TestCancelTurnPreservesQueuedEntriesAndNewerRunningPrompt(t *testing.T) {
+	b, w := readyBridge()
+	b.handleXaiNotification("x.ai/queue/changed", map[string]any{
+		"sessionId":       "s1",
+		"entries":         []any{map[string]any{"id": "p2", "version": float64(0)}},
+		"runningPromptId": "p1",
+		"runningText":     "first",
+	})
+	b.handleXaiNotification("x.ai/session_notification", map[string]any{
+		"sessionId": "s1",
+		"update": map[string]any{
+			"sessionUpdate": "turn_completed",
+			"prompt_id":     "p1",
+			"stop_reason":   "cancelled",
+		},
+	})
+	// Queued entry p2 must remain so compact still rejects while work is queued.
+	if _, err := b.CompactSession(t.Context(), "s1", ""); !errors.Is(err, protocol.ErrBusy) {
+		t.Fatalf("CompactSession with queued entry = %v, want ErrBusy", err)
+	}
+
+	// p2 starts running; a late prompt_complete for p1 must not clear p2.
+	b.handleXaiNotification("x.ai/queue/changed", map[string]any{
+		"sessionId":       "s1",
+		"entries":         []any{},
+		"runningPromptId": "p2",
+		"runningText":     "second",
+	})
+	b.handleXaiNotification("x.ai/session/prompt_complete", map[string]any{
+		"sessionId":  "s1",
+		"promptId":   "p1",
+		"stopReason": "cancelled",
+	})
+	if snap := b.QueueStatus("s1"); snap["runningPromptId"] != "p2" {
+		t.Fatalf("late p1 completion cleared newer p2: %v", snap)
+	}
+	if _, err := b.CompactSession(t.Context(), "s1", ""); !errors.Is(err, protocol.ErrBusy) {
+		t.Fatalf("CompactSession while p2 running = %v, want ErrBusy", err)
+	}
+
+	// Cancelling p2 clears the queue so compact proceeds cleanly.
+	b.handleXaiNotification("x.ai/session_notification", map[string]any{
+		"sessionId": "s1",
+		"update": map[string]any{
+			"sessionUpdate": "turn_completed",
+			"prompt_id":     "p2",
+			"stop_reason":   "cancelled",
+		},
+	})
+	compactDone := make(chan error, 1)
+	go func() {
+		_, err := b.CompactSession(t.Context(), "s1", "")
+		compactDone <- err
+	}()
+	resolveNext(t, b, w, map[string]any{})
+	if err := <-compactDone; err != nil {
+		t.Fatalf("CompactSession after p2 cancelled failed: %v", err)
+	}
+}

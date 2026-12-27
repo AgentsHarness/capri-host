@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { moduleFor, mount, page, required, service } from './harness_services.mjs'
-import { relay, sideAgent } from './harness_automation.mjs'
+import { relay, settleSide, sideAgent } from './harness_automation.mjs'
 
 function view(row) {
   const { id, title, path, sessionIds, createdAt, updatedAt } = row
@@ -117,13 +117,25 @@ async function createSide(ctx, agent, input) {
   } finally { await handle.dispose() }
 }
 
+async function readSideSession(query, id) {
+  try {
+    return await query.readSession(id)
+  } catch {
+    await settleSide(id)
+    return query.readSession(id)
+  }
+}
+
 export async function sidechat(ctx, agent, input, write) {
   const query = service(ctx, 'sessionQuery')
   const child = row => row?.origin === 'side' && row.parentSession === agent.id
   if (agent.session.header.origin === 'side') throw new Error('旁路对话不能嵌套')
   if (!write && input.action === 'list') {
     const rows = (await query.listSessions()).filter(row => child(row.header))
-    return Promise.all(rows.map(async ({ header, live }) => ({ id: header.id, live, title: await query.readTitle(header.id), createdAt: header.createdAt })))
+    return Promise.all(rows.map(async ({ header, live }) => {
+      await settleSide(header.id)
+      return { id: header.id, live, title: await query.readTitle(header.id), createdAt: header.createdAt }
+    }))
   }
   if (write && input.action === 'create') {
     const created = await createSide(ctx, agent, input)
@@ -136,19 +148,20 @@ export async function sidechat(ctx, agent, input, write) {
     }
   }
   const id = required(input.id, '旁路对话 ID')
+  await settleSide(id)
   const active = ctx.agents.get(id)
   if (!child(active?.session.header ?? (await ctx.sessionPersistence.stat(id))?.header)) throw new Error('当前会话没有该旁路对话')
   if (!write && input.action === 'read') {
-    const { events, inheritedEventCount } = await query.readSession(id)
+    const { events, inheritedEventCount } = await readSideSession(query, id)
     const log = events.slice(inheritedEventCount).filter(event => {
       if (!input.visibleOnly) return ['user/message', 'assistant/message', 'turn/end', 'tool/result'].includes(event.type)
       if (event.type === 'user/message') return event.data.source?.kind === 'user'
       return event.type === 'assistant/message' || event.type === 'turn/end'
     })
-    return { id, status: active?.status ?? 'idle', ...page(log.reverse(), input) }
+    return { id, status: ctx.agents.get(id)?.status ?? 'idle', ...page(log.reverse(), input) }
   }
   if (write && input.action === 'cancel') {
-    if (!active || active.status === 'idle') throw new Error('对话已结束')
+    if (!active || active.status === 'idle') return { id, cancelled: false }
     active.cancel({ kind: 'user' })
     return { id, cancelled: true }
   }

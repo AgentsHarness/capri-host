@@ -609,6 +609,13 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 	case "x.ai/scheduled_task_deleted":
 		b.broadcastScheduledTaskDeleted(sid, params, withSid)
 	case "x.ai/session/prompt_complete":
+		if !replay && sid != "" {
+			if pid, _ := pick([]map[string]any{params}, "promptId", "prompt_id").(string); pid != "" {
+				b.mu.Lock()
+				b.clearRunningPromptLocked(sid, pid)
+				b.mu.Unlock()
+			}
+		}
 		b.Broadcast(withSid(Event{kType: "prompt_complete", kParams: params}))
 	case "x.ai/session/updates/chunk":
 		// 分块拉取会话更新（extensions/session_updates.rs:290-330

@@ -3,6 +3,8 @@ package rpc
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -36,6 +38,9 @@ func codexPages(ctx context.Context, client *stdio.Client, method string, params
 			rows = append(rows, row)
 		}
 		if page["nextCursor"] == nil || page["nextCursor"] == "" {
+			if method == "thread/list" {
+				return dedupeCodexThreads(rows), nil
+			}
 			return rows, nil
 		}
 		cursor := stdio.Text(page["nextCursor"])
@@ -45,6 +50,56 @@ func codexPages(ctx context.Context, client *stdio.Client, method string, params
 		seen[cursor] = true
 		params["cursor"] = cursor
 	}
+}
+
+// Codex thread/list can return duplicate thread IDs across pages or when
+// rollout files and indexed metadata both surface the same thread. Keep the
+// freshest/richest entry per thread ID while preserving order.
+func dedupeCodexThreads(rows []object) []object {
+	if len(rows) < 2 {
+		return rows
+	}
+	index := make(map[string]int, len(rows))
+	out := make([]object, 0, len(rows))
+	for _, row := range rows {
+		id := stdio.Text(row["id"])
+		if id == "" {
+			out = append(out, row)
+			continue
+		}
+		if pos, exists := index[id]; exists {
+			if preferCodexThread(row, out[pos]) {
+				out[pos] = row
+			}
+			continue
+		}
+		index[id] = len(out)
+		out = append(out, row)
+	}
+	return out
+}
+
+func preferCodexThread(candidate, current object) bool {
+	candAbs := filepath.IsAbs(stdio.Text(candidate["cwd"]))
+	currAbs := filepath.IsAbs(stdio.Text(current["cwd"]))
+	if candAbs != currAbs {
+		return candAbs
+	}
+	candUpdated, currUpdated := number(candidate["updatedAt"]), number(current["updatedAt"])
+	if candUpdated != currUpdated {
+		return candUpdated > currUpdated
+	}
+	candName := strings.TrimSpace(stdio.Text(candidate["name"]))
+	currName := strings.TrimSpace(stdio.Text(current["name"]))
+	if (candName != "") != (currName != "") {
+		return candName != ""
+	}
+	candPreview := strings.TrimSpace(stdio.Text(candidate["preview"]))
+	currPreview := strings.TrimSpace(stdio.Text(current["preview"]))
+	if (candPreview != "") != (currPreview != "") {
+		return candPreview != ""
+	}
+	return false
 }
 
 // Branch operations need the live server’s chronological view. Legacy

@@ -217,21 +217,29 @@ func retryStateIsEvidence(update map[string]any) bool {
 func (b *Bridge) observeUpdateKind(sid, kind string, update map[string]any) {
 	switch kind {
 	case "turn_completed":
+		promptID, _ := update["prompt_id"].(string)
+		if promptID == "" {
+			promptID, _ = update["promptId"].(string)
+		}
 		b.mu.Lock()
 		if current := b.sessions[sid]; current != nil {
 			current.lastTurnAt = time.Now().UnixMilli()
 			current.lastTurnFailed = update["stop_reason"] == "error" || update["stopReason"] == "error"
-			current.lastPromptID, _ = update["prompt_id"].(string)
-			if current.lastPromptID == "" {
-				current.lastPromptID, _ = update["promptId"].(string)
-			}
+			current.lastPromptID = promptID
 		}
+		b.clearRunningPromptLocked(sid, promptID)
 		b.mu.Unlock()
 		b.noteTurnEnd(sid)
 	case "session_ended":
 		// grok 1.0.89 adds SessionUpdate::SessionEnded. The session is gone,
 		// so any turn it was running can never emit its own terminal update;
 		// clear the observed leg here instead of waiting for turnStaleAfter.
+		b.mu.Lock()
+		if b.queueSnapshots != nil {
+			delete(b.queueSnapshots, sid)
+			delete(b.queueEdits, sid)
+		}
+		b.mu.Unlock()
 		b.noteTurnEnd(sid)
 	case "retry_state":
 		if retryStateIsEvidence(update) {
@@ -285,6 +293,58 @@ func (b *Bridge) ActiveSessionID() string {
 // the agent is usually still working, so the observed turn stays armed and
 // Busy keeps following the update stream instead of falsely reporting idle
 // for the rest of that turn.
+func queueHasPendingEntries(q map[string]any) bool {
+	for _, k := range []string{"entries", "items", "queue"} {
+		if arr, ok := q[k].([]any); ok && len(arr) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// clearRunningPromptLocked clears a finished or cancelled runningPromptId from
+// the cached x.ai/queue/changed snapshot. Grok omits the trailing empty
+// queue/changed notification when a turn is cancelled, which otherwise leaves
+// queueHoldsWork returning true after the session returns to idle.
+// Caller holds b.mu.
+func (b *Bridge) clearRunningPromptLocked(sid, promptID string) {
+	if sid == "" || b.queueSnapshots == nil {
+		return
+	}
+	snap := b.queueSnapshots[sid]
+	if len(snap) == 0 {
+		return
+	}
+	runningID := ""
+	for _, k := range []string{"runningPromptId", "running_prompt_id"} {
+		if v, ok := snap[k].(string); ok && v != "" {
+			runningID = v
+			break
+		}
+	}
+	if runningID == "" {
+		return
+	}
+	if promptID != "" {
+		if runningID != promptID {
+			return
+		}
+	} else {
+		s := b.sessions[sid]
+		if (s != nil && s.busyCount > 0) || queueHasPendingEntries(snap) {
+			return
+		}
+	}
+	delete(snap, "runningPromptId")
+	delete(snap, "running_prompt_id")
+	delete(snap, "runningText")
+	delete(snap, "running_text")
+	delete(snap, "runningKind")
+	delete(snap, "running_kind")
+	b.queueRevision++
+	snap["queueRevision"] = b.queueRevision
+}
+
 func (b *Bridge) releaseBusy(s *SessionState, sessionID string, turnEnded bool) {
 	b.mu.Lock()
 	changed := false
@@ -292,6 +352,9 @@ func (b *Bridge) releaseBusy(s *SessionState, sessionID string, turnEnded bool) 
 		s.busyCount--
 		if turnEnded {
 			b.closeTurnLocked(sessionID)
+			if s.busyCount == 0 {
+				b.clearRunningPromptLocked(sessionID, "")
+			}
 		}
 		changed = b.syncBusyLocked(s)
 	}
@@ -522,11 +585,17 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// stays false on transport failures (timeout / write error / process
 	// death), where the agent may still be working.
 	turnEnded := false
+	resolvedPromptID := ""
 	defer func() {
-		if turnEnded && issued && stopReason != StopReasonDuplicate {
+		if turnEnded {
 			b.mu.Lock()
-			s.lastTurnAt, s.lastPromptID = time.Now().UnixMilli(), claimedID
-			s.lastTurnFailed = err != nil || stopReason == "error"
+			if issued && stopReason != StopReasonDuplicate {
+				s.lastTurnAt, s.lastPromptID = time.Now().UnixMilli(), claimedID
+				s.lastTurnFailed = err != nil || stopReason == "error"
+			}
+			if resolvedPromptID != "" {
+				b.clearRunningPromptLocked(sessionID, resolvedPromptID)
+			}
 			b.mu.Unlock()
 		}
 		b.releaseBusy(s, sessionID, turnEnded)
@@ -664,6 +733,11 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// 响应 `_meta`（agent 下发的 prompt-result meta）原样透传：done 事件
 	// 带 `meta`、返回值给 HTTP 层；仅非空才带（absent key ≠ off）。
 	meta, _ = res[kMeta].(map[string]any)
+	if pid, _ := meta["promptId"].(string); pid != "" {
+		resolvedPromptID = pid
+	} else if rid, _ := meta["requestId"].(string); rid != "" {
+		resolvedPromptID = rid
+	}
 	if claimedID != "" && meta["promptId"] == nil {
 		if meta == nil {
 			meta = make(map[string]any)
