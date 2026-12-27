@@ -106,7 +106,7 @@ func TestAGYQuotaCache(t *testing.T) {
 	}
 	// During failure backoff, previous good quota stays intact without retrying.
 	still := cache.get(t.Context(), "/fake/agy", nil)
-	if still == nil || still.Unavailable || calls.Load() != 2 {
+	if still == nil || still.Unavailable || !still.Stale || still.ReadAt != got.ReadAt || got.Stale || calls.Load() != 2 {
 		t.Fatalf("expected cached good quota during backoff: %+v calls=%d", still, calls.Load())
 	}
 

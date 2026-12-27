@@ -289,7 +289,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 | 当前窗口 | `usage.used/size`、`session_status.context_window`、`stats.context`、`session/info.context`，单位 token | 当前分支快照覆盖旧值。`used:null` 表示待更新，`used:0` 是真实零。压缩成功后丢弃先前占用。`tokens_after` 可能是估算值 |
 | 会话统计 | `session-stats` 含用户轮数、工具步数、耗时毫秒、吞吐 token/s、会话 token 和可用的美元 `costUsd` | `NativeStats` 按历史聚合，`LiveStats` 以累计快照替换对应字段。原生 Bridge 的历史统计按当前保留的回合计算 |
 | 会话用量 | `session/usage` 的累计 `modelCalls`、`turns` 或原生 `numTurns`、`modelUsage`、`costUsdTicks` | 一次提问可触发多次模型调用。总量与分项口径不同步时省略分项。1 美元为 10¹⁰ ticks。缺失费用为未知，估算带 `costEstimated`，部分费用带 `costIsPartial` |
-| 账号额度与用量 | `GET /api/host/magpie/usage?period=today`，周期可选 `today`、`7d`、`30d` | 由选中设备的 Host 并行请求 Magpie 的 `/v1/magpie/quotas` 和 `/v1/magpie/usage`，部分成功时保留可用数据并附 `quotaError` 或 `usageError`。网关默认使用本机 Magpie 端口，可通过 `CAPRI_MAGPIE_URL` 和 `CAPRI_MAGPIE_TOKEN` 指定 |
+| 账号额度与用量 | `GET /api/host/magpie/usage?period=today&mode=open`，周期可选 `today`、`7d`、`30d` | `open` 先返回用量，后台读取 Magpie 额度和过期的 agy 额度。`refresh` 还会跳过 agy 缓存。切换周期或收到 `refreshing: true` 时用 `read` 读取当前额度和指定周期用量。省略模式时同步读取。账号的 `stale` 标记旧读数，部分失败时附 `quotaError` 或 `usageError`。网关默认使用本机 Magpie 端口，可通过 `CAPRI_MAGPIE_URL` 和 `CAPRI_MAGPIE_TOKEN` 指定 |
 | 设备性能 | `GET /api/host/performance` 的 Host CPU、内存、进程与 RSS | 仅由可见性能面板拉取。统计接口不启动系统采样 |
 
 `UsageDelta` 表示一次调用消耗。`inputTokens` 包含缓存读和写，`outputTokens` 包含 `reasoningTokens`，总计不重复加分项。命中率按汇总后的缓存读除以汇总输入，限制在 0 到 1。缺模型归 `unknown`。Bridge 将 `turn_completed` 和 `response_completed` 上的 usage 视为每轮累计，同一个会话和 prompt 只取首条有效用量。

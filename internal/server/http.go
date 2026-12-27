@@ -55,7 +55,8 @@ type Server struct {
 	work     sync.RWMutex
 	updating bool
 
-	agyQuota agyQuotaCache
+	agyQuota     agyQuotaCache
+	magpieQuotas magpieQuotaCache
 }
 
 func New(cfg config.Config, bridge coreAPI) *Server {

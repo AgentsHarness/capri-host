@@ -34,12 +34,15 @@ type agyQuotaCache struct {
 	fetch    func(ctx context.Context, bin string, env []string) (*capri.MagpieQuota, error)
 }
 
-func (c *agyQuotaCache) get(ctx context.Context, bin string, env []string) *capri.MagpieQuota {
+// snapshot never waits for the CLI. A read only observes existing work, even
+// after a failed refresh or when the previous snapshot has expired.
+func (c *agyQuotaCache) snapshot(bin string, env []string, mode capri.MagpieMode) (*capri.MagpieQuota, <-chan struct{}) {
 	if bin == "" {
-		return nil
+		return nil, nil
 	}
 	now := time.Now()
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.bin != bin {
 		c.bin = bin
 		c.quota = nil
@@ -51,26 +54,24 @@ func (c *agyQuotaCache) get(ctx context.Context, bin string, env []string) *capr
 	hasGood := cached != nil && !cached.Unavailable
 	fresh := hasGood && now.Sub(c.fetched) < agyQuotaTTL
 	backingOff := !c.failedAt.IsZero() && now.Sub(c.failedAt) < agyQuotaRetryAfter
-	if fresh || backingOff {
-		c.mu.Unlock()
+	if mode == capri.MagpieRead || c.inflight != nil || (mode != capri.MagpieRefresh && (fresh || backingOff)) {
+		return cached, c.inflight
+	}
+	c.inflight = make(chan struct{})
+	fetch := c.fetch
+	if fetch == nil {
+		fetch = fetchAGYQuota
+	}
+	go c.runRefresh(bin, env, c.inflight, fetch)
+	return cached, c.inflight
+}
+
+// Preserve the bounded cold wait for clients that expect a single response.
+func (c *agyQuotaCache) get(ctx context.Context, bin string, env []string) *capri.MagpieQuota {
+	cached, wait := c.snapshot(bin, env, capri.MagpieOpen)
+	if wait == nil || (cached != nil && !cached.Unavailable) {
 		return cached
 	}
-	wait := c.inflight
-	if wait == nil {
-		wait = make(chan struct{})
-		c.inflight = wait
-		fetch := c.fetch
-		if fetch == nil {
-			fetch = fetchAGYQuota
-		}
-		go c.runRefresh(bin, env, wait, fetch)
-	}
-	// Stale good data is returned right away while the background refresh runs.
-	if hasGood {
-		c.mu.Unlock()
-		return cached
-	}
-	c.mu.Unlock()
 
 	timer := time.NewTimer(agyQuotaWait)
 	defer timer.Stop()
@@ -102,13 +103,11 @@ func (c *agyQuotaCache) runRefresh(
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.inflight == done {
-		c.inflight = nil
-	}
 	defer close(done)
-	if c.bin != bin {
+	if c.inflight != done {
 		return
 	}
+	c.inflight = nil
 	if err != nil || quota == nil {
 		c.failedAt = now
 		// Keep the last valid snapshot instead of overwriting it on transient errors.
@@ -119,6 +118,10 @@ func (c *agyQuotaCache) runRefresh(
 				Unavailable: true,
 				ReadAt:      now.UTC().Format(time.RFC3339),
 			}
+		} else if !c.quota.Unavailable {
+			previous := *c.quota
+			previous.Stale = true
+			c.quota = &previous
 		}
 		return
 	}

@@ -52,14 +52,18 @@ func magpieBase() (string, error) {
 	return "http://127.0.0.1:" + port, nil
 }
 
-func magpieGet(ctx context.Context, endpoint string, target any) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+type magpieGateway struct {
+	base, token string
+}
+
+func (g magpieGateway) get(ctx context.Context, path string, target any) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.base+path, nil)
 	if err != nil {
 		return "Magpie 地址无效"
 	}
 	req.Header.Set("Accept", "application/json")
-	if token := strings.TrimSpace(os.Getenv("CAPRI_MAGPIE_TOKEN")); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if g.token != "" {
+		req.Header.Set("Authorization", "Bearer "+g.token)
 	}
 	res, err := magpieClient.Do(req)
 	if err != nil {
@@ -91,16 +95,39 @@ func (s *Server) handleMagpieUsage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "用量周期无效"})
 		return
 	}
+	mode, valid := capri.ParseMagpieMode(query["mode"])
+	if !valid {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "额度刷新模式无效"})
+		return
+	}
 	base, err := magpieBase()
 	if err != nil {
 		writeJSON(w, 503, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	out := capri.MagpieSnapshot{HostID: s.cfg.HostID, Quotas: []capri.MagpieQuota{}}
-	// Magpie names the same identity "user" on quotas and "account" on
-	// usage. Join them here so the browser never needs either identifier.
-	type identity struct{ provider, user string }
-	positions := make(map[identity]int)
+	gateway := magpieGateway{base: base, token: strings.TrimSpace(os.Getenv("CAPRI_MAGPIE_TOKEN"))}
+	bin := stdio.Find(s.cfg.AGYBin)
+	var rows []magpieAccount
+	var agyRow *capri.MagpieQuota
+	var group sync.WaitGroup
+	if mode == "" {
+		// Older clients expect both sources in one response and never poll.
+		group.Go(func() {
+			rows, _, out.QuotaError = gateway.quotas(r.Context(), time.Time{})
+		})
+		if bin != "" {
+			group.Go(func() {
+				agyRow = s.agyQuota.get(r.Context(), bin, s.cfg.AgentEnv())
+			})
+		}
+	} else if mode != capri.MagpieRead {
+		s.magpieQuotas.start(gateway)
+		if bin != "" {
+			s.agyQuota.snapshot(bin, s.cfg.AgentEnv(), mode)
+		}
+	}
+
 	var usage struct {
 		capri.MagpieUsage
 		Accounts []struct {
@@ -108,71 +135,43 @@ func (s *Server) handleMagpieUsage(w http.ResponseWriter, r *http.Request) {
 			Provider, Account string
 		}
 	}
-	var agyRow *capri.MagpieQuota
-	var group sync.WaitGroup
-	if bin := stdio.Find(s.cfg.AGYBin); bin != "" {
-		group.Go(func() {
-			agyRow = s.agyQuota.get(r.Context(), bin, s.cfg.AgentEnv())
-		})
-	}
-	group.Go(func() {
-		var reply struct {
-			Data []struct {
-				capri.MagpieQuota
-				User  string
-				Error json.RawMessage
-			}
-		}
-		out.QuotaError = magpieGet(r.Context(), base+"/v1/magpie/quotas", &reply)
-		if out.QuotaError != "" {
-			return
-		}
-		if reply.Data == nil {
-			out.QuotaError = "Magpie 额度数据缺失"
-			return
-		}
-		for _, row := range reply.Data {
-			if row.Provider == "" {
-				continue
-			}
-			quota := row.MagpieQuota
-			quota.Usage = nil
-			if row.User != "" {
-				key := identity{row.Provider, row.User}
-				if _, duplicate := positions[key]; duplicate {
-					positions[key] = -1
-				} else {
-					positions[key] = len(out.Quotas)
-				}
-			}
-			if quota.Alias == "" && row.User != "" {
-				name, _, _ := strings.Cut(row.User, "@")
-				if chars := []rune(name); len(chars) > 1 {
-					quota.Alias = string(chars[0]) + "…" + string(chars[len(chars)-1])
-				}
-			}
-			quota.Unavailable = len(row.Error) > 0 && string(row.Error) != "null" && string(row.Error) != `""`
-			out.Quotas = append(out.Quotas, quota)
-		}
-	})
-	group.Go(func() {
-		out.UsageError = magpieGet(r.Context(), base+"/v1/magpie/usage?period="+period, &usage)
-		if out.UsageError != "" {
-			return
-		}
+	out.UsageError = gateway.get(r.Context(), "/v1/magpie/usage?period="+period, &usage)
+	if out.UsageError == "" {
 		if usage.Period != period {
 			out.UsageError = "Magpie 返回的用量周期不匹配"
-			return
+		} else {
+			out.Usage = &usage.MagpieUsage
 		}
-		out.Usage = &usage.MagpieUsage
-	})
+	}
 	group.Wait()
 	if r.Context().Err() != nil {
 		return
 	}
-	if out.UsageError != "" && out.QuotaError != "" && agyRow == nil {
+	if mode != "" {
+		var gatewayDone, agyDone <-chan struct{}
+		rows, out.QuotaError, gatewayDone = s.magpieQuotas.snapshot(gateway)
+		agyRow, agyDone = s.agyQuota.snapshot(bin, nil, capri.MagpieRead)
+		out.Refreshing = gatewayDone != nil || agyDone != nil
+	}
+	if !out.Refreshing && out.UsageError != "" && out.QuotaError != "" && agyRow == nil && len(rows) == 0 {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": out.QuotaError})
 		return
+	}
+
+	// Join on the Host, using a fresh copy for each period. Neither account
+	// identifiers nor another request's per-account totals can cross the relay.
+	type identity struct{ provider, user string }
+	positions := make(map[identity]int)
+	for _, row := range rows {
+		if row.user != "" {
+			key := identity{row.quota.Provider, row.user}
+			if _, duplicate := positions[key]; duplicate {
+				positions[key] = -1
+			} else {
+				positions[key] = len(out.Quotas)
+			}
+		}
+		out.Quotas = append(out.Quotas, row.quota)
 	}
 	if out.Usage != nil {
 		for _, row := range usage.Accounts {
