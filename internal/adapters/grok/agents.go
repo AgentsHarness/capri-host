@@ -3,7 +3,6 @@ package grok
 import (
 	"context"
 	"path/filepath"
-	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
@@ -96,45 +95,6 @@ type personaIO struct {
 	Type        string `json:"type"`
 	Required    bool   `json:"required"`
 	Description string `json:"description,omitempty"`
-}
-
-func (d *Driver) handleAgentsList(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	dir, err := d.grokDir()
-	if err != nil {
-		return nil, &protocol.HTTPError{Code: 500, Msg: err.Error()}
-	}
-	rows, configured := listAgents(dir, req.Cwd)
-	return map[string]any{"ok": true, "agents": rows, "configuredDefault": configured}, nil
-}
-
-func (d *Driver) handleAgentsDefault(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	var body struct {
-		Name string `json:"name"`
-	}
-	if err := req.Decode(&body); err != nil {
-		return nil, err
-	}
-	if err := d.SetConfigAgentName(strings.TrimSpace(body.Name)); err != nil {
-		return nil, badRequest(err.Error())
-	}
-	return map[string]any{"ok": true}, nil
-}
-
-func (d *Driver) handleAgentsToggle(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	var body struct {
-		Name    string `json:"name"`
-		Enabled *bool  `json:"enabled"`
-	}
-	if err := req.Decode(&body); err != nil {
-		return nil, err
-	}
-	if body.Enabled == nil {
-		return nil, badRequest("需要 enabled")
-	}
-	if err := d.SetSubagentToggle(strings.TrimSpace(body.Name), *body.Enabled); err != nil {
-		return nil, badRequest(err.Error())
-	}
-	return map[string]any{"ok": true}, nil
 }
 
 func (d *Driver) handlePersonasList(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {

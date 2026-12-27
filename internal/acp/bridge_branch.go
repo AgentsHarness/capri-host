@@ -266,10 +266,10 @@ func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, 
 		if slices.ContainsFunc(existing, func(entry os.DirEntry) bool { return strings.EqualFold(entry.Name(), id) }) {
 			return nil, protocol.ErrConflict
 		}
-		if _, exists := b.branchTargets.LoadOrStore(id, true); exists {
+		if _, exists := b.nativeTargets.LoadOrStore(id, true); exists {
 			return nil, protocol.ErrConflict
 		}
-		defer b.branchTargets.Delete(id)
+		defer b.nativeTargets.Delete(id)
 		if err := b.rebuildChild(ctx, source, id, cwd, rebuildAt); err != nil {
 			res["warning"] = fmt.Sprintf("子会话 %s 已创建，压缩后的上下文恢复未完成，请从名册核对：%v", id, err)
 		}

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -429,14 +428,12 @@ func TestSetModePlanStillSessionSetMode(t *testing.T) {
 	}
 }
 
-// ── GET /api/extensions/grok/mcp/list ───────────────────────────────────────────────
+// ── POST /api/session/catalog/mcp/list ──────────────────────────────────────────
 
 func TestMCPListEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	req := httptest.NewRequest("GET", "http://127.0.0.1:8765"+capri.GrokMCPListPath, nil)
-	rec := httptest.NewRecorder()
-	s.http.Handler.ServeHTTP(rec, req)
+	rec := postJSON(t, s, capri.CatalogMcpPath, `{"runtimeId":"grok"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -444,29 +441,27 @@ func TestMCPListEndpoint(t *testing.T) {
 	if m["ok"] != true {
 		t.Fatalf("resp = %s, want ok:true", rec.Body.String())
 	}
-	servers, ok := m["servers"].([]any)
+	servers, ok := m["result"].([]any)
 	if !ok || len(servers) != 2 {
-		t.Fatalf("servers = %v, want 2 entries", m["servers"])
+		t.Fatalf("result = %v, want 2 entries", m["result"])
 	}
-	// Object entries pass through; the bare-string entry is normalized
-	// to {name: …}.
 	first := servers[0].(map[string]any)
 	if first["name"] != "fs" || first["enabled"] != true {
 		t.Errorf("servers[0] = %v, want {name:fs enabled:true}", first)
 	}
 	second := servers[1].(map[string]any)
-	if second["name"] != "bare-name" || len(second) != 1 {
-		t.Errorf("servers[1] = %v, want {name:bare-name} only", second)
+	if second["name"] != "bare-name" {
+		t.Errorf("servers[1] = %v, want name=bare-name", second)
 	}
 }
 
-// ── POST /api/extensions/grok/mcp/toggle ────────────────────────────────────────────
+// ── POST /api/session/catalog/mcp/manage ────────────────────────────────────────
 
 func TestMCPToggleEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
-	createActiveSession(t, s)
+	id := createActiveSession(t, s)
 
-	rec := postJSON(t, s, capri.GrokMCPTogglePath, `{"name":"fs","enabled":true}`)
+	rec := postJSON(t, s, capri.CatalogMcpManagePath, `{"runtimeId":"grok","sessionId":"`+id+`","action":"toggle","name":"fs","enabled":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -475,96 +470,27 @@ func TestMCPToggleEndpoint(t *testing.T) {
 	}
 
 	// enabled:false is legitimate — must not 400.
-	recFalse := postJSON(t, s, capri.GrokMCPTogglePath, `{"name":"fs","enabled":false}`)
+	recFalse := postJSON(t, s, capri.CatalogMcpManagePath, `{"runtimeId":"grok","sessionId":"`+id+`","action":"toggle","name":"fs","enabled":false}`)
 	if recFalse.Code != http.StatusOK {
 		t.Fatalf("enabled:false status = %d, body=%s", recFalse.Code, recFalse.Body.String())
 	}
 
+	// toggleTool also routes through catalog mcp/manage.
+	recTool := postJSON(t, s, capri.CatalogMcpManagePath, `{"runtimeId":"grok","sessionId":"`+id+`","action":"toggleTool","name":"fs","tool":"read","enabled":false}`)
+	if recTool.Code != http.StatusOK {
+		t.Fatalf("toggleTool status = %d, body=%s", recTool.Code, recTool.Body.String())
+	}
+
 	// Missing name → 400.
-	rec2 := postJSON(t, s, capri.GrokMCPTogglePath, `{"enabled":true}`)
+	rec2 := postJSON(t, s, capri.CatalogMcpManagePath, `{"runtimeId":"grok","sessionId":"`+id+`","action":"toggle","enabled":true}`)
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("missing-name status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 
 	// Missing enabled → 400 (pointer distinguishes absent from false).
-	rec3 := postJSON(t, s, capri.GrokMCPTogglePath, `{"name":"fs"}`)
+	rec3 := postJSON(t, s, capri.CatalogMcpManagePath, `{"runtimeId":"grok","sessionId":"`+id+`","action":"toggle","name":"fs"}`)
 	if rec3.Code != http.StatusBadRequest {
 		t.Fatalf("missing-enabled status = %d, body=%s", rec3.Code, rec3.Body.String())
-	}
-}
-
-// ── POST /api/extensions/grok/mcp/add ───────────────────────────────────────────────
-
-func TestMCPAddEndpoint(t *testing.T) {
-	s, _ := newFakeAgentServer(t)
-	createActiveSession(t, s)
-
-	rec := postJSON(t, s, capri.GrokMCPAddPath,
-		`{"server":{"name":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-fs"],"env":{"KEY":"v"}}}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	if m := decodeBody(t, rec); m["ok"] != true {
-		t.Fatalf("resp = %s, want ok:true", rec.Body.String())
-	}
-
-	// Missing server → 400.
-	rec2 := postJSON(t, s, capri.GrokMCPAddPath, `{}`)
-	if rec2.Code != http.StatusBadRequest {
-		t.Fatalf("missing-server status = %d, body=%s", rec2.Code, rec2.Body.String())
-	}
-
-	// Missing server.name → 400 (server object without a name is useless).
-	rec3 := postJSON(t, s, capri.GrokMCPAddPath, `{"server":{"command":"npx"}}`)
-	if rec3.Code != http.StatusBadRequest {
-		t.Fatalf("missing-name status = %d, body=%s", rec3.Code, rec3.Body.String())
-	}
-}
-
-// ── POST /api/extensions/grok/mcp/remove ────────────────────────────────────────────
-
-func TestMCPRemoveEndpoint(t *testing.T) {
-	s, _ := newFakeAgentServer(t)
-	createActiveSession(t, s)
-
-	rec := postJSON(t, s, capri.GrokMCPRemovePath, `{"name":"fs"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	if m := decodeBody(t, rec); m["ok"] != true {
-		t.Fatalf("resp = %s, want ok:true", rec.Body.String())
-	}
-
-	// Missing name → 400.
-	rec2 := postJSON(t, s, capri.GrokMCPRemovePath, `{}`)
-	if rec2.Code != http.StatusBadRequest {
-		t.Fatalf("missing-name status = %d, body=%s", rec2.Code, rec2.Body.String())
-	}
-}
-
-// ── POST /api/extensions/grok/mcp/auth-trigger ──────────────────────────────────────
-
-func TestMCPAuthTriggerEndpoint(t *testing.T) {
-	s, _ := newFakeAgentServer(t)
-	createActiveSession(t, s)
-
-	rec := postJSON(t, s, capri.GrokMCPAuthTriggerPath, `{"name":"github"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	m := decodeBody(t, rec)
-	if m["ok"] != true {
-		t.Fatalf("resp = %s, want ok:true", rec.Body.String())
-	}
-	res, _ := m["result"].(map[string]any)
-	if res["authUrl"] != "https://example.com/auth" {
-		t.Fatalf("result = %v, want authUrl passthrough", m["result"])
-	}
-
-	// Missing name → 400.
-	rec2 := postJSON(t, s, capri.GrokMCPAuthTriggerPath, `{}`)
-	if rec2.Code != http.StatusBadRequest {
-		t.Fatalf("missing-name status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 

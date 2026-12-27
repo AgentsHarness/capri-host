@@ -11,20 +11,20 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
-`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 12，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts`、`session.payloads.generated.ts` 和 `session.magpie.generated.ts`。第一份包含设备、会话、扩展及工作区路径和能力依赖，其余两份根据 Go 的 JSON 标签、嵌入字段和 `//capri:enum` 常量组生成请求、响应及枚举。`go run ./gen -check` 核对生成文件。状态快照按显式结构生成。`wire/events/events.json` 定义原生更新透传、Hub 关键投递、回合终态及前端渲染策略。在 `wire/events` 运行 `go run ./gen -check` 核对 `events.generated.ts`。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
+`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 13，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts`、`session.payloads.generated.ts`、`session.catalogs.generated.ts` 和 `session.magpie.generated.ts`。第一份包含设备、会话、目录、扩展及工作区路径和能力依赖，其余三份根据 Go 的 JSON 标签、嵌入字段、`//capri:module` 与 `//capri:enum` 常量组生成请求、响应及枚举。`go run ./gen -check` 核对生成文件。状态快照按显式结构生成。`wire/events/events.json` 定义原生更新透传、Hub 关键投递、回合终态及前端渲染策略。在 `wire/events` 运行 `go run ./gen -check` 核对 `events.generated.ts`。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
 
 ## 从一个最小会话开始
 
 1. 直连时订阅 `GET /events`，首帧 `hello` 提供设备状态和运行时目录。经 Hub 时，浏览器连接 `/ws/fe`，选择设备并发送 `{"v":1,"type":"subscribe","host":"device"}`，再读取 `/api/status?host=device`。切换会话时发送 `{"v":1,"type":"viewing","host":"device","session":"S"}`。中继的 HTTP 路径沿用下表，附加 `host` 查询参数。
 2. 从 `GET /api/runtimes` 选择 `available` 为真的运行时。创建请求示例为 `POST /api/session`，正文 `{"runtimeId":"pi","cwd":"/work/repo"}`。保存响应中的 `sessionId`。下文以 `S` 代指这个值。
 3. 发送 `POST /api/prompt`，正文 `{"sessionId":"S","blocks":[{"type":"text","text":"你好"}],"meta":{"promptId":"p1"}}`。HTTP 200 和 `ok:true` 表示 Host 已受理。通过事件流接收输出、审批和最终结果。浏览器断开后回合继续运行。
-4. 重连时读取 `status`，用 `roster` 和 `pendingRequests` 恢复当前会话的状态。调用 `session-resume` 或 `session-load`，再用 `session-updates` 获取历史。历史读取可与恢复并行。
+4. 重连时读取 `status`，用 `roster` 和 `pendingRequests` 恢复当前会话的状态。调用 `session-resume`，再用 `session-updates` 获取历史。历史读取可与恢复并行。
 
 会话 ID 对客户端和 Hub 都是不透明字符串。选中的默认运行时只影响创建。已有会话始终使用原驱动，Host 在名册、列表、工作区摘要和恢复结果中标明 `runtimeId`。同一设备的公开 `sessionId` 必须唯一，多个驱动同时认领时 Host 拒绝分派。多运行时设备遇到未知归属时，客户端等恢复结果确认后再开启相应能力。
 
 ## HTTP 契约
 
-请求和响应使用 JSON。客户端使用当前连接的身份凭据。`GET /api/status` 返回 `Status`，`GET /api/runtimes` 返回 `runtimes` 和 `defaultRuntimeId`。两者和直连 `hello` 均在顶层提供 `capabilityVersion`，即使运行时目录为空也可核对版本。客户端要求顶层和每个运行时条目的版本均达到 12。
+请求和响应使用 JSON。客户端使用当前连接的身份凭据。`GET /api/status` 返回 `Status`，`GET /api/runtimes` 返回 `runtimes` 和 `defaultRuntimeId`。两者和直连 `hello` 均在顶层提供 `capabilityVersion`，即使运行时目录为空也可核对版本。客户端要求顶层和每个运行时条目的版本均达到 13。
 
 `status`、`hello` 和 `runtimes` 共享 `RuntimeCatalog`。`status.busy` 汇总设备上的全部会话，`hello.busy` 取同一份 `roster` 里被宣告会话的值。通过 Hub 连接时，浏览器按相同规则恢复。`roster` 和 `session-state` 均返回 `SessionSnapshot`，其中 `state` 为 `idle`、`active` 或 `awaiting`。启动错误统一使用 `bootError`。
 
@@ -38,14 +38,15 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `sessions` | 可选 `cwd`、`cursor`、`meta` | `sessions`、可选 `nextCursor` 和 `meta`。Host 索引行在首页合并 |
 | `session-summaries/workspace-list` | `{}` | `result.all_sessions`，按目录分组 |
 | `session-summaries/workspace-list-recent` | `limit` | `result` 为按最近活动时间倒序的摘要数组 |
-| `session-load`、`session-resume` | `sessionId`、`cwd`、可选 `meta` | 前者在顶层返回状态，后者用 `result`。两者可带 `busy`、`runtimeId`、模型和模式 |
+| `session-resume` | `sessionId`、`cwd`、可选 `meta` | `result`，可带 `busy`、`compacting`、`deferred`、`runtimeId`、模型和模式 |
 | `session-state` | `sessionId` | `session`，含 `busy`、`awaitingInput` 和派生状态 |
 | `session-rename` | `sessionId`、`title` | `result` |
-| `session-close`、`session-delete` | `sessionId` | `result`。关闭释放连接，删除移除会话索引。Host 导入的原生文件由所属工具管理 |
+| `session-close` | `sessionId` | `result`。关闭释放连接。删除统一经由 `session/archive`（`action:"deleteDirect"` 或 `action:"delete"`） |
 | `prompt` | `sessionId`、非空 `blocks`、可选 `messageId`、`meta` | 受理确认。文本块为 `type/text`，图片块为 `type/data/mimeType`，`data` 为 Base64 |
 | `cancel` | `sessionId` | 取消请求已提交。以回合终态为准 |
-| `session/search`、`session/archived` | `runtimeId`，搜索时传 `query`、可选 `limit` | Codex 与 DSH 的全文命中或归档条目。支持流式传输的连接可通过 `Accept: text/event-stream` 获取中间结果 |
-| `session/archive` | `runtimeId`、`sessionId`、`cwd` 和 `action` | `archive` 归档，`restore` 恢复。`nativeDelete` 授权 `delete` 永久删除已归档会话，`nativeDirectDelete` 独立授权 `deleteDirect` 永久删除普通会话 |
+| `session/search`、`session/archived` | `runtimeId`，搜索时传 `query`、可选 `limit` | 运行时全文命中或归档条目。支持流式传输的连接可通过 `Accept: text/event-stream` 获取中间结果 |
+| `session/archive` | `runtimeId`、`sessionId`、`cwd` 和 `action` | `archive` 归档，`restore` 恢复。`nativeDelete` 授权 `delete` 永久删除已归档会话，`nativeDirectDelete` 独立授权 `deleteDirect` 永久删除可见会话（Grok、Pi、AGY、OpenCode 统一使用此入口）。Grok 会核对归属、归档状态与工作目录，离线记录须能从本机目录唯一定位 |
+| `session/catalog/*` | `runtimeId`、可选 `sessionId` 与 `cwd`（受 `catalogRuntimeScoped` 约束） | 统一通用目录与管理：`mcp/{list,manage}`、`plugins/{list,manage}`、`skills/{list,manage}`、`hooks/{list,manage}`、`agents/{list,manage}`、`workflows/list`、`changes`、`permissions/{list,manage}`、`inbox/{list,manage}`、`settings/read` |
 | `session/activity` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 包含任务、子代理、存活探测和条件性的游离提示。见[活动协议与验证记录](activity.md) |
 | `task-output` | `sessionId`、`cwd`、`taskId` | `task` 为该会话的任务输出和终态 |
 | `task-kill`、`subagent-cancel`、`terminal/background` | `sessionId` 和对应的 `taskId`、`subagentId` 或 `terminalId`。终止任务可传 `source` | 任务终止返回 `result.taskId` 和 `result.outcome`，结果为 `killed`、`already_exited` 或 `not_found`。其余操作通过 `result` 返回回执 |
@@ -107,13 +108,14 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 运行时命令、提示模板、具名工作流 | 当前会话声明 `commands` | 按 `invocation` 加用户参数走 `prompt`，忙时走已有队列 |
 | 技能 | 运行时公开且允许用户调用，停用项只提示 | Pi 使用 `/skill:名称`，Grok 使用公告拼写，冲突时使用提供者的限定名 |
 | 会话目标 | `host.goal` 允许查询，`host.goal.manage` 另允许修改 | 按会话所属驱动调用 `/api/host/goal/{status,set,pause,resume,clear}` |
-| Grok 特有操作及管理面板 | 逐项检查 `grok.*` 及管理权限，涉及会话时需有目标 | `/workflow` 启动走原生文本，`runs` 和运行控制走现有面板及操作，`/loop` 保留原生间隔和提示。`/workflows`、`/skills`、`/hooks`、`/plugins` 按标签读取管理接口 |
+| 通用目录与扩展面板 | 逐项检查 `catalog.*` 及管理权限（支持 `catalogRuntimeScoped` 无会话读取） | `/mcps`、`/plugins`、`/skills`、`/hooks`、`/agents`、`/workflows` 统一走 `/api/session/catalog/*`；具备 `catalog.workflows.manage` 时 `/workflow` 走工作流启动与运行控制 |
+| 运行时特有操作 | 逐项检查 `{runtimeId}.*` 及管理权限 | 如 Grok 的 `/memory`、`/recap`、`/btw`、`/personas`、`/view-plan`、`/loop`、`/imagine`，DSH 的 `/team`、`/loop`、`/btw`，Codex 的 `/memory` |
 
 `POST /api/session/commands` 缺少 `sessionId` 返回 400，未知会话或 `runtimeId`、`cwd` 不匹配返回 404，读期间目标改变返回 409，缺能力返回 422。Host 使用名册中的实际归属和工作目录。`result` 每项包含 `name`，可带 `description`、`source`、稳定 `id`、`aliases`、`argHint`、`invocation`、`qualifiedName`、`scope` 和 `enabled`。名称和别名是单个词，`invocation` 是含 `/` 的单个调用词，缺省为 `/` 加 `name`。脚本、文件路径、内部配置及自定义执行目标留在提供者侧。
 
 FE 先按角色、能力和会话状态筛选。已注册的本地处理器及其别名优先，隐藏的操作名保留。独立声明原生 `/workflow` 或 `/loop` 的普通驱动按文本调用。运行时条目按目录顺序占用名称和别名，最后合并技能。比较忽略大小写，同名或冲突的技能使用提供者给出的唯一限定名。停用项可检索、禁止执行。未知命令按普通文本发送，`\/` 和行首空白可显式发送原文。
 
-命令和管理列表按设备、连接代次、运行时、会话代次和工作目录隔离。首次使用时读取，同范围并发请求合并。`commands_update.commands` 和 `session/commands` 的 `result` 共享 `Command[]`。驱动解析原生提示、别名及来源。前端只接受当前会话的实时公告，最新公告替换可用项，完整读取补齐停用技能，历史回放跳过。插件变更、技能开关、重连及手动刷新使相关目录失效。技能开关按 Grok 的裸名生效，同名技能共同启停。`/api/extensions/grok/skills/toggle` 和 `/api/extensions/grok/hooks/action` 重试复用原 URI、正文和幂等键，结果未知先回读对应列表。访客无法读取命令目录、接收目录通知或写入。
+命令和管理列表按设备、连接代次、运行时、会话代次和工作目录隔离。首次使用时读取，同范围并发请求合并。`commands_update.commands` 和 `session/commands` 的 `result` 共享 `Command[]`。驱动解析原生提示、别名及来源。前端只接受当前会话的实时公告，最新公告替换可用项，完整读取补齐停用技能，历史回放跳过。插件变更、技能开关、重连及手动刷新使相关目录失效。技能和钩子管理统一调用 `POST /api/session/catalog/skills/manage` 与 `POST /api/session/catalog/hooks/manage` 并携带幂等键，结果未知先回读对应列表。访客无法读取命令目录、接收目录通知或写入。
 
 ### 设备工作区 v1
 
@@ -141,7 +143,6 @@ FE 先按角色、能力和会话状态筛选。已注册的本地处理器及�
 | 提交、切换分支、保存 stash | Host Git | `workspace/git/{commit,checkout,stash}` | `gitWrite`，仓库根目录。提交与推送分别执行 |
 | 空态首发新建普通工作树 | Host Git | `workspace/git/worktree/create` | `worktree`，已有提交的仓库根目录，返回 `worktreePath`、`branch` |
 | `/fork --worktree` 带历史派生 | 提供者 `WorktreeResumer` | `git/worktree/resume-session` | `gitWrite`、`worktree` 和运行时 `worktreeResume`，核对 `sessionId`、`runtimeId` 及 `sourceCwd` |
-| 原生维护及高级封装 | Grok 原生后端 | `extensions/grok/` 下的 `git/worktree/*`、`git/{checkout-commit,checkout-session-head,current-commit}`、`pr/status`、`fs/*` | 按操作检查原生扩展能力。原生注册、历史及恢复由提供者管理 |
 
 #### 本机 Git 端点
 
@@ -208,14 +209,17 @@ Host 按会话归属执行。受理后发布 `auto_compact_started`，名册和�
 
 HTTP 同步等待执行结果，成功返回 `{"ok":true,"result":{…}}`。HTTP 和事件流的到达顺序可变。缺少会话 ID 或请求体无效返回 400，未知会话返回 404，忙碌、并发压缩或已取消返回 409，缺少能力返回 422。沿用 Capri 的上游错误约定，原生 JSON-RPC 拒绝可返回 200 和 `ok:false`，上游传输失败返回 502。访客无写权限。客户端断开后 Host 继续处理已提交的操作。重试沿用相同 URI、请求体和幂等键，所有者在直连和 Hub 中继间切换时共享幂等结果。
 
-### 运行时扩展接口
+### 运行时目录与扩展接口
 
-- 私有操作使用 `/api/extensions/{runtimeId}/{action}`，如 `POST /api/extensions/grok/memory/list` 和 `POST /api/extensions/grok/recap`。`wire/session/provider.go`、`management.go` 和各驱动的 `*_management.go` 定义内置路径常量。Host 只接受已注册的操作。记忆和回顾等会话操作必须传 `sessionId`，设备级配置可以省略。传入会话时 Host 核对实际归属。
+- 通用目录（MCP、插件、技能、钩子、代理、工作流、会话改动、权限、收件箱与只读设置）全部收敛到 `/api/session/catalog/*`，能力键为 `catalog.*`，在 `wire/session/catalogs.go` 中定义强类型结构并生成 `session.catalogs.generated.ts`。支持无会话读取的运行时声明 `catalogRuntimeScoped:true`，写入本地工作区配置的运行时声明 `catalogWorkspaceWrite:true`。
+- 目录写入须提供 `sessionId`，设备级 `agents/manage` 可仅指定 `runtimeId`。Host 按会话所属驱动校验 `.manage` 权限，单个 MCP 工具开关还要求 `catalog.mcp.toggleTool`，插件开关、检查与更新分别要求 `catalog.plugins.toggle`、`catalog.plugins.check`、`catalog.plugins.update`。
+- 工作流运行记录以 `runId` 标识。空成员列表可省略 `members`，客户端按空数组展示。
+- 仅无法归入标准目录的供应商特有操作保留在 `/api/extensions/{runtimeId}/{action}`，路径常量定义在 `wire/session/provider.go` 和各驱动的 `*_management.go` 中。Host 只接受已注册的操作。记忆和回顾等会话操作必须传 `sessionId`，设备级配置可以省略；传入会话时 Host 核对实际归属。
 - `wire/session/extensions.go` 定义各项能力与依赖。各驱动独立声明 `host.goal` 和 `host.goal.manage`，通过 `/api/host/goal/*` 读写，均需传 `sessionId`。见[能力归属与调用清单](private-extensions.md)。
-- 跨运行时的 Host 状态使用 `POST /api/session-state`，Grok 原生状态使用 `POST /api/extensions/grok/session/state`。所有者和获授权的访客都通过 `POST /api/extensions/grok/plan` 读取目标会话计划。
+- 跨运行时的 Host 状态统一使用 `POST /api/session-state`。所有者和获授权的访客都通过 `POST /api/extensions/grok/plan` 读取目标会话计划。
 - `!` 命令通过 `POST /api/prompt` 发送带 `_meta.bash_command` 的文本块，运行中的命令可调用 `POST /api/terminal/background` 转入后台。
-- 模型目录和选择分别使用 `POST /api/runtime-models`、`POST /api/set-model`。`POST /api/subagent/message` 按 `subagentMessage` 能力向当前父会话的运行中子代理投递，参数及回执见[活动协议](activity.md)。
-- 历史回放使用 `POST /api/session-updates`。已安装插件从 `GET /api/extensions/grok/plugins` 的 `plugins` 读取。Grok 的插件详情和管理分别调用 `POST /api/extensions/grok/plugins/inspect` 与 `POST /api/extensions/grok/plugins/manage`。账号额度由 Host 经 Magpie 查询。
+- 模型目录和选择分别使用 `POST /api/runtime-models`、`POST /api/set-model`。`POST /api/subagent/message` 按 `subagentMessage` 能力向当前父会话的运行中子代理投递（受 `subagentMessageTextOnly` 约束时仅允许 32 KiB 内纯文本），参数及回执见[活动协议](activity.md)。
+- 历史回放使用 `POST /api/session-updates`。账号额度由 Host 经 Magpie 查询。
 
 ### 错误和重试
 

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 type summaryFile struct {
@@ -93,6 +95,24 @@ func readSummary(dir string) (localSummary, bool) {
 		title = fieldText(data, "session_summary")
 	}
 	return localSummary{id, cwd, kind, title, active, data}, true
+}
+
+// Resolve only a visible, unambiguous native record, including relocated
+// histories whose on-disk bucket may differ from the current workspace.
+func (b *Bridge) visibleSummaryCwd(ctx context.Context, id string) (string, error) {
+	files, err := b.summaryFiles(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, file := range files {
+		if filepath.Base(file.dir) == id {
+			if summary, ok := readSummary(file.dir); ok {
+				return summary.cwd, nil
+			}
+			break
+		}
+	}
+	return "", protocol.ErrNotFound
 }
 
 func (s localSummary) empty() bool {

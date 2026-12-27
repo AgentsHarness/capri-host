@@ -50,105 +50,44 @@ func withFakeGrokHome(t *testing.T) string {
 	return grok
 }
 
-// ── GET /api/extensions/grok/plugins ─────────────────────────────────────────────
+// ── POST /api/session/catalog/plugins/list (Grok) ───────────────────────────────
 
-// An empty (or absent) ~/.grok yields 200 with empty arrays — never an
-// error and never null lists.
 func TestExtensionsEmptyHome(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // no .grok at all
 	s := newLocalServer(t)
 
-	rec := getJSON(t, s, capri.GrokPluginsPath)
+	rec := postJSON(t, s, capri.CatalogPluginsPath, `{"runtimeId":"grok"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	m := decodeBody(t, rec)
-	for _, k := range []string{"hooks", "plugins", "skills"} {
-		arr, ok := m[k].([]any)
-		if !ok || len(arr) != 0 {
-			t.Fatalf("%s = %v, want empty array", k, m[k])
-		}
+	arr, ok := m["result"].([]any)
+	if !ok || len(arr) != 0 {
+		t.Fatalf("result = %v, want empty array", m["result"])
 	}
 }
 
-// A populated ~/.grok: config.toml [hooks.*] sections, hook dirs,
-// installed plugins, and skills (user + bundled) with SKILL.md
-// frontmatter names.
 func TestExtensionsPopulatedHome(t *testing.T) {
 	grok := withFakeGrokHome(t)
 	s := newLocalServer(t)
 
-	// config.toml with [hooks.<name>] sections (one enabled, one default).
-	os.WriteFile(filepath.Join(grok, "config.toml"), []byte(`
-[hooks.post-prompt]
-command = "echo hi"
-enabled = true
-
-[hooks.other]
-command = "echo bye"
-`), 0o644)
-	// SKILL.md-style hook dirs.
-	os.MkdirAll(filepath.Join(grok, "hooks", "user-hook"), 0o755)
 	// Installed plugins (marketplace-cache must NOT appear).
 	os.MkdirAll(filepath.Join(grok, "installed-plugins", "myplug"), 0o755)
 	os.MkdirAll(filepath.Join(grok, "installed-plugins", "marketplace-cache"), 0o755)
-	// User skill with a frontmatter name.
-	os.MkdirAll(filepath.Join(grok, "skills", "coder"), 0o755)
-	os.WriteFile(filepath.Join(grok, "skills", "coder", "SKILL.md"),
-		[]byte("---\nname: Coder Skill\ndescription: x\n---\nbody"), 0o644)
-	// Bundled skill without a frontmatter name → dir name fallback.
-	os.MkdirAll(filepath.Join(grok, "bundled", "skills", "bundled-skill"), 0o755)
-	os.WriteFile(filepath.Join(grok, "bundled", "skills", "bundled-skill", "SKILL.md"),
-		[]byte("# no frontmatter\n"), 0o644)
 
-	rec := getJSON(t, s, capri.GrokPluginsPath)
+	rec := postJSON(t, s, capri.CatalogPluginsPath, `{"runtimeId":"grok"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	m := decodeBody(t, rec)
 
-	// hooks: [hooks.*] config sections first (alphabetical), then
-	// user-dir hook dirs.
-	hooks, _ := m["hooks"].([]any)
-	if len(hooks) != 3 {
-		t.Fatalf("hooks = %v, want 3 entries", m["hooks"])
-	}
-	other := hooks[0].(map[string]any)
-	if other["name"] != "other" || other["command"] != "echo bye" || other["enabled"] != true {
-		t.Errorf("hooks[0] = %v, want enabled defaults to true", other)
-	}
-	post := hooks[1].(map[string]any)
-	if post["name"] != "post-prompt" || post["command"] != "echo hi" || post["enabled"] != true {
-		t.Errorf("hooks[1] = %v, want {name:post-prompt command:echo hi enabled:true}", post)
-	}
-	dirHook := hooks[2].(map[string]any)
-	if dirHook["name"] != "user-hook" || dirHook["source"] != "user-dir" {
-		t.Errorf("hooks[2] = %v, want {name:user-hook source:user-dir}", dirHook)
-	}
-
-	// plugins: installed only — marketplace-cache is excluded.
-	plugins, _ := m["plugins"].([]any)
+	plugins, _ := m["result"].([]any)
 	if len(plugins) != 1 {
-		t.Fatalf("plugins = %v, want 1 entry (marketplace-cache excluded)", m["plugins"])
+		t.Fatalf("plugins = %v, want 1 entry (marketplace-cache excluded)", m["result"])
 	}
 	plug := plugins[0].(map[string]any)
 	if plug["name"] != "myplug" || plug["enabled"] != true || plug["source"] != "installed" {
 		t.Errorf("plugins[0] = %v, want {name:myplug enabled:true source:installed}", plug)
-	}
-
-	// skills: frontmatter name for user scope, dir-name fallback for
-	// bundled scope.
-	skills, _ := m["skills"].([]any)
-	if len(skills) != 2 {
-		t.Fatalf("skills = %v, want 2 entries", m["skills"])
-	}
-	coder := skills[0].(map[string]any)
-	if coder["name"] != "Coder Skill" || coder["scope"] != "user" {
-		t.Errorf("skills[0] = %v, want {name:Coder Skill scope:user}", coder)
-	}
-	bs := skills[1].(map[string]any)
-	if bs["name"] != "bundled-skill" || bs["scope"] != "bundled" {
-		t.Errorf("skills[1] = %v, want {name:bundled-skill scope:bundled}", bs)
 	}
 }
 

@@ -123,9 +123,13 @@ func TestCompactConflictAndCancellation(t *testing.T) {
 	if state := host.SessionStateOf(id); !state.Busy || !state.Compacting {
 		t.Fatal(state)
 	}
-	for _, path := range []string{capri.CompactPath, "/api/session-close", "/api/session-delete"} {
-		if rec := postJSON(t, s, path, body); rec.Code != 409 {
-			t.Fatalf("%s %d %s", path, rec.Code, rec.Body)
+	for _, tc := range []struct{ path, payload string }{
+		{capri.CompactPath, body},
+		{"/api/session-close", body},
+		{capri.ChangeArchivePath, `{"runtimeId":"third","sessionId":"` + id + `","cwd":"` + dir + `","action":"deleteDirect"}`},
+	} {
+		if rec := postJSON(t, s, tc.path, tc.payload); rec.Code != 409 {
+			t.Fatalf("%s %d %s", tc.path, rec.Code, rec.Body)
 		}
 	}
 	if rec := postJSON(t, s, capri.CancelPath, body); rec.Code != 200 {

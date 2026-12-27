@@ -11,24 +11,6 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// handleExtensions — GET /api/extensions/grok/plugins: the LOCAL extension inventory
-// (~/.grok on disk), never routed through the agent. Missing/unreadable
-// paths are skipped silently; the response is always 200 with
-// {hooks:[], plugins:[], skills:[]}.
-func (d *Driver) handleExtensions(ctx context.Context, req protocol.ExtensionRequest) (map[string]any, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return map[string]any{"hooks": []any{}, "plugins": []any{}, "skills": []any{}}, nil
-	}
-	inventory := scanExtensions(home)
-	for key, capability := range map[string]string{"hooks": capri.GrokHooks, "skills": capri.GrokSkills, "plugins": capri.GrokPlugins} {
-		if !req.Capabilities[capability] {
-			inventory[key] = []any{}
-		}
-	}
-	return inventory, nil
-}
-
 // handleSettings — GET /api/extensions/grok/settings: every scalar config.toml table, keyed
 // by its TOML path, except the custom-model definitions ([model],
 // [model.<id>...]). A missing file yields {}. Writes go through
@@ -124,7 +106,7 @@ func (d *Driver) handleSettingsUpdate(ctx context.Context, req protocol.Extensio
 	}
 	patch := map[string]any{}
 	if body.HunkTrackerMode != nil {
-		if !req.Capabilities[capri.GrokChanges] {
+		if !req.Capabilities[capri.CatalogChanges] {
 			return nil, protocol.ErrUnsupported
 		}
 		patch["hunk_tracker_mode"] = *body.HunkTrackerMode
@@ -188,9 +170,9 @@ func (d *Driver) settingsTOMLPath() string {
 }
 
 var settingsSectionCap = map[string]string{
-	"models": capri.GrokModels, "mcp": capri.GrokMcp, "mcp_servers": capri.GrokMcp,
-	"hooks": capri.GrokHooks, "plugins": capri.GrokPlugins, "skills": capri.GrokSkills,
-	"workflows": capri.GrokWorkflows, "memory": capri.GrokMemory, "agents": capri.GrokAgents,
+	"models": capri.GrokModels, "mcp": capri.CatalogMcp, "mcp_servers": capri.CatalogMcp,
+	"hooks": capri.CatalogHooks, "plugins": capri.CatalogPlugins, "skills": capri.CatalogSkills,
+	"workflows": capri.CatalogWorkflows, "memory": capri.GrokMemory, "agents": capri.CatalogAgents,
 	"personas": capri.GrokPersonas,
 }
 

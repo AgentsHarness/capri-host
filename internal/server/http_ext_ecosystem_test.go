@@ -6,7 +6,7 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-func TestExtSkillsEndpoints(t *testing.T) {
+func TestExtCatalogEndpoints(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 
@@ -14,9 +14,9 @@ func TestExtSkillsEndpoints(t *testing.T) {
 		path string
 		body string
 	}{
-		{capri.GrokSkillsListPath, `{}`},
-		{capri.GrokSkillsResetPath, `{"cwd":"/ws"}`},
-		{capri.GrokSkillsConfigPath, `{"cwd":"/ws"}`},
+		{capri.CatalogSkillsPath, `{"runtimeId":"grok"}`},
+		{capri.CatalogHooksPath, `{"runtimeId":"grok"}`},
+		{capri.CatalogWorkflowsPath, `{"runtimeId":"grok"}`},
 	}
 	for _, c := range cases {
 		rec := postJSON(t, s, c.path, c.body)

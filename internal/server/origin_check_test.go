@@ -20,10 +20,9 @@ func TestSensitiveEndpointRejectsCrossOrigin(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
 	paths := []string{
-		"/api/shell",
 		"/api/local/dirs",
 		"/api/local/mkdir",
-		capri.GrokMCPAuthTriggerPath,
+		capri.CatalogMcpManagePath,
 		"/api/hub/pair",
 		"/api/host/rename",
 		"/api/host/quit",
@@ -51,7 +50,7 @@ func TestSensitiveEndpointRejectsCrossOrigin(t *testing.T) {
 func TestAgentDrivingEndpointsRejectCrossOrigin(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	for _, path := range []string{"/api/prompt", capri.GrokFSWriteFilePath, capri.GrokSettingsPath, "/api/session"} {
+	for _, path := range []string{"/api/prompt", capri.GrokFSReadFilePath, capri.GrokSettingsPath, "/api/session"} {
 		req := httptest.NewRequest("POST", "http://127.0.0.1:8765"+path, strings.NewReader(`{}`))
 		req.Header.Set("Origin", "http://evil.example")
 		rec := httptest.NewRecorder()
@@ -72,7 +71,7 @@ func TestSensitiveEndpointAllowsTrustedHubOrigin(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	s.cfg.HubURL = "https://agents.example"
 
-	req := httptest.NewRequest("POST", "http://127.0.0.1:8765/api/shell", strings.NewReader(`{"command":"echo hi"}`))
+	req := httptest.NewRequest("POST", "http://127.0.0.1:8765/api/local/dirs", strings.NewReader(`{}`))
 	req.Header.Set("Origin", "https://agents.example")
 	rec := httptest.NewRecorder()
 	s.http.Handler.ServeHTTP(rec, req)
@@ -84,7 +83,7 @@ func TestSensitiveEndpointAllowsTrustedHubOrigin(t *testing.T) {
 	}
 
 	// Preflight with Private Network Access must advertise Allow-Private-Network.
-	pre := httptest.NewRequest("OPTIONS", "http://127.0.0.1:8765/api/shell", nil)
+	pre := httptest.NewRequest("OPTIONS", "http://127.0.0.1:8765/api/local/dirs", nil)
 	pre.Header.Set("Origin", "https://agents.example")
 	pre.Header.Set("Access-Control-Request-Method", "POST")
 	pre.Header.Set("Access-Control-Request-Private-Network", "true")
@@ -98,7 +97,7 @@ func TestSensitiveEndpointAllowsTrustedHubOrigin(t *testing.T) {
 	}
 
 	// Unrelated public origin still denied even when HubURL is set.
-	evil := httptest.NewRequest("POST", "http://127.0.0.1:8765/api/shell", strings.NewReader(`{}`))
+	evil := httptest.NewRequest("POST", "http://127.0.0.1:8765/api/local/dirs", strings.NewReader(`{}`))
 	evil.Header.Set("Origin", "https://evil.example")
 	evilRec := httptest.NewRecorder()
 	s.http.Handler.ServeHTTP(evilRec, evil)
@@ -116,7 +115,7 @@ func TestSensitiveEndpointAllowsLiveHubOrigin(t *testing.T) {
 		HubURL:     "https://agents.example",
 	}})
 
-	req := httptest.NewRequest("POST", "http://127.0.0.1:8765/api/shell", strings.NewReader(`{"command":"echo hi"}`))
+	req := httptest.NewRequest("POST", "http://127.0.0.1:8765/api/local/dirs", strings.NewReader(`{}`))
 	req.Header.Set("Origin", "https://agents.example")
 	rec := httptest.NewRecorder()
 	s.http.Handler.ServeHTTP(rec, req)
@@ -142,7 +141,7 @@ func TestSensitiveEndpointAllowsLocalOrigins(t *testing.T) {
 		{"LAN dev another port", "http://192.168.1.5:5173", "192.168.1.5:8765"},
 	}
 	for _, tc := range cases {
-		req := httptest.NewRequest("POST", "http://"+tc.host+"/api/shell", strings.NewReader(`{"command":"echo hi"}`))
+		req := httptest.NewRequest("POST", "http://"+tc.host+"/api/local/dirs", strings.NewReader(`{}`))
 		if tc.origin != "" {
 			req.Header.Set("Origin", tc.origin)
 		}
@@ -151,7 +150,7 @@ func TestSensitiveEndpointAllowsLocalOrigins(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d, body=%s; want 200", tc.name, rec.Code, rec.Body.String())
 		}
-		if m := decodeBody(t, rec); m["ok"] != true || m["stdout"] != "hi\n" {
+		if m := decodeBody(t, rec); m["ok"] != true {
 			t.Fatalf("%s: resp = %s", tc.name, rec.Body.String())
 		}
 		// Sensitive responses echo the local Origin instead of `*`.
@@ -169,7 +168,7 @@ func TestSensitiveEndpointAllowsLocalOrigins(t *testing.T) {
 func TestSensitiveEndpointPreflight(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 
-	req := httptest.NewRequest("OPTIONS", "http://127.0.0.1:8765/api/shell", nil)
+	req := httptest.NewRequest("OPTIONS", "http://127.0.0.1:8765/api/local/dirs", nil)
 	req.Header.Set("Origin", "http://evil.example")
 	req.Header.Set("Access-Control-Request-Method", "POST")
 	rec := httptest.NewRecorder()
@@ -178,7 +177,7 @@ func TestSensitiveEndpointPreflight(t *testing.T) {
 		t.Fatalf("evil preflight status = %d, want 403", rec.Code)
 	}
 
-	req2 := httptest.NewRequest("OPTIONS", "http://127.0.0.1:8765/api/shell", nil)
+	req2 := httptest.NewRequest("OPTIONS", "http://127.0.0.1:8765/api/local/dirs", nil)
 	req2.Header.Set("Origin", "http://localhost:5173")
 	rec2 := httptest.NewRecorder()
 	s.http.Handler.ServeHTTP(rec2, req2)
@@ -314,43 +313,11 @@ func TestNonSensitiveEndpointAllowsTrustedHubOrigin(t *testing.T) {
 
 	// A cross-site form POST can arrive without Origin; Sec-Fetch-Site still
 	// identifies it and must not be treated as a local caller.
-	form := httptest.NewRequest("POST", "http://127.0.0.1:8765/api/shell", strings.NewReader(`{}`))
+	form := httptest.NewRequest("POST", "http://127.0.0.1:8765/api/local/dirs", strings.NewReader(`{}`))
 	form.Header.Set("Sec-Fetch-Site", "cross-site")
 	formRec := httptest.NewRecorder()
 	s.http.Handler.ServeHTTP(formRec, form)
 	if formRec.Code != http.StatusForbidden {
 		t.Fatalf("cross-site form status = %d, want 403", formRec.Code)
-	}
-}
-
-// ── /api/shell output cap ─────────────────────────────────────────────
-
-// A command emitting more than shellMaxOutput is truncated, flagged
-// truncated:true, and still reports a clean exit; small output is untouched.
-func TestShellOutputTruncated(t *testing.T) {
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, "/api/shell", `{"command":"yes x | head -c 20000000"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	m := decodeBody(t, rec)
-	if m["truncated"] != true {
-		t.Fatalf("truncated = %v, want true", m["truncated"])
-	}
-	out, _ := m["stdout"].(string)
-	if len(out) != shellMaxOutput {
-		t.Fatalf("capped stdout len = %d, want %d", len(out), shellMaxOutput)
-	}
-	if m["exitCode"] != float64(0) {
-		t.Fatalf("exitCode = %v, want 0", m["exitCode"])
-	}
-
-	rec2 := postJSON(t, s, "/api/shell", `{"command":"yes a | head -c 1000"}`)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("small status = %d, body=%s", rec2.Code, rec2.Body.String())
-	}
-	if m := decodeBody(t, rec2); m["truncated"] != false || len(m["stdout"].(string)) != 1000 {
-		t.Fatalf("small resp = %s, want truncated false with 1000 bytes", rec2.Body.String())
 	}
 }

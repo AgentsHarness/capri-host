@@ -29,6 +29,7 @@ const (
 	agyStatusDone      = 3
 	agyStatusCancelled = 6
 	agyStatusError     = 7
+	agyStatusWaiting   = 9
 
 	agyDiffContextLines = 3
 )
@@ -141,6 +142,7 @@ func (d *Driver) replayAGYLocal(ctx context.Context, source protocol.HistorySour
 	var turnStart, lastTurnEnd int64
 	turn := 0
 	answered := false
+	waitingForAnswer := false
 	sawAnyUserImage := false
 
 	add := func(stamp int64, span protocol.ThoughtSpan, update object) {
@@ -167,12 +169,16 @@ func (d *Driver) replayAGYLocal(ctx context.Context, source protocol.HistorySour
 			row["timestamp"] = float64(stamp)
 		}
 		rows = append(rows, row)
+		waitingForAnswer = update["status"] == "waiting"
 	}
 
 	finish := func() {
 		endStamp := lastTurnEnd
 		update := object{"sessionUpdate": "turn_completed", "stop_reason": "end_turn", "prompt_id": prompt}
-		if turnStart > 0 && endStamp >= turnStart {
+		// Close the replay window without claiming success or leaving a live timer.
+		if waitingForAnswer {
+			update["stop_reason"] = "incomplete"
+		} else if turnStart > 0 && endStamp >= turnStart {
 			update["elapsed_ms"] = endStamp - turnStart
 		}
 		add(endStamp, protocol.ThoughtSpan{}, update)
@@ -356,6 +362,10 @@ func agyLocalToolUpdate(cwd string, status int, metaBytes, errBytes, payload []b
 		toolStatus = "in_progress"
 	case agyStatusCancelled, agyStatusError:
 		toolStatus = "failed"
+	case agyStatusWaiting:
+		if name == "ask_question" {
+			toolStatus = "waiting"
+		}
 	}
 
 	res := agyField(step140, 2)

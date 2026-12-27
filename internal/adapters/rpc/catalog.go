@@ -18,9 +18,18 @@ func (driver *Driver) catalogCapabilities(caps map[string]bool) {
 	var keys []string
 	switch driver.Kind {
 	case "codex":
-		keys = []string{capri.Commands, capri.NativeGoalCommand, capri.LiteralSlashPadding, capri.CodexSkills, capri.CodexSkillsManage, capri.CodexMcp, capri.CodexMcpCall, capri.CodexPlugins, capri.CodexHooks}
+		keys = []string{
+			capri.Commands, capri.NativeGoalCommand, capri.LiteralSlashPadding,
+			capri.CatalogSkills, capri.CatalogSkillsManage,
+			capri.CatalogMcp, capri.CatalogMcpManage, capri.CatalogMcpToggleTool,
+			capri.CatalogPlugins, capri.CatalogHooks, capri.CatalogHooksManage,
+		}
 	case "dsh":
-		keys = []string{capri.DSHMcp, capri.DSHMcpCall, capri.DSHPlugins, capri.DSHAgents, capri.DSHWorkflows}
+		keys = []string{
+			capri.CatalogMcp, capri.CatalogMcpManage,
+			capri.CatalogPlugins, capri.CatalogSkills,
+			capri.CatalogAgents, capri.CatalogWorkflows,
+		}
 	}
 	for _, key := range keys {
 		caps[key] = true

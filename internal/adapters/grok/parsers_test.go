@@ -46,12 +46,15 @@ func TestNormalizeMCPServers(t *testing.T) {
 		{
 			name: "no servers anywhere",
 			res:  map[string]any{"result": map[string]any{"foo": "bar"}},
-			want: []any{},
+			want: nil,
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := normalizeMCPServers(c.res)
+			got, err := normalizeMCPServers(c.res)
+			if (err != nil) != (c.want == nil) {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if len(got) != len(c.want) {
 				t.Fatalf("got %d servers, want %d: %+v", len(got), len(c.want), got)
 			}

@@ -67,7 +67,7 @@ func TestExtensionTargetAndPrivateBypasses(t *testing.T) {
 		{capri.GrokPersonasPath, `{"name":"test"}`, 422},
 		{"/api/session", `{"cwd":"` + dir + `","runtimeId":"grok","meta":{"autoMode":true}}`, 422},
 		{"/api/session", `{"cwd":"` + dir + `","runtimeId":"grok","mcpServers":[{}]}`, 422},
-		{"/api/session-load", `{"sessionId":"` + id + `","cwd":"` + dir + `","meta":{"yoloMode":true}}`, 422},
+		{"/api/session-resume", `{"sessionId":"` + id + `","cwd":"` + dir + `","meta":{"yoloMode":true}}`, 422},
 		{"/api/prompt", `{"sessionId":"` + other + `","blocks":[{"type":"image","data":"YWJj"}]}`, 422},
 		{"/api/prompt", `{"sessionId":"` + other + `","blocks":[{"type":"text","text":"check","_meta":{"bash_command":"check"}}]}`, 422},
 	} {
@@ -88,7 +88,7 @@ type limitedInventory struct{ *grok.Driver }
 
 func (d limitedInventory) Info() capri.RuntimeInfo {
 	info := d.Driver.Info()
-	for _, key := range []string{capri.GrokPlugins, capri.GrokHooks, capri.Permissions, capri.ModelSwitch} {
+	for _, key := range []string{capri.CatalogPlugins, capri.CatalogHooks, capri.Permissions, capri.ModelSwitch} {
 		delete(info.Capabilities, key)
 	}
 	return info
@@ -107,16 +107,11 @@ func TestProviderInventoryAndWriteGuards(t *testing.T) {
 	host := runtime.New(runtime.Config{Dir: home, Bus: bus}, driver)
 	defer host.Shutdown()
 	s := New(config.Config{WorkspaceReadOnly: true}, host)
-	inventory := decodeBody(t, getJSON(t, s, capri.GrokPluginsPath))
-	for section, want := range map[string]int{"skills": 1, "hooks": 0, "plugins": 0} {
-		if rows, ok := inventory[section].([]any); !ok || len(rows) != want {
-			t.Fatal(inventory)
-		}
+	if rec := postJSON(t, s, capri.CatalogPluginsPath, `{"runtimeId":"grok"}`); rec.Code != 422 {
+		t.Fatalf("denied catalog.plugins: %d %s", rec.Code, rec.Body)
 	}
-	for _, path := range []string{capri.GrokGitWorktreeRemovePath, capri.GrokFSWriteFilePath} {
-		if rec := postJSON(t, s, path, "{}"); rec.Code != 403 {
-			t.Fatal(path, rec.Code)
-		}
+	if rec := postJSON(t, s, capri.CatalogHooksPath, `{"runtimeId":"grok"}`); rec.Code != 422 {
+		t.Fatalf("denied catalog.hooks: %d %s", rec.Code, rec.Body)
 	}
 	if rec := postJSON(t, s, capri.GrokPersonasPath, `{"scope":"project","name":"blocked"}`); rec.Code != 403 {
 		t.Fatal(rec.Code, rec.Body)
@@ -125,6 +120,9 @@ func TestProviderInventoryAndWriteGuards(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body)
 	}
 	id := createActiveSessionIn(t, s, home, "grok")
+	if rec := postJSON(t, s, capri.GrokTerminalManagePath, `{"sessionId":"`+id+`","action":"stop","streamId":"t1"}`); rec.Code != 403 {
+		t.Fatalf("readonly terminal manage: %d %s", rec.Code, rec.Body)
+	}
 	if rec := postJSON(t, s, capri.GrokModelsSetDefaultPath, `{"sessionId":"`+id+`","modelId":"unavailable"}`); rec.Code != 422 {
 		t.Fatal(rec.Code, rec.Body)
 	}

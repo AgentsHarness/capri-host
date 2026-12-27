@@ -416,8 +416,21 @@ func (connection *peer) beginACP(ctx context.Context, turn, method string, param
 }
 
 func (connection *peer) acpEvent(method string, params object, id any) bool {
-	if connection.driver.Kind == "agy" && method != "session/update" && method != "session/request_permission" {
-		return false
+	if connection.driver.Kind == "agy" {
+		switch method {
+		case "elicitation/create":
+			if id == nil || (params["mode"] != nil && params["mode"] != "form") {
+				return false
+			}
+			connection.closeAGYThought(number(stdio.Map(params["_meta"])["agentTimestampMs"]))
+			card := fields(params, "message", "requestedSchema")
+			card["mode"], card["serverName"] = "form", "Antigravity CLI"
+			connection.askElicitation(id, card)
+			return true
+		case "session/update", "session/request_permission":
+		default:
+			return false
+		}
 	}
 	if strings.HasPrefix(method, "_capri/activity/") {
 		connection.harnessActivity(method, params)

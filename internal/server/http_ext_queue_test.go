@@ -27,8 +27,8 @@ func TestQueueEndpointsSendNotifications(t *testing.T) {
 	t.Setenv(ACPHostFakeAgentRecordNotifs, notifPath)
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
-	wantOK(t, postJSON(t, s, "/api/session-load", `{"sessionId":"sess-B","cwd":"/tmp"}`))
-	wantOK(t, postJSON(t, s, "/api/session-load", `{"sessionId":"sess-new","cwd":"/ws"}`))
+	wantOK(t, postJSON(t, s, "/api/session-resume", `{"sessionId":"sess-B","cwd":"/tmp"}`))
+	wantOK(t, postJSON(t, s, "/api/session-resume", `{"sessionId":"sess-new","cwd":"/ws"}`))
 
 	calls := []struct {
 		path string

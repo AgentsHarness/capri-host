@@ -3,6 +3,8 @@ package acp
 import (
 	"context"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 // ── admin extension methods (memory / plan / permissions / MCP) ─
@@ -294,41 +296,51 @@ func (b *Bridge) recordPermissionModeLocked(mode string) {
 	}
 }
 
-// MCPList calls x.ai/mcp/list: {sessionId?} → the agent's MCP server
-// registry. The active session's id is injected when one exists so the
-// agent can attach per-session state (enabled/status) to each entry; the
-// absence of an active session is not an error (the agent returns the
-// bare catalog).
-func (b *Bridge) MCPList(ctx context.Context) (map[string]any, error) {
-	if err := b.acquireProcess(ctx); err != nil {
-		return nil, err
-	}
-	defer b.unpinProcess()
+// MCPList returns the bare registry for a runtime-only read. A caller
+// requesting per-session state must supply the selected attachment.
+func (b *Bridge) MCPList(ctx context.Context, src protocol.HistorySource) (map[string]any, error) {
 	params := map[string]any{}
-	if sid := b.resolveSessionID(""); sid != "" {
-		if err := b.ensureResident(ctx, sid); err != nil {
-			return nil, err
-		}
-		params[kSessionID] = sid
+	if src.NativeID != "" {
+		params[kSessionID] = src.NativeID
 	}
-	return b.request(ctx, "_x.ai/mcp/list", params, 30*time.Second)
+	return b.mcpRequest(ctx, src, "_x.ai/mcp/list", params)
 }
 
-// MCPToggle calls x.ai/mcp/toggle: {session_id, server_name, enabled} —
-// enables/disables one MCP server. The agent's request struct is plain
-// snake_case with `session_id`/`server_name` required, so the host resolves
-// the active session and translates the frontend's `{name, enabled}` body.
-func (b *Bridge) MCPToggle(ctx context.Context, name string, enabled bool) (map[string]any, error) {
-	sid, err := b.acquireSession(ctx, "")
-	if err != nil {
+// MCPToggle targets the selected session for both server and tool switches.
+func (b *Bridge) MCPToggle(ctx context.Context, src protocol.HistorySource, name, tool string, enabled bool) (map[string]any, error) {
+	if src.NativeID == "" {
+		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
+	}
+	method := "_x.ai/mcp/toggle"
+	params := map[string]any{kSessionIDS: src.NativeID, "server_name": name, "enabled": enabled}
+	if tool != "" {
+		method = "_x.ai/mcp/toggle_tool"
+		params["tool_name"] = tool
+	}
+	return b.mcpRequest(ctx, src, method, params)
+}
+
+func (b *Bridge) mcpRequest(ctx context.Context, src protocol.HistorySource, method string, params map[string]any) (map[string]any, error) {
+	if src.NativeID == "" {
+		if err := b.pinProcess(ctx); err != nil {
+			return nil, err
+		}
+		defer b.unpinProcess()
+	} else {
+		release, err := b.ReserveSessionAction(ctx, src.NativeID, src.Cwd)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	if err := b.ensureBooted(ctx); err != nil {
 		return nil, err
 	}
-	defer b.unpinProcess()
-	return b.request(ctx, "_x.ai/mcp/toggle", map[string]any{
-		kSessionIDS:   sid,
-		"server_name": name,
-		"enabled":     enabled,
-	}, 30*time.Second)
+	reply, err := b.request(ctx, method, params, 30*time.Second)
+	if err != nil {
+		return nil, &protocol.MethodError{Method: method, Err: err}
+	}
+	return reply, nil
 }
 
 // MCPUpsert calls x.ai/mcp/upsert: {session_id, server_name, ...config} —

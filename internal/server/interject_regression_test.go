@@ -11,9 +11,9 @@ func TestInterjectHonorsExplicitSession(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
 	createActiveSession(t, s)
 	for _, sid := range []string{"sess-B", "sess-new"} {
-		rec := postJSON(t, s, "/api/session-load", `{"sessionId":"`+sid+`","cwd":"/tmp"}`)
+		rec := postJSON(t, s, "/api/session-resume", `{"sessionId":"`+sid+`","cwd":"/tmp"}`)
 		if rec.Code != 200 {
-			t.Fatalf("load %s: %s", sid, rec.Body.String())
+			t.Fatalf("resume %s: %s", sid, rec.Body.String())
 		}
 	}
 	params := recordedParams(t, s, recordPath, "/api/interject",

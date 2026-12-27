@@ -44,13 +44,13 @@ func (driver *Driver) catalogAction(name, grant string, idle bool, handler catal
 
 func (driver *Driver) codexCatalogExtensions() []protocol.Extension {
 	return []protocol.Extension{
-		driver.catalogAction("skills/list", capri.CodexSkills, false, func(p *peer, ctx context.Context, _ object) (any, error) { return p.codexSkillCommands(ctx) }),
-		driver.catalogAction("skills/toggle", capri.CodexSkillsManage, true, (*peer).toggleCodexSkill),
-		driver.catalogAction("mcp/list", capri.CodexMcp, false, (*peer).codexMcpList),
-		driver.catalogAction("mcp/read-resource", capri.CodexMcp, false, (*peer).codexMcpRead),
-		driver.catalogAction("mcp/call", capri.CodexMcpCall, true, (*peer).codexMcpCall),
-		driver.catalogAction("plugins/list", capri.CodexPlugins, false, (*peer).codexPlugins),
-		driver.catalogAction("hooks/list", capri.CodexHooks, false, (*peer).codexHooks),
+		driver.catalogAction("skills/list", capri.CatalogSkills, false, func(p *peer, ctx context.Context, _ object) (any, error) { return p.codexSkillCommands(ctx) }),
+		driver.catalogAction("skills/manage", capri.CatalogSkillsManage, true, (*peer).toggleCodexSkill),
+		driver.catalogAction("mcp/list", capri.CatalogMcp, false, (*peer).codexMcpList),
+		driver.catalogAction("mcp/manage", capri.CatalogMcpManage, true, (*peer).manageCodexMcp),
+		driver.catalogAction("plugins/list", capri.CatalogPlugins, false, (*peer).codexPlugins),
+		driver.catalogAction("hooks/list", capri.CatalogHooks, false, (*peer).codexHooks),
+		driver.catalogAction("hooks/manage", capri.CatalogHooksManage, true, (*peer).manageCodexHook),
 	}
 }
 

@@ -193,14 +193,22 @@ func (d *sharedCatalogDriver) Info() capri.RuntimeInfo {
 		Name:      d.id,
 		Available: true,
 		Capabilities: map[string]bool{
-			capri.CatalogMcp:       true,
-			capri.CatalogMcpManage: true,
+			capri.CatalogMcp:           true,
+			capri.CatalogMcpManage:     true,
+			capri.CatalogPlugins:       true,
+			capri.CatalogPluginsManage: true,
 		},
 	}
 }
 
 func (d *sharedCatalogDriver) SessionExtensions() []protocol.Extension {
 	return []protocol.Extension{
+		{Name: "plugins/list", Capability: capri.CatalogPlugins, Run: func(context.Context, protocol.HistorySource, json.RawMessage) (any, error) {
+			return []any{}, nil
+		}},
+		{Name: "plugins/manage", Capability: capri.CatalogPluginsManage, Run: func(context.Context, protocol.HistorySource, json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		}},
 		{Name: "mcp/list", Capability: capri.CatalogMcp, Run: func(_ context.Context, src protocol.HistorySource, _ json.RawMessage) (any, error) {
 			return []map[string]any{{"name": d.label, "status": "connected", "tools": []any{}}}, nil
 		}},
@@ -232,5 +240,19 @@ func TestSharedCatalogRoutesDispatchBySessionOwner(t *testing.T) {
 	// Mismatched runtimeId must never route to another driver.
 	if rec := postJSON(t, s, capri.CatalogMcpPath, `{"sessionId":"`+sidA+`","runtimeId":"beta"}`); rec.Code != 404 {
 		t.Fatalf("expected 404 on runtimeId mismatch, got %d %s", rec.Code, rec.Body.String())
+	}
+	for _, tc := range []struct{ path, action string }{
+		{capri.CatalogMcpManagePath, "toggleTool"},
+		{capri.CatalogPluginsManagePath, "toggle"},
+		{capri.CatalogPluginsManagePath, "check"},
+		{capri.CatalogPluginsManagePath, "update"},
+	} {
+		body := `{"sessionId":"` + sidA + `","action":"` + tc.action + `"}`
+		if rec := postJSON(t, s, tc.path, body); rec.Code != 422 {
+			t.Errorf("missing grant %s: %d %s", tc.action, rec.Code, rec.Body.String())
+		}
+	}
+	for _, action := range []string{"toggle", "add", "remove", "reload"} {
+		wantOK(t, postJSON(t, s, capri.CatalogMcpManagePath, `{"sessionId":"`+sidA+`","action":"`+action+`"}`))
 	}
 }

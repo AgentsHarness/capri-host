@@ -4,8 +4,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // align_full_test.go — A 部分 wire 对齐（server 层）：initialize/authenticate
@@ -301,42 +299,5 @@ func TestSessionUpdatesOmitsExtrasWhenAbsent(t *testing.T) {
 	want := map[string]any{"sessionId": "s1", "cwd": "/ws", "offset": float64(10), "limit": float64(2)}
 	if !reflect.DeepEqual(params, want) {
 		t.Errorf("params = %v, want %v (no stream/chunkSize/turnIndex keys)", params, want)
-	}
-}
-
-// ── /api/extensions/grok/workspaces/list 可选字段 ─────────────────────────────────────
-
-func TestWorkspacesListForwardsExtras(t *testing.T) {
-	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
-	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, capri.GrokWorkspacesListPath, `{"pageSize":20,"pageToken":"t1","query":"q","kind":"cloud"}`)
-	if rec.Code != 200 {
-		t.Fatalf("/api/extensions/grok/workspaces/list status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	req := findRequest(t, readRecordedRequests(t, recordPath), "_x.ai/workspaces/list")
-	params, _ := req["params"].(map[string]any)
-	want := map[string]any{
-		"pageSize": float64(20), "pageToken": "t1", "query": "q", "kind": "cloud",
-	}
-	if !reflect.DeepEqual(params, want) {
-		t.Errorf("workspaces/list params = %v, want %v", params, want)
-	}
-}
-
-func TestWorkspacesListOmitsExtrasWhenAbsent(t *testing.T) {
-	recordPath := filepath.Join(t.TempDir(), "requests.jsonl")
-	t.Setenv(ACPHostFakeAgentRecordRequests, recordPath)
-	s, _ := newFakeAgentServer(t)
-
-	rec := postJSON(t, s, capri.GrokWorkspacesListPath, `{}`)
-	if rec.Code != 200 {
-		t.Fatalf("/api/extensions/grok/workspaces/list status = %d", rec.Code)
-	}
-	req := findRequest(t, readRecordedRequests(t, recordPath), "_x.ai/workspaces/list")
-	params, _ := req["params"].(map[string]any)
-	if !reflect.DeepEqual(params, map[string]any{}) {
-		t.Errorf("params = %v, want {} (extras omitted)", params)
 	}
 }

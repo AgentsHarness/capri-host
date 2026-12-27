@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/acp"
 	"github.com/AgentsHarness/capri-host/internal/adapters/grok"
@@ -18,6 +19,26 @@ func testAgent(b *acp.Bridge) agentFixture { return agentFixture{&grok.Driver{Br
 
 func (f agentFixture) RunSessionExtension(ctx context.Context, target capri.Target, _ string, action protocol.Extension, raw json.RawMessage) (any, error) {
 	return action.Run(ctx, protocol.HistorySource{ID: target.SessionID, NativeID: target.SessionID, Cwd: target.Cwd}, raw)
+}
+
+func (f agentFixture) ResolveCatalogExtension(_, _, actionName string) (protocol.Extension, error) {
+	for _, action := range f.SessionExtensions() {
+		if strings.HasPrefix(action.Capability, "catalog.") && action.Name == actionName {
+			return action, nil
+		}
+	}
+	return protocol.Extension{}, protocol.ErrUnsupported
+}
+
+func (f agentFixture) RunCatalogExtension(ctx context.Context, target capri.Target, _ string, actionName string, raw json.RawMessage) (any, error) {
+	action, err := f.ResolveCatalogExtension(target.SessionID, "", actionName)
+	if err != nil {
+		return nil, err
+	}
+	if state := f.SessionStateOf(target.SessionID); state != nil && target.Cwd == "" {
+		target.Cwd = state.Cwd
+	}
+	return f.RunSessionExtension(ctx, target, "", action, raw)
 }
 
 func (f agentFixture) RunProviderExtension(ctx context.Context, action protocol.ProviderAction, req protocol.ExtensionRequest) (map[string]any, error) {

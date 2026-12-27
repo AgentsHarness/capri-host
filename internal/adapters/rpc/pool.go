@@ -124,15 +124,18 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		name = "DeepSeek Harness"
 		caps[capri.NativeDelete] = driver.supportsDSHDelete()
 		for _, key := range []string{
-			capri.ImageHandshake, capri.Commands, capri.NativeGoalCommand, capri.AgentPresets,
+			capri.ImageHandshake, capri.DeferModelPreview, capri.Commands, capri.NativeGoalCommand, capri.AgentPresets,
 			capri.TaskList, capri.TaskOutput, capri.TaskKill, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage,
-			capri.LiteralSlashPadding, capri.DSHSkills, capri.DSHTeam, capri.DSHTeamManage,
+			capri.LiteralSlashPadding, capri.DSHTeam, capri.DSHTeamManage,
 		} {
 			caps[key] = true
 		}
 	} else if driver.Kind == "codex" {
 		caps[capri.RewindConversation] = true
 		caps[capri.NativeDelete] = true
+		caps[capri.InputPrediction] = true
+		caps[capri.SkillBlockInput] = true
+		caps[capri.DeferModelPreview] = true
 		for _, key := range []string{capri.TaskList, capri.TaskKill, capri.TaskOutput, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage} {
 			caps[key] = true
 		}
@@ -226,7 +229,10 @@ func (driver *Driver) spawnInitialized(ctx context.Context, receive func(*stdio.
 	initialize := object{"protocolVersion": 1, "clientCapabilities": object{}}
 	if driver.Kind == "agy" {
 		args = []string{"acp"}
-		initialize["clientCapabilities"] = object{"session": object{"cursors": object{}}}
+		initialize["clientCapabilities"] = object{
+			"session":     object{"cursors": object{}},
+			"elicitation": object{"form": object{}},
+		}
 	} else if driver.Kind == "codex" {
 		args = []string{"app-server"}
 		initialize = object{

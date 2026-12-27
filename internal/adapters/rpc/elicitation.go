@@ -23,6 +23,10 @@ func (p *peer) codexElicitation(id any, params object) {
 		_ = p.reply(id, object{"action": "decline"})
 		return
 	}
+	p.askElicitation(id, card)
+}
+
+func (p *peer) askElicitation(id any, card object) {
 	p.ask(id, protocol.Interaction{Kind: protocol.MCPElicit, Elicitation: card}, func(answer protocol.Answer) error {
 		if answer.Cancelled {
 			return p.reply(id, object{"action": "cancel"})

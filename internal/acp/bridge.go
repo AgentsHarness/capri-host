@@ -71,7 +71,7 @@ type Bridge struct {
 	cfg GrokConfig
 
 	// Lock order: agentMessageMu → clientReqMu → goal.mu → mu.
-	branchTargets  sync.Map   // reserved native IDs during child-only reconstruction
+	nativeTargets  sync.Map   // reserve offline IDs across branch reconstruction, load and deletion
 	fileRewind     sync.Mutex // serialize preview and force across sessions sharing a directory
 	modelConfigMu  sync.Mutex // serialize config.toml model read-modify-write operations
 	agentMessageMu sync.Mutex // serializes old stdout delivery with process reset

@@ -103,6 +103,12 @@ func serveRPC(kind string, resume bool) {
 				}
 			}
 		case "initialize":
+			if kind == "agy" && os.Getenv("CAPRI_TEST_AGY_FORM") == "1" {
+				caps := params["clientCapabilities"].(object)
+				if !reflect.DeepEqual(caps["elicitation"], object{"form": object{}}) {
+					return
+				}
+			}
 			if kind == "codex" && !reflect.DeepEqual(params["clientInfo"], object{"name": "codex-tui", "version": "0.123.0-beta.2"}) {
 				out.Encode(object{"id": frame["id"], "error": object{"code": -32602, "message": "unexpected Codex clientInfo"}})
 				continue

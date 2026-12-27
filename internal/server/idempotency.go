@@ -181,7 +181,7 @@ func idemOwnerRoute(path string) bool {
 		return true
 	}
 	switch path {
-	case capri.BranchPath, capri.RewindPath, capri.WorktreeResumePath,
+	case capri.BranchPath, capri.RewindPath, capri.WorktreeResumePath, capri.ChangeArchivePath,
 		capri.PromptPath, capri.CompactPath, capri.CreatePath, capri.SetModelPath, capri.SetRuntimeModePath,
 		capri.CancelPath, capri.InterjectPath, capri.QueueEditPath, capri.QueueRemovePath, capri.QueueClearPath,
 		capri.QueueReorderPath, capri.QueueInterjectPath, capri.QueueHoldEditPath, capri.QueueReleaseEditPath,

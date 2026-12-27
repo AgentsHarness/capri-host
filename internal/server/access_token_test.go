@@ -77,7 +77,7 @@ func TestAccessTokenRejectsMissingOrWrong(t *testing.T) {
 		{"wrong bearer", "GET", "/api/status", "Bearer wrong-token", ""},
 		{"wrong query", "GET", "/api/status", "", "wrong-token"},
 		{"prompt no auth", "POST", "/api/prompt", "", ""},
-		{"shell no auth", "POST", "/api/shell", "", ""},
+		{"archive no auth", "POST", "/api/session/archive", "", ""},
 		{"events no auth", "GET", "/events", "", ""},
 		{"events wrong query", "GET", "/events", "", "wrong-token"},
 	}
@@ -184,7 +184,7 @@ func TestAuthRequiredForPath(t *testing.T) {
 		{"/api/probe", true},
 		{"/api/status", true},
 		{"/api/prompt", true},
-		{"/api/shell", true},
+		{"/api/session/archive", true},
 		{"/api/nonexistent", true},
 		{"/events", true},
 		{"/", false},

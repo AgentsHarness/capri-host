@@ -48,7 +48,8 @@ func (m *Manager) CheckInput(ctx context.Context, id string, blocks []capri.Cont
 	}
 	info := driver.Info()
 	caps := info.Capabilities
-	if skill && !m.runtimeInfo(driver).Capabilities[capri.CodexSkills] {
+	resolvedCaps := m.runtimeInfo(driver).Capabilities
+	if skill && (!resolvedCaps[capri.SkillBlockInput] || !resolvedCaps[capri.CatalogSkills]) {
 		return unsupported
 	}
 	if shell {

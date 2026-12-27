@@ -10,6 +10,7 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/acp"
 	"github.com/AgentsHarness/capri-host/internal/adapters/grok"
 	"github.com/AgentsHarness/capri-host/internal/config"
+	"github.com/AgentsHarness/capri-host/internal/runtime"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -76,8 +77,6 @@ func TestGrokColdStartAndNativeLists(t *testing.T) {
 	for path, body := range map[string]string{
 		"/api/session-summaries/workspace-list":        `{}`,
 		"/api/session-summaries/workspace-list-recent": `{"limit":10}`,
-		capri.GrokSessionSummariesSessionListPath:      `{"workspaceDirectory":"/ws"}`,
-		capri.GrokSessionsListPath:                     `{}`,
 	} {
 		raw, _ := json.Marshal(post(path, body)["result"])
 		if !strings.Contains(string(raw), "native a") {
@@ -93,13 +92,181 @@ func TestGrokColdStartAndNativeLists(t *testing.T) {
 	if snap := d.Snapshot(); snap.AgentStartedAt != 0 || snap.BootError != "" || len(d.AgentProcesses()) != 0 {
 		t.Fatal("startup, history or preference sync spawned an agent")
 	}
-	post("/api/session-load", target)
-	if len(d.AgentProcesses()) != 1 {
-		t.Fatal("load should start Grok")
+	resumed := post("/api/session-resume", target)
+	if result, _ := resumed["result"].(map[string]any); result["deferred"] != true {
+		t.Fatalf("cold resume should defer spawn: %v", resumed)
 	}
-	load := findRequest(t, readRecordedRequests(t, recorded), "session/load")
-	meta := load["params"].(map[string]any)["_meta"].(map[string]any)
-	if meta["autoMode"] != true {
-		t.Fatalf("missing cold permission seed: %v", meta)
+}
+
+func grokCatalogServer(t *testing.T) (*Server, *grok.Driver, string, string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv(config.HomeEnv, filepath.Join(home, ".capri-host"))
+	t.Setenv("HOME", home)
+	t.Setenv(ACPHostFakeAgentEnv, "1")
+	recorded := filepath.Join(home, "requests.jsonl")
+	t.Setenv(ACPHostFakeAgentRecordRequests, recorded)
+	bus := acp.NewEventBus()
+	cfg := config.Config{GrokBin: os.Args[0], ResidentCap: -1, AgentEnvVars: map[string]string{"GROK_HOME": home}}
+	d := grok.New(cfg, bus)
+	host := runtime.New(runtime.Config{Dir: home, Bus: bus, Preferred: "grok"}, d, &sharedCatalogDriver{id: "other"})
+	t.Cleanup(host.Shutdown)
+	return New(cfg, host), d, home, recorded
+}
+
+func TestGrokDirectDeleteViaArchiveRoute(t *testing.T) {
+	s, _, home, recorded := grokCatalogServer(t)
+	id := createActiveSessionIn(t, s, home, "grok")
+	rec := postJSON(t, s, capri.ChangeArchivePath, `{"runtimeId":"grok","sessionId":"`+id+`","cwd":"`+home+`","action":"deleteDirect"}`)
+	if rec.Code != 200 {
+		t.Fatalf("deleteDirect status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	req := findRequest(t, readRecordedRequests(t, recorded), "_x.ai/session/delete")
+	params, _ := req["params"].(map[string]any)
+	if params["sessionId"] != id || params["cwd"] != home {
+		t.Fatalf("session/delete params = %v, want sessionId=%s", params, id)
+	}
+}
+
+func TestGrokDirectDeleteChecksVisibleOwner(t *testing.T) {
+	s, d, home, recorded := grokCatalogServer(t)
+	id := createActiveSessionIn(t, s, home, "grok")
+	other := createActiveSessionIn(t, s, home, "other")
+	writeGrokSummary(t, home, home, other)
+	writeGrokSummary(t, home, home, "offline")
+	writeGrokSummary(t, home, home, "duplicate")
+	writeGrokSummary(t, home, "/elsewhere", "duplicate")
+	change := func(sid, cwd, action string, success bool) {
+		t.Helper()
+		body, _ := json.Marshal(capri.ArchiveChange{RuntimeID: "grok", Target: capri.Target{SessionID: sid, Cwd: cwd}, Action: action})
+		rec := postJSON(t, s, capri.ChangeArchivePath, string(body))
+		if (rec.Code == 200) != success {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	change(id, "/elsewhere", capri.DeleteVisibleSession, false)
+	if !d.HasSession(id) {
+		t.Fatal("wrong workspace removed live session")
+	}
+	change(id, home, capri.ArchiveSession, true)
+	writeGrokSummary(t, home, home, id)
+	for _, sid := range []string{id, other, "unknown", "duplicate"} {
+		change(sid, home, capri.DeleteVisibleSession, false)
+	}
+	change("offline", "/elsewhere", capri.DeleteVisibleSession, false)
+	for _, req := range readRecordedRequests(t, recorded) {
+		if req["method"] == "_x.ai/session/delete" {
+			t.Fatalf("unexpected native deletion: %v", req)
+		}
+	}
+	change(id, home, capri.RestoreSession, true)
+	change("offline", home, capri.DeleteVisibleSession, true)
+	params := findRequest(t, readRecordedRequests(t, recorded), "_x.ai/session/delete")["params"].(map[string]any)
+	if params["sessionId"] != "offline" || params["cwd"] != home {
+		t.Fatal(params)
+	}
+}
+
+func TestGrokDirectDeleteRequiresReadableArchive(t *testing.T) {
+	s, d, home, recorded := grokCatalogServer(t)
+	id := createActiveSessionIn(t, s, home, "grok")
+	if err := os.MkdirAll(config.Dir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config.Dir(), "grok-archived.json"), []byte("["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec := postJSON(t, s, capri.ChangeArchivePath, `{"runtimeId":"grok","sessionId":"`+id+`","cwd":"`+home+`","action":"deleteDirect"}`)
+	if rec.Code == 200 || !d.HasSession(id) {
+		t.Fatalf("unreadable archive: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, req := range readRecordedRequests(t, recorded) {
+		if req["method"] == "_x.ai/session/delete" {
+			t.Fatal("unreadable archive reached native deletion")
+		}
+	}
+}
+
+func TestGrokMcpTargetsRequestedSession(t *testing.T) {
+	s, d, home, recorded := grokCatalogServer(t)
+	id := createActiveSessionIn(t, s, home, "grok")
+	if _, err := d.LoadSession(t.Context(), "another", home); err != nil || d.ActiveSessionID() != "another" {
+		t.Fatalf("activate second session: %v", err)
+	}
+	target := `{"sessionId":"` + id + `"`
+	wantOK(t, postJSON(t, s, capri.CatalogMcpPath, target+`}`))
+	wantOK(t, postJSON(t, s, capri.CatalogMcpManagePath, target+`,"action":"toggle","name":"fs","enabled":true}`))
+	wantOK(t, postJSON(t, s, capri.CatalogMcpManagePath, target+`,"action":"toggleTool","name":"fs","tool":"read","enabled":false}`))
+	wantOK(t, postJSON(t, s, capri.CatalogMcpPath, `{"runtimeId":"grok"}`))
+	requests := readRecordedRequests(t, recorded)
+	for method, key := range map[string]string{"list": "sessionId", "toggle": "session_id", "toggle_tool": "session_id"} {
+		params := findRequest(t, requests, "_x.ai/mcp/"+method)["params"].(map[string]any)
+		if params[key] != id {
+			t.Fatalf("%s: %v", method, params)
+		}
+	}
+	if params := requests[len(requests)-1]["params"].(map[string]any); params["sessionId"] != nil {
+		t.Fatalf("runtime read borrowed active session: %v", params)
+	}
+}
+
+func TestGrokCatalogRejectsUnboundWrites(t *testing.T) {
+	s, _, home, recorded := grokCatalogServer(t)
+	createActiveSessionIn(t, s, home, "grok")
+	for path, body := range map[string]string{
+		capri.CatalogMcpManagePath:    `{"runtimeId":"grok","action":"toggle","name":"fs","enabled":false}`,
+		capri.CatalogSkillsManagePath: `{"runtimeId":"grok","name":"verify","enabled":true}`,
+		capri.CatalogHooksManagePath:  `{"runtimeId":"grok","action":"reload"}`,
+	} {
+		if rec := postJSON(t, s, path, body); rec.Code != 422 {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	for _, req := range readRecordedRequests(t, recorded) {
+		switch req["method"] {
+		case "_x.ai/skills/toggle", "_x.ai/hooks/action", "_x.ai/mcp/toggle":
+			t.Fatalf("unexpected native write: %v", req)
+		}
+	}
+}
+
+func TestGrokCatalogSurfacesNativeFailures(t *testing.T) {
+	t.Setenv("CAPRI_FIXTURE_CATALOG_RESPONSES", `{
+		"_x.ai/mcp/list":{"result":null,"error":"MCP failed"},
+		"_x.ai/mcp/toggle":{"result":{"ok":false}},
+		"_x.ai/mcp/toggle_tool":{"result":{"success":false}},
+		"_x.ai/skills/list":{"result":null,"error":"Skills failed"},
+		"_x.ai/skills/toggle":{"result":{"skills":[{"name":"verify","enabled":false}]}},
+		"_x.ai/hooks/list":{"result":{"error":{"message":"Hooks failed"}}},
+		"_x.ai/hooks/action":{"result":{"status":"validation_error","message":"Invalid hook"}},
+		"_x.ai/workflows/list":{"result":null,"error":"Workflows failed"}
+	}`)
+	s, _, home, _ := grokCatalogServer(t)
+	id := createActiveSessionIn(t, s, home, "grok")
+	for _, tc := range []struct{ path, args string }{
+		{capri.CatalogMcpPath, ""},
+		{capri.CatalogMcpManagePath, `,"action":"toggle","name":"fs","enabled":true`},
+		{capri.CatalogMcpManagePath, `,"action":"toggleTool","name":"fs","tool":"read","enabled":true`},
+		{capri.CatalogSkillsPath, ""},
+		{capri.CatalogSkillsManagePath, `,"name":"verify","enabled":true`},
+		{capri.CatalogHooksPath, ""},
+		{capri.CatalogHooksManagePath, `,"action":"reload"`},
+		{capri.CatalogWorkflowsPath, ""},
+	} {
+		rec := postJSON(t, s, tc.path, `{"sessionId":"`+id+`"`+tc.args+`}`)
+		if (rec.Code != 409 && rec.Code != 200) || decodeBody(t, rec)["ok"] != false {
+			t.Errorf("%s: %s", tc.path, rec.Body.String())
+		}
+	}
+}
+
+func TestGrokSkillToggleRejectsNativeError(t *testing.T) {
+	t.Setenv("CAPRI_FIXTURE_CATALOG_RESPONSES", `{"_x.ai/skills/toggle":{"result":null,"error":"Skill not found"}}`)
+	s, _, home, _ := grokCatalogServer(t)
+	id := createActiveSessionIn(t, s, home, "grok")
+	rec := postJSON(t, s, capri.CatalogSkillsManagePath, `{"sessionId":"`+id+`","name":"missing","enabled":true}`)
+	body := decodeBody(t, rec)
+	if body["ok"] != false || body["error"] != "Skill not found" {
+		t.Fatal(body)
 	}
 }

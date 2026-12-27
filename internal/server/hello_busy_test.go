@@ -95,13 +95,13 @@ func TestSSEHelloBusyReflectsAnnouncedSessionOnly(t *testing.T) {
 	createActiveSession(t, s) // A = sess-new（活动会话）
 
 	// 会话 B 入 roster；焦点切回 A（A 空闲且活动）。
-	rec := postJSON(t, s, "/api/session-load", `{"sessionId":"sess-B","cwd":"/ws2"}`)
+	rec := postJSON(t, s, "/api/session-resume", `{"sessionId":"sess-B","cwd":"/ws2"}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("load B status = %d, body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("resume B status = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, s, "/api/session-load", `{"sessionId":"sess-new","cwd":"/ws"}`)
+	rec = postJSON(t, s, "/api/session-resume", `{"sessionId":"sess-new","cwd":"/ws"}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("load A status = %d, body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("resume A status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 
 	// B 开一个在飞回合（慢速 fake agent 挂住应答；A 仍是活动会话）。

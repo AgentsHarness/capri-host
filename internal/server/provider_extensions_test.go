@@ -30,8 +30,6 @@ func (d *deviceProvider) Info() capri.RuntimeInfo {
 	info.Capabilities["example.preferences.manage"] = !d.revokeWrite
 	info.Capabilities["example.prompt"] = true
 	info.Capabilities["example.unbound"] = true
-	info.Capabilities[capri.GrokBilling] = true
-	info.Capabilities[capri.Billing] = true
 	return info
 }
 
@@ -59,7 +57,7 @@ func TestProviderExtensionsWithoutACP(t *testing.T) {
 	other := createActiveSessionIn(t, s, dir, "other")
 	for _, info := range host.Snapshot().Runtimes {
 		grants := info.Capabilities
-		if grants[capri.GrokBilling] || grants[capri.Billing] || grants["example.unbound"] || grants["example.prompt"] != (info.ID == "example") {
+		if grants["example.unbound"] || grants["example.prompt"] != (info.ID == "example") {
 			t.Fatal(info)
 		}
 	}
@@ -69,7 +67,7 @@ func TestProviderExtensionsWithoutACP(t *testing.T) {
 			t.Fatal("unexpected route", pattern)
 		}
 	}
-	if rec := getJSON(t, s, capri.GrokPluginsPath); rec.Code != 404 {
+	if rec := getJSON(t, s, capri.GrokSettingsPath); rec.Code != 404 {
 		t.Fatal(rec.Code)
 	}
 	if out := decodeBody(t, getJSON(t, s, preferencesPath)); out["owner"] != "example" || out["id"] != "" {

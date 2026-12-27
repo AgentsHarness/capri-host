@@ -52,13 +52,12 @@ func (driver *Driver) SessionExtensions() []protocol.Extension {
 		return nil
 	}
 	return append(driver.addManagement([]protocol.Extension{
-		driver.catalogAction("plugins/list", capri.DSHPlugins, false, harnessCatalog("plugins")),
-		driver.catalogAction("workflows/list", capri.DSHWorkflows, false, harnessCatalog("workflows")),
-		driver.catalogAction("agents/list", capri.DSHAgents, false, harnessCatalog("agents")),
-		driver.catalogAction("mcp/list", capri.DSHMcp, false, harnessCatalog("mcp")),
-		driver.catalogAction("mcp/read-resource", capri.DSHMcp, false, harnessCatalog("read")),
-		driver.catalogAction("mcp/call", capri.DSHMcpCall, true, harnessCatalog("call")),
-		{Name: "skills/list", Capability: capri.DSHSkills, Live: true, Run: driver.skills},
+		driver.catalogAction("plugins/list", capri.CatalogPlugins, false, harnessCatalog("plugins")),
+		driver.catalogAction("workflows/list", capri.CatalogWorkflows, false, harnessCatalog("workflows")),
+		driver.catalogAction("agents/list", capri.CatalogAgents, false, harnessCatalog("agents")),
+		driver.catalogAction("mcp/list", capri.CatalogMcp, false, harnessCatalog("mcp")),
+		driver.catalogAction("mcp/manage", capri.CatalogMcpManage, true, harnessOperation("mcp/manage")),
+		{Name: "skills/list", Capability: capri.CatalogSkills, Live: true, Run: driver.skills},
 		{Name: "team", Capability: capri.DSHTeam, Live: true, Run: driver.team},
 		{Name: "team/update", Capability: capri.DSHTeamManage, Live: true, Idle: true, Run: driver.updateTeam},
 	}), changesExt)

@@ -35,8 +35,18 @@ func (driver Driver) Info() capri.RuntimeInfo {
 		capri.Commands: true, capri.Shell: true, capri.LiteralSlashPadding: true, capri.ModelPreference: true, capri.Compact: true, capri.Clone: true, capri.Fork: true,
 		capri.BranchTree: true, capri.HostQueue: true, capri.QueueEdit: true, capri.QueueClear: true,
 		capri.QueueRemove: true, capri.QueueReorder: true, capri.QueueInterject: true,
-		capri.NativeDirectDelete: true,
-		capri.CatalogChanges:     true,
+		capri.NativeDirectDelete:    true,
+		capri.CatalogMcp:            true,
+		capri.CatalogMcpManage:      true,
+		capri.CatalogMcpToggleTool:  true,
+		capri.CatalogPlugins:        true,
+		capri.CatalogPluginsManage:  true,
+		capri.CatalogPluginsToggle:  true,
+		capri.CatalogSkills:         true,
+		capri.CatalogSkillsManage:   true,
+		capri.CatalogChanges:        true,
+		capri.CatalogWorkspaceWrite: true,
+		capri.SkillColonPrefix:      true,
 	}}
 	for _, route := range management {
 		info.Capabilities[route.grant] = true

@@ -15,6 +15,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/response"
 	"github.com/AgentsHarness/capri-host/internal/runtime"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -483,6 +484,45 @@ func TestAGYCreateWithNonDefaultModelEffortAndFullAccess(t *testing.T) {
 	resumedModes, err := host.RuntimeModes(ctx, target, &capri.ModePatch{Permission: "auto"})
 	if err != nil || resumedModes.Permission != "auto" {
 		t.Fatalf("switching resumed session to auto failed: %+v %v", resumedModes, err)
+	}
+}
+
+func TestAGYQuestionFormRequiresAnswerEvenWithFullAccess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := &Driver{Kind: "agy", Bin: bin, Env: []string{"CAPRI_TEST_RPC_CHILD=agy", "CAPRI_TEST_AGY_FORM=1"}}
+	content := object{"color": "red", "targets": []any{"a", "b"}}
+	sink := protocol.Sink{Ask: func(req protocol.Interaction, reply func(protocol.Answer) error) {
+		if !response.Valid(req) || req.Kind != protocol.MCPElicit || req.Elicitation["message"] != "Choose" {
+			t.Errorf("unexpected question: %+v", req)
+		}
+		answer, err := response.Decode(req, capri.ClientResponse{Result: object{"outcome": "accept", "content": content}})
+		if err != nil {
+			t.Error(err)
+		}
+		if err := reply(answer); err != nil {
+			t.Error(err)
+		}
+	}}
+	opened, _, err := driver.Open(ctx, protocol.OpenOptions{ID: "live", Cwd: t.TempDir(), Permission: agyFullAccessMode}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	p := opened.(*peer)
+	schema := object{"type": "object", "required": []string{"color", "targets"}, "properties": object{
+		"color":   object{"type": "string", "enum": []string{"red", "blue"}},
+		"targets": object{"type": "array", "items": object{"enum": []string{"a", "b"}}},
+	}}
+	params := object{"sessionId": p.id, "message": "Choose", "requestedSchema": schema}
+	frame := object{"jsonrpc": "2.0", "id": "ask", "method": "elicitation/create", "params": params}
+	want := object{"jsonrpc": "2.0", "id": "ask", "result": object{"action": "accept", "content": content}}
+	if _, err := call(p.client, ctx, "fixture/ask", object{"requests": []object{{"frame": frame, "want": want}}}); err != nil {
+		t.Fatal(err)
 	}
 }
 

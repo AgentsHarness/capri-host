@@ -49,49 +49,6 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, capri.SessionStateResponse{OK: true, Session: st.Snapshot()})
 }
 
-// handleSessionLoad switches the active session to a historical one
-// (session/load), so subsequent prompts continue that conversation.
-func (s *Server) handleSessionLoad(w http.ResponseWriter, r *http.Request) {
-	var body capri.LoadRequest
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if body.SessionID == "" || body.Cwd == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 sessionId 和 cwd"})
-		return
-	}
-	sessRes, err := s.bridge.LoadSession(r.Context(), body.SessionID, body.Cwd, body.Meta)
-	if err != nil {
-		writeAgentError(w, "session/load", err)
-		return
-	}
-	// Echo models / busy so the FE can update caption + spinner even if the
-	// SSE ready/busy events race with historyLoading.
-	out := map[string]any{"ok": true, "sessionId": body.SessionID}
-	if sessRes != nil {
-		if id, ok := sessRes["runtimeId"].(string); ok && id != "" {
-			out["runtimeId"] = id
-		}
-		if m, ok := sessRes["models"]; ok && m != nil {
-			out["models"] = m
-		}
-		if modes, ok := sessRes["modes"]; ok && modes != nil {
-			out["modes"] = modes
-		}
-		if co, ok := sessRes["configOptions"]; ok && co != nil {
-			out["configOptions"] = co
-		}
-		if busy, ok := sessRes["busy"].(bool); ok {
-			out["busy"] = busy
-			if sessRes["compacting"] == true {
-				out["compacting"] = true
-			}
-		}
-	}
-	writeJSON(w, 200, out)
-}
-
 // handleSessionUpdates fetches a session's stored updates (message history)
 // and returns them as raw envelopes. The frontend replays them locally
 // (deterministic ordering, no SSE broadcast drops).
@@ -266,23 +223,6 @@ func (s *Server) handleSubagentMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.activityAction(w, r, body, capri.SubagentMessage)
-}
-
-func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
-	var body capri.Target
-	if err := readJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if !requireTarget(w, body.SessionID) {
-		return
-	}
-	res, err := s.bridge.SessionDelete(r.Context(), body.SessionID)
-	if err != nil {
-		writeAgentError(w, "session/delete", err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "result": res})
 }
 
 func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {

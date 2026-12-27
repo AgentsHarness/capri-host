@@ -4,26 +4,24 @@
 
 在「设置 → 高级 → 高级功能」打开当前运行时支持的代理、人格、记忆和目标。`host.goal` 可独立提供会话目标。`/agents`、`/personas`、`/memory`、`/dream`、`/flush`、`/remember`、`/goal` 在默认 `/` 列表和 `/help` 中收起。输入部分命令名可搜索，完整命令可直接执行。驱动已声明但拒绝的操作保留命令名及别名。其他驱动可以发布自己的同名原生命令。运行中的目标和待答卡仍在会话中显示。
 
-前端的 `store/chat/runtimeFeatures.ts` 定义可选功能，`store/chat/providers/grok.ts` 绑定权限键和具体操作。专属命令位于 `commands/grok`，专属请求通过 `transport.providers.grok` 发送。面板和通用操作通过 `store/chat/extensions.ts` 的 `feature` 查询可用功能，读取、管理、MCP 认证、调用与资源访问分别核权。跨异步步骤的操作用 `currentFeature` 再次核对设备、运行时、会话和权限。
+前端的 `store/chat/runtimeFeatures.ts` 定义可选功能。所有运行时的通用目录统一由 `store/chat/providers/catalog.ts` 按 `catalog.*` 与运行时特征能力自动装配，无需供应商分支；仅 `store/chat/providers/grok.ts` 和 `dsh.ts` 保留各自特有能力。面板和通用操作通过 `store/chat/extensions.ts` 的 `feature` 查询可用功能，读写与细粒度动作分别核权。跨异步步骤的操作用 `currentFeature` 再次核对设备、运行时、会话和权限。
 
 | 归属 | 声明与依赖 | 使用位置和行为 |
 | --- | --- | --- |
 | Host 工作区 | 独立的 `workspace.version` 和各读写键 | 目录、路径、内容搜索、Git 与工作树。会话历史恢复再检查 `worktreeResume`。详见[设备工作区](capri-protocol.md#设备工作区-v1) |
-| 标准驱动 | `compact`、模型、`commands`、统计、分支与回退、队列、`clientResponse`、活动分别协商 | 沿用模型选择器、命令目录、输入框、历史、交互卡和后台任务面板，驱动负责原生 ID 与生命周期 |
+| 标准驱动与特征能力 | `compact`、模型、`commands`、统计、分支与回退、队列、`clientResponse`、活动及行为特征（`deferModelPreview`、`inputPrediction`、`skillBlockInput`、`skillColonPrefix`、`subagentMessageTextOnly`、`processSharedMode`、`deviceAgentDisplay`、`catalogRuntimeScoped`、`catalogWorkspaceWrite`） | 沿用模型选择器、命令目录、输入框、历史、交互卡和后台任务面板，驱动负责原生 ID 与生命周期 |
 | 标准输入 | `images`、`imageHandshake`、`shell`、`queueShell`、`literalSlashBlock`、`literalSlashPadding` | 图片、`!` 模式、忙时命令和字面斜杠分别判断。Host 在发送或排队前复核图片与 shell |
+| 通用目录（全运行时） | `catalog.{mcp,plugins,skills,hooks,agents,workflows,changes,permissions,inbox,settings}` 及 `.manage`、细粒度 `catalog.mcp.toggleTool`、`catalog.plugins.{toggle,check,update}` | `/mcps`、`/plugins`、`/skills`、`/hooks`、`/agents`、`/workflows`、会话代码改动与只读设置全部走 `/api/session/catalog/*`。具备 `catalogRuntimeScoped` 时 MCP/插件/代理可在无会话时读取；具备 `catalogWorkspaceWrite` 时写操作受工作区写权限约束 |
 | 会话目标 | `host.goal`、`host.goal.manage` | 高级区域填目标与独立 Token 预算，或 `/goal 完成检查 --budget 12345`。`/goal status`、`/goal pause`、`/goal resume`、`/goal clear` 查看、暂停、恢复和停止。会话所属驱动实现 `protocol.Goals`。Grok 在 `internal/acp/goal.go` 中使用原生会话发送后续 prompt，按 usage 估算预算 |
-| Grok 会话与本机配置 | `grok.agents`、`grok.personas`、`grok.memory`、`grok.settings`、`grok.models` | 高级功能、原生偏好与自定义模型。管理分别追加 `.manage`。项目人格须与目标项目一致，创建采用独占写入，删除需二次确认 |
-| Grok 工具 | `grok.mcp`、`grok.skills`、`grok.hooks`、`grok.workflows` 各有 `.manage`，`grok.plugins` 只读 | `/mcps`、`/skills`、`/hooks`、`/workflows`、`/plugins` 按标签取数。MCP 调用与授权分别还需 `grok.mcp.call`、`grok.mcp.auth`。`/workflow` 启动和运行控制走 prompt，按 `workflow_updated` 校正 |
-| Grok 权限 | `grok.mode` 依赖 `permissions` | 权限模式与重置。写入原生设置中的模式还需设置管理权。工具应答按独立 `clientResponse` 处理 |
-| Grok 搜索与原生维护 | `grok.historySearch`、`grok.sessions`、`grok.git`、`grok.fs` | 名册全文检索、原生会话与工作区维护。后三者的管理动作另需 `.manage` |
-| Grok 单项操作 | `grok.plan`、`grok.btw`、`grok.recap`、`grok.loop`、`grok.media`、`grok.scheduler`、`grok.feedback`、`grok.restart` | `/view-plan`、旁问、回顾、循环、媒体命令、计划任务删除、反馈和重启。循环和媒体命令按普通 prompt 传递 |
+| Grok 特有能力 | `grok.personas`、`grok.memory`、`grok.settings`、`grok.models`、`grok.terminal`（各可带 `.manage`）、`grok.mode`（依赖 `permissions`）、`grok.historySearch`、`grok.fs`、`grok.plan`、`grok.btw`、`grok.recap`、`grok.loop`、`grok.media`、`grok.scheduler`、`grok.restart` | 人格、记忆、原生 TOML 偏好、自定义模型、终端管理、全局权限模式、Grok 索引检索、笔记预览、计划查看、旁问、回顾、循环、媒体命令、计划任务删除与重启 |
+| Codex / DSH / Pi 特有能力 | `codex.{context,files,memory,processes,realtime,submissions,turns}`、`dsh.{documents,schedule,share,sidechat,team,terminal}`、`pi.session`（及各自 `.manage`） | 仅保留前端实际消费的供应商专属能力（如 Codex 记忆与输入预测、DSH 团队/日程/旁路对话、Pi 重试中止） |
 
 ### 版本和隔离
 
-会话协议 v12 的版本、扩展能力和内置路径分别定义在 `acp-hub/wire/session` 的 `runtime.go`、`extensions.go` 和 `provider.go` 中。直连 `hello`、`GET /api/status`、`GET /api/runtimes` 在顶层和各运行时条目中给出 `capabilityVersion`。客户端要求两处版本均达到 11。Hub 选中设备后读取该设备的状态。Host 与 Hub 使用 wire v3。
+会话协议 v13 的版本、扩展能力和内置路径分别定义在 `acp-hub/wire/session` 的 `runtime.go`、`catalogs.go`、`extensions.go`、`provider.go` 和 `*_management.go` 中。直连 `hello`、`GET /api/status`、`GET /api/runtimes` 在顶层和各运行时条目中给出 `capabilityVersion`（当前为 13）。Hub 选中设备后读取该设备的状态。Host 与 Hub 使用 wire v3。
 
-- 运行时必须显式声明能力。`.manage` 依赖对应基础键，`grok.mcp.call`、`grok.mcp.auth` 依赖 `grok.mcp`。`internal/runtime/extensions.go` 核对驱动命名空间、已绑定的操作及依赖授权。启动时只挂载可用驱动的操作，请求时重新读取可用状态和授权。
-- Host 根据公开 `sessionId` 查找会话所属驱动。`runtimeId` 和目录用于核对目标。多个驱动同时认领同一 ID 时 Host 拒绝分派。代理、人格、MCP、模式等设备或项目设置可省略 `sessionId`，传入时同样核对归属。
+- 运行时必须显式声明能力。`.manage` 依赖对应基础键，`catalog.mcp.toggleTool` 依赖 `catalog.mcp.manage`，`catalog.plugins.{toggle,check,update}` 依赖 `catalog.plugins.manage`，`grok.mode` 依赖 `permissions`。`internal/runtime/extensions.go` 核对驱动命名空间、已绑定的操作及依赖授权。启动时只挂载可用驱动的操作，请求时重新读取可用状态和授权。
+- Host 根据公开 `sessionId` 查找会话所属驱动。`runtimeId` 和目录用于核对目标。多个驱动同时认领同一 ID 时 Host 拒绝分派。设备级代理设置、人格和模式等操作可省略 `sessionId`，传入时同样核对归属。
 - FE 通过 `src/store/chat/extensions.ts`、`commandAccess.ts` 和 `workspace.ts` 核对已握手设备、连接代次、运行时、会话、切换代次、工作目录、角色和当前声明。握手待定、目录过期、离线和访客均关闭私有面板与自动请求。连接报错时允许具备重启能力的所有者重启。切走再切回也会丢弃旧响应。会话建立或历史加载中暂停会话动作，设置或恢复目标、记忆整理等还需空闲。
 - Hub 只向访客公布获授权会话的运行时及允许读取的活动、统计能力。访客读取 Grok 计划时与所有者使用同一路径，Hub 按授权重建 `sessionId` 和 `cwd`。访客只能看到待答摘要，无法提交应答或执行管理操作。
 - `internal/server/extension_access.go` 检查目标字段。缺少必需的 `sessionId`、目标冲突或重复的 GET 目标参数返回 400。跨归属或缺能力返回 404 或 422，忙碌或冲突返回 409。原生 Git 与文件写入另受工作区写权限约束。
@@ -47,19 +45,19 @@ Pi 和 DSH 的工具结果可分别标记 `toolFormat=pi.text.v1` 和 `toolForma
 | 会话目标 | `POST /api/host/goal/{status,set,pause,resume,clear}` | 查询需 `host.goal`，写入还需 `host.goal.manage`。设置和恢复要求空闲。`set` 传 `objective` 和可选 `tokenBudget`，响应在 `goal` 中 |
 | 会话状态、历史与活动 | `POST /api/session-state`、`POST /api/session-updates`、`POST /api/session/activity` | 按会话取数，活动内容取决于[各项活动能力](activity.md) |
 | 模型目录和切换 | `POST /api/runtime-models`、`POST /api/set-model` | `modelCatalog`、`modelSwitch` 分别授权。空态预览按 `runtimeId` 查询，需 `modelPreview` |
+| 通用目录与管理 | `POST /api/session/catalog/{mcp,plugins,skills,hooks,agents,permissions,inbox}/{list,manage}`、`workflows/list`、`changes`、`settings/read` | 按目录和子动作分别授权。`catalogRuntimeScoped` 支持已声明的无会话读取。除设备级 `agents/manage` 外，目录写入均要求 `sessionId` |
 | 工作区 | `POST /api/workspace/search`、`POST /api/workspace/content`、`POST /api/workspace/git/*` | 依设备[工作区能力](capri-protocol.md#设备工作区-v1)分别授权 |
 
-下表为 Grok 的常用操作，路径相对 `/api/extensions/grok/`，省略方法时为 POST。
+下表为 Grok 保留的供应商特有操作，路径相对 `/api/extensions/grok/`，省略方法时为 POST。
 
 | 操作 | 路径 | 授权和请求范围 |
 | --- | --- | --- |
-| 会话计划、原生状态 | `plan`、`session/state` | 分别需 `grok.plan`、`grok.sessions`，传 `sessionId` 和 `cwd`。计划正文在 `content` 中 |
-| 历史检索 | `session/search` | `grok.historySearch`，查 Grok 的会话索引 |
+| 会话计划与旁问 | `plan`、`btw` | 分别需 `grok.plan`、`grok.btw`，传 `sessionId`。计划正文在 `content` 中 |
+| 历史检索与笔记读取 | `session/search`、`fs/read-file` | 分别需 `grok.historySearch`、`grok.fs` |
 | 记忆和回顾 | `memory/list`、`memory/{toggle,flush,dream,rewrite,forget}`、`recap` | 分别需 `grok.memory`、`grok.memory.manage`、`grok.recap`，均传 `sessionId`。`flush`、`dream`、`rewrite` 要求空闲 |
-| 代理与人格 | `GET agents`、`agents/{default,toggle}`、`GET personas`、`personas`、`personas/delete` | 分别检查 `grok.agents`、`grok.personas`，写入另需 `.manage` |
+| 人格管理 | `GET personas`、`personas`、`personas/delete` | 检查 `grok.personas`，写入另需 `.manage` |
 | 设备设置与模型配置 | `GET settings`、`settings`、`models/{list,filters,set-default,upsert,delete,set-filters}` | 分别检查 `grok.settings`、`grok.models`，写入另需 `.manage`。设置 `permission_mode` 还需 `grok.mode` |
-| 插件、技能与钩子 | `GET plugins`、`skills/{list,toggle}`、`hooks/{list,action}` | 清单按 `grok.plugins`、`grok.skills`、`grok.hooks` 分别过滤，启停和执行动作另需对应 `.manage` |
-| MCP | `GET mcp/list`、`mcp/{read-resource,auth-status,call,auth-trigger,add,remove,toggle,toggle-tool,setup}` | `grok.mcp`。调用、发起授权和管理分别另需 `.call`、`.auth`、`.manage` |
+| 终端、调度与重启 | `terminal`、`terminal/manage`、`scheduler/delete`、`restart` | 分别需 `grok.terminal`、`grok.terminal.manage`、`grok.scheduler`、`grok.restart` |
 | 原生模式 | `mode/{set,toggle-plan,reset}` | 模式需 `grok.mode` 和 `permissions` |
 
 ## 接入与验证

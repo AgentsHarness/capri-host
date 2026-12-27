@@ -13,7 +13,7 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 打开 `http://127.0.0.1:18765`，新建 Pi 对话。按 Ctrl+C 退出。单独的 `CAPRI_HOME` 隔离 Capri 的配对、偏好与历史索引，Pi 依然使用当前用户的原生配置、凭据和会话目录。若从源码运行，扩展路径改用 `"$PWD/extensions/pi-approval.ts"`，可执行命令改用 `go run ./cmd/capri-host`。
 
-接入已有 Hub 时，沿用原有配对流程。保持同一设备只有一个正在连接该 Hub 的 Host，每台设备使用不同的 `HOST_ID`。Host 和 Hub 使用 wire v3，Hub 要求 Host 声明会话协议 v12 或更高版本。升级时同步更新 Hub、Host 和独立部署的 Web 前端。不要将未配置访问令牌的 Host 直接暴露在公网。
+接入已有 Hub 时，沿用原有配对流程。保持同一设备只有一个正在连接该 Hub 的 Host，每台设备使用不同的 `HOST_ID`。Host 和 Hub 使用 wire v3，会话协议当前为 v13。升级时同步更新 Hub、Host 和独立部署的 Web 前端。不要将未配置访问令牌的 Host 直接暴露在公网。
 
 ## 配置与选择
 
@@ -25,13 +25,13 @@ Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设
 
 要逐次确认 Pi 模型工具调用，点击「填入随包扩展」，保存并重启。该扩展默认关闭。macOS 应用的文件位于 `Capri.app/Contents/Resources/pi-approval.ts`，Windows 托盘包位于 `Capri/bin/pi-approval.ts`，macOS 和 Linux 命令行 zip 中位于 `capri-host` 旁。单独下载的裸二进制需要另行提供扩展文件，源码位置为 `extensions/pi-approval.ts`。
 
-`GET /api/host/config` 和 `POST /api/host/config` 返回 `capabilityVersion: 11`、`running.instanceId`，以及存在覆盖时的 `runtimeEnv` 变量名。保存只提交改动字段，传空字符串可清除运行时覆盖。`GET /api/runtimes` 的 `instanceId` 随 Host 进程重启变化。`POST /api/host/detect-runtime` 的 `target` 支持 `agy`、`grok`、`pi`、`codex`、`dsh` 和 `pi_approval_extension`，成功返回 `ok` 和 `path`。这些设备设置仅供有权管理该设备的用户使用。
+`GET /api/host/config` 和 `POST /api/host/config` 返回 `capabilityVersion: 13`、`running.instanceId`，以及存在覆盖时的 `runtimeEnv` 变量名。保存只提交改动字段，传空字符串可清除运行时覆盖。`GET /api/runtimes` 的 `instanceId` 随 Host 进程重启变化。`POST /api/host/detect-runtime` 的 `target` 支持 `agy`、`grok`、`pi`、`codex`、`dsh`、`opencode` 和 `pi_approval_extension`，成功返回 `ok` 和 `path`。这些设备设置仅供有权管理该设备的用户使用。
 
 可在 `CAPRI_HOME` 下的 `config.json` 中合并以下字段。默认目录是 `~/.capri-host`。修改后重启 Host。环境变量优先，省略未使用的字段。
 
 | 配置字段 | 环境变量 | 含义 |
 | --- | --- | --- |
-| `default_runtime` | `CAPRI_DEFAULT_RUNTIME` | `agy`、`grok`、`pi`、`dsh` 或 `codex`。已有浏览器偏好优先。Host 首选项为空或不可用时，按运行时 ID 升序选择第一个可用项 |
+| `default_runtime` | `CAPRI_DEFAULT_RUNTIME` | `agy`、`grok`、`pi`、`dsh`、`codex` 或 `opencode`。已有浏览器偏好优先。Host 首选项为空或不可用时，按运行时 ID 升序选择第一个可用项 |
 | `pi_bin` | `PI_BIN` | 默认自动寻找 `pi`。托盘环境找不到时指定绝对路径 |
 | `grok_bin` | `GROK_BIN` | 自动探测 Grok Build，也可指定命令名或绝对路径 |
 | `pi_sessions_dir` | `CAPRI_PI_SESSIONS_DIR` | 可选。启动时发现这个绝对路径下的 Pi 原生 JSONL 历史，如 `~/.pi/agent/sessions` 展开后的路径 |
@@ -83,11 +83,9 @@ Antigravity CLI 支持用 `/clone` 复制完整对话，用 `/fork` 选择分叉
 
 普通驱动在 Peer 实现 `Models`，并声明 `modelCatalog`。只读驱动将 `modelSwitch` 设为假，写方法返回 `ErrUnsupported`。支持切换的驱动应在写入后返回实际目录，即使只成功了一部分。若支持无会话预览，由 Driver 实现 `ModelPreviewer` 并声明 `modelPreview`。按需声明 `reasoningEffort` 和 `modelPreference`。能力版本、作用域及确认方式见[模型协议](capri-protocol.md#模型目录与选择)。
 
-### Agent 操作与额度
+### 扩展目录与额度
 
-打开会话后，点击顶栏的「Agent 操作」，在窄屏上使用「更多」菜单。面板按当前运行时和工作区权限列出可用操作，可以按名称查找。Grok 提供终端、批处理和插件管理，Codex 提供项目、记忆、回合和实时语音，DSH 提供日程、跨会话消息和旁路对话，Pi 提供队列策略、扩展界面、资源管理与导入导出。各项操作由设备上已安装的 CLI 和插件执行。
-
-同一台 Host 配置了 DSH 时，支持交互审批的 Grok 或 Codex 会话可在「MCP → 添加服务器 → stdio」点击「填入 DSH 电脑操作」。检查命令路径后点击「添加」，使用 `--profile cua-mcp` 和 `DSH_CUA_CONSENT=elicit`。桌面操作需要 macOS 或 Windows 上的 DSH 原生服务及对应系统权限。
+所有运行时的 MCP、插件、技能、钩子、代理、工作流与会话改动面板统一经由 `/api/session/catalog/*` 提供，按运行时声明的 `catalog.*` 能力自动开放，无需供应商分支。支持无会话目录的运行时（如 Grok）通过 `catalogRuntimeScoped:true` 在空对话即可读取 MCP、插件和代理列表。
 
 点击「设置」左侧的「额度」查看当前设备的 Magpie 余额、重置时间和用量，可切换今天、近 7 天或近 30 天。Host 默认读取本机 Magpie 的网关端口，地址与鉴权配置见[统计接口](capri-protocol.md#统计能力与读数边界)。
 
@@ -135,7 +133,7 @@ Pi 的 `permissions` 只表示是否配置工具审批扩展。两种配置均�
 - Pi 对话只保存在 Pi 的原生 JSONL 文件里。Host 用 Pi 返回的文件路径恢复本机创建的会话。配置 `pi_sessions_dir` 后，启动时还会发现该目录下的会话，包括由其他 Host 创建的 Pi 会话。终端追加的消息在下次读取空闲会话历史时可见。避免两个进程同时写同一份会话。
 - `CAPRI_HOME/sessions` 下的 Pi 索引保存会话 ID、工作目录、原生文件路径、模型和统计等元数据。已保存会话的标题从 Pi 文件恢复。生成期间，Host 在内存中暂存当前回合，供断线重连。重启后可回放 Pi 已写入的内容。旧版 `pi_*.jsonl` 副本仍留在原处，Host 回放时忽略它们。
 - 在 Capri 新建或继续的 Codex 和 DSH 会话由各自的运行时保存正文。Host 在 `CAPRI_HOME/sessions` 保存索引和隐藏标记，重连时将原生历史与内存中的当前回合拼接。首次回放旧版 Host 管理的会话时，若原生历史暂时不可读或为空，可从旧 JSONL 查看历史。Host 逐条核对事件内容，只有完整匹配且索引更新成功后才清理旧副本。
-- Pi 可在会话菜单或通过 `/delete` 确认永久删除。Host 核对工作目录、会话 ID 和文件归属后，删除原生 JSONL、本机索引和旧副本。支持 Pi 的默认目录、环境变量指定的会话目录及 `pi_sessions_dir`。
+- 具备 `nativeDirectDelete` 能力的运行时（Grok、Pi、AGY、OpenCode）均可在会话菜单或通过 `/delete` 确认永久删除，统一调用 `POST /api/session/archive`（`action:"deleteDirect"`）。Host 核对工作目录、会话 ID 和文件归属后清理原生记录和本机索引。
 - DSH 和 Codex 从侧栏归档，在「已归档会话」中恢复或永久删除。DSH 仅在支持原生写入锁的 Unix 主机上开放独立 JSONL 存储的永久删除。操作会清理该会话的各代日志、投影缓存、归档标记和 Host 索引。
 
 ## 开发约定

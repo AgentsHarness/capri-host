@@ -233,6 +233,21 @@ func TestAGYLocalReplayAndEditPatch(t *testing.T) {
 	if doneUpd["sessionUpdate"] != "turn_completed" || doneUpd["elapsed_ms"] != int64(15000) {
 		t.Fatalf("unexpected turn_completed: %+v", doneUpd)
 	}
+
+	question := pbConcat(pbString(1, "ask-1"), pbString(2, "ask_question"),
+		pbString(3, `{"questions":[{"question":"Color?","options":["Red","Blue"]}]}`))
+	runSteps(`INSERT INTO steps VALUES(7, 132, 9, ?, NULL, ?)`, pbBytes(4, question), pbBytes(140, nil))
+	rows, err = driver.Replay(t.Context(), src)
+	if err != nil || len(rows) != 10 {
+		t.Fatalf("waiting question replay: %d rows, %v", len(rows), err)
+	}
+	if end := stdio.Map(stdio.Map(rows[9]["params"])["update"]); end["stop_reason"] != "incomplete" {
+		t.Fatalf("waiting question reported a finished turn: %+v", end)
+	}
+	waiting := stdio.Map(stdio.Map(rows[8]["params"])["update"])
+	if waiting["status"] != "waiting" || stdio.Map(waiting["args"])["questions"] == nil {
+		t.Fatalf("lost waiting question: %+v", waiting)
+	}
 }
 
 func TestAGYLiveEditDiffNormalizedToPatch(t *testing.T) {

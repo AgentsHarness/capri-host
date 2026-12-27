@@ -182,6 +182,23 @@ func (d *Driver) ChangeArchive(ctx context.Context, source protocol.HistorySourc
 		return protocol.DiscoveredSession{}, protocol.ErrUnsupported
 	}
 	switch action {
+	case capri.DeleteVisibleSession:
+		if d.Bridge == nil {
+			return protocol.DiscoveredSession{}, protocol.ErrUnsupported
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := s.loadLocked(); err != nil {
+			return protocol.DiscoveredSession{}, err
+		}
+		if _, archived := s.records[source.ID]; archived {
+			return protocol.DiscoveredSession{}, protocol.ErrConflict
+		}
+		if err := d.Bridge.DeleteVisibleSession(ctx, source.ID, source.Cwd); err != nil {
+			return protocol.DiscoveredSession{}, err
+		}
+		return archivedRecord{ID: source.ID, Cwd: source.Cwd, Updated: time.Now().UnixMilli()}.discovered(), nil
+
 	case capri.ArchiveSession:
 		var rec archivedRecord
 		rec.ID = source.ID

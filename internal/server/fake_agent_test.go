@@ -191,6 +191,7 @@ func runFakeAgent() {
 	// store accepted for deletion stays gone (the real store tombstones it).
 	memoryEnabled := os.Getenv(ACPHostFakeAgentMemoryDisabled) != "1"
 	forgottenNotes := map[string]bool{}
+	catalogResponses := fakeAgentMeta("CAPRI_FIXTURE_CATALOG_RESPONSES")
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
@@ -232,6 +233,10 @@ func runFakeAgent() {
 			out.Write(resp)
 			out.WriteByte('\n')
 			out.Flush()
+			continue
+		}
+		if reply, ok := catalogResponses[method].(map[string]any); ok {
+			writeResult(out, id, reply)
 			continue
 		}
 		var result map[string]any
@@ -285,6 +290,17 @@ func runFakeAgent() {
 				map[string]any{"name": "off", "enabled": false, "scope": "user", "path": "private", "body": "private"},
 				map[string]any{"name": "private", "user_invocable": false, "enabled": false},
 			}}}
+		case "_x.ai/skills/toggle":
+			params, _ := msg["params"].(map[string]any)
+			result = map[string]any{"result": map[string]any{"skills": []any{
+				map[string]any{"name": params["name"], "enabled": params["enabled"]},
+			}}}
+		case "_x.ai/hooks/action":
+			result = map[string]any{"result": map[string]any{"status": "success"}}
+		case "_x.ai/hooks/list":
+			result = map[string]any{"result": map[string]any{"hooks": []any{}}}
+		case "_x.ai/workflows/list":
+			result = map[string]any{"result": map[string]any{"workflows": []any{}}}
 		case "session/prompt":
 			if d := os.Getenv(ACPHostFakeAgentPromptDelayMs); d != "" {
 				if ms, err := strconv.Atoi(d); err == nil && ms > 0 {
@@ -455,7 +471,7 @@ func runFakeAgent() {
 				map[string]any{"name": "fs", "command": "npx", "enabled": true},
 				"bare-name",
 			}}
-		case "_x.ai/mcp/toggle":
+		case "_x.ai/mcp/toggle", "_x.ai/mcp/toggle_tool":
 			result = map[string]any{"ok": true}
 		case "_x.ai/mcp/upsert":
 			result = map[string]any{"ok": true}

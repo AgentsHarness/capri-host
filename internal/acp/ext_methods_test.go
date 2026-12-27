@@ -226,7 +226,7 @@ func TestExtensionMethodsNoActiveSession(t *testing.T) {
 		{"memory/forget", func() error { _, err := b.MemoryForget(ctx, "", "/ws/n.md", "h"); return err }},
 		{"toggle_plan_mode", func() error { _, err := b.TogglePlanMode(ctx, ""); return err }},
 		{"permissions/reset", func() error { _, err := b.PermissionsReset(ctx, ""); return err }},
-		{"mcp/toggle", func() error { _, err := b.MCPToggle(ctx, "fs", true); return err }},
+		{"mcp/toggle", func() error { _, err := b.MCPToggle(ctx, protocol.HistorySource{}, "fs", "", true); return err }},
 		{"mcp/upsert", func() error { _, err := b.MCPUpsert(ctx, map[string]any{"name": "fs", "command": "npx"}); return err }},
 		{"mcp/delete", func() error { _, err := b.MCPDelete(ctx, "fs"); return err }},
 		{"mcp/auth_trigger", func() error { _, err := b.MCPAuthTrigger(ctx, "github"); return err }},
@@ -303,14 +303,18 @@ func TestAdminExtensionMethodsWirePayloads(t *testing.T) {
 			},
 		},
 		{
-			name:   "mcp/list injects active sessionId",
-			call:   func(b *Bridge) (map[string]any, error) { return b.MCPList(ctx) },
+			name: "mcp/list uses supplied sessionId",
+			call: func(b *Bridge) (map[string]any, error) {
+				return b.MCPList(ctx, protocol.HistorySource{NativeID: "s1", Cwd: "/ws"})
+			},
 			method: "_x.ai/mcp/list",
 			params: map[string]any{"sessionId": "s1"},
 		},
 		{
-			name:   "mcp/toggle",
-			call:   func(b *Bridge) (map[string]any, error) { return b.MCPToggle(ctx, "fs", true) },
+			name: "mcp/toggle",
+			call: func(b *Bridge) (map[string]any, error) {
+				return b.MCPToggle(ctx, protocol.HistorySource{NativeID: "s1", Cwd: "/ws"}, "fs", "", true)
+			},
 			method: "_x.ai/mcp/toggle",
 			params: map[string]any{"session_id": "s1", "server_name": "fs", "enabled": true},
 		},
@@ -437,7 +441,7 @@ func TestMCPListWithoutSession(t *testing.T) {
 	ctx := context.Background()
 	done := make(chan callResult, 1)
 	go func() {
-		res, err := b.MCPList(ctx)
+		res, err := b.MCPList(ctx, protocol.HistorySource{})
 		done <- callResult{res, err}
 	}()
 	resolveNext(t, b, w, map[string]any{"ok": true})
@@ -454,7 +458,7 @@ func TestMCPListWithoutSession(t *testing.T) {
 		name string
 		fn   func() (map[string]any, error)
 	}{
-		{"mcp/toggle", func() (map[string]any, error) { return b.MCPToggle(ctx, "fs", true) }},
+		{"mcp/toggle", func() (map[string]any, error) { return b.MCPToggle(ctx, protocol.HistorySource{}, "fs", "", true) }},
 		{"mcp/upsert", func() (map[string]any, error) {
 			return b.MCPUpsert(ctx, map[string]any{"name": "fs", "command": "npx"})
 		}},
@@ -691,5 +695,52 @@ func TestScheduledTaskDeletedNotification(t *testing.T) {
 		if ev["type"] != "scheduled_task_deleted" || ev["taskId"] != "t-9" || ev["sessionId"] != "s1" {
 			t.Errorf("event = %v, want scheduled_task_deleted t-9", ev)
 		}
+	}
+}
+
+func TestVisibleDeleteExcludesLoadsAndReleasesOnFailure(t *testing.T) {
+	b, w := readyBridge()
+	done := make(chan error, 1)
+	go func() { done <- b.DeleteVisibleSession(t.Context(), "s1", "/ws") }()
+	deadline := time.Now().Add(time.Second)
+	for w.last() == nil && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if w.last() == nil {
+		t.Fatal("missing native delete")
+	}
+	if _, err := b.LoadSession(t.Context(), "s1", "/ws"); err == nil {
+		t.Fatal("load raced deletion")
+	}
+	resolveNext(t, b, w, map[string]any{"success": false})
+	if err := <-done; !errors.Is(err, protocol.ErrConflict) {
+		t.Fatalf("failed deletion: %v", err)
+	}
+	release, err := b.ReserveSessionAction(t.Context(), "s1", "/ws")
+	if err != nil {
+		t.Fatalf("lost attachment after rejected deletion: %v", err)
+	}
+	release()
+}
+
+func TestOfflineDeleteExcludesFirstLoad(t *testing.T) {
+	b, _ := readyBridge()
+	b.mu.Lock()
+	finishLoad, err := b.reserveLoadLocked("offline")
+	b.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.reserveVisibleDelete("offline"); !errors.Is(err, protocol.ErrBusy) {
+		t.Fatalf("deletion during first load: %v", err)
+	}
+	finishLoad()
+	_, release, err := b.reserveVisibleDelete("offline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err := b.LoadSession(t.Context(), "offline", "/ws"); err == nil {
+		t.Fatal("first load raced offline deletion")
 	}
 }

@@ -81,7 +81,7 @@ func (m *driverRegistry) registerExtensions(driver protocol.Driver) {
 	}
 	if provider, ok := driver.(protocol.PromptExtensions); ok {
 		for _, key := range provider.PromptExtensions() {
-			if !validVendorKey(key) {
+			if !validSessionKey(key) {
 				panic("invalid prompt extension: " + key)
 			}
 			set.implemented[key] = true
@@ -95,7 +95,6 @@ func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.Runt
 	caps[capri.HostGoal] = info.Available && goals && caps[capri.HostGoal]
 	caps[capri.HostGoalManage] = caps[capri.HostGoal] && caps[capri.HostGoalManage]
 	implemented := m.registry.Load().extensions[info.ID].implemented
-	delete(caps, capri.Billing)
 	for key, enabled := range caps {
 		if !enabled || key == capri.HostGoal || key == capri.HostGoalManage || !strings.Contains(key, ".") {
 			continue
@@ -105,6 +104,10 @@ func (m *Manager) filterDriverExtensions(driver protocol.Driver, info capri.Runt
 		if dep == capri.CatalogPluginsManage {
 			// These actions share the plugins/manage handler and its inventory grant.
 			bound = implemented[dep] && implemented[capri.CatalogPlugins] && info.Capabilities[capri.CatalogPlugins]
+		}
+		if dep == capri.CatalogMcpManage {
+			// Sub-actions share the mcp/manage handler and its inventory grant.
+			bound = implemented[dep] && implemented[capri.CatalogMcp] && info.Capabilities[capri.CatalogMcp]
 		}
 		caps[key] = info.Available && bound && capri.NativeExtensionAllowed(info.Capabilities, key)
 	}
@@ -213,7 +216,7 @@ func (m *Manager) SessionExtensions() []protocol.Extension {
 
 // ResolveCatalogExtension resolves a generic catalog.* action strictly on the
 // target session's owning driver, or on runtimeID for explicitly RuntimeScoped
-// read-only catalog actions.
+// reads and device-wide agent settings.
 func (m *Manager) ResolveCatalogExtension(sessionID, runtimeID, actionName string) (protocol.Extension, error) {
 	if actionName == "" || (sessionID == "" && runtimeID == "") {
 		return protocol.Extension{}, protocol.ErrInvalid
@@ -225,6 +228,9 @@ func (m *Manager) ResolveCatalogExtension(sessionID, runtimeID, actionName strin
 		}
 		actions := m.registry.Load().extensions[runtimeID].sessions
 		index := slices.IndexFunc(actions, func(bound protocol.Extension) bool {
+			if strings.HasSuffix(bound.Capability, ".manage") && bound.Capability != capri.CatalogAgentsManage {
+				return false
+			}
 			return bound.Name == actionName && isCatalogCapability(bound.Capability) &&
 				bound.RuntimeScoped && !bound.Live && !bound.Idle && bound.Run != nil
 		})
@@ -251,6 +257,38 @@ func (m *Manager) ResolveCatalogExtension(sessionID, runtimeID, actionName strin
 	return actions[index], nil
 }
 
+// Other driver-specific actions (e.g. MCP add/remove) use the route grant.
+var catalogActionGrants = map[string]map[string]string{
+	capri.CatalogMcpManage: {
+		"toggleTool": capri.CatalogMcpToggleTool,
+	},
+	capri.CatalogPluginsManage: {
+		"toggle": capri.CatalogPluginsToggle,
+		"check":  capri.CatalogPluginsCheck,
+		"update": capri.CatalogPluginsUpdate,
+	},
+}
+
+func authorizeExtension(info capri.RuntimeInfo, capability string, raw json.RawMessage) error {
+	if !info.Available || !info.Capabilities[capability] {
+		return protocol.ErrUnsupported
+	}
+	grants := catalogActionGrants[capability]
+	if grants == nil {
+		return nil
+	}
+	var body struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(raw, &body) != nil || body.Action == "" {
+		return protocol.ErrInvalid
+	}
+	if grant := grants[body.Action]; grant != "" && !info.Capabilities[grant] {
+		return protocol.ErrUnsupported
+	}
+	return nil
+}
+
 func (m *Manager) RunCatalogExtension(ctx context.Context, target capri.Target, runtimeID, actionName string, raw json.RawMessage) (any, error) {
 	action, err := m.ResolveCatalogExtension(target.SessionID, runtimeID, actionName)
 	if err != nil {
@@ -258,8 +296,11 @@ func (m *Manager) RunCatalogExtension(ctx context.Context, target capri.Target, 
 	}
 	if target.SessionID == "" {
 		driver := m.registry.Load().drivers[runtimeID]
-		if driver == nil || !driver.Info().Available || !driver.Info().Capabilities[action.Capability] {
+		if driver == nil {
 			return nil, protocol.ErrUnsupported
+		}
+		if err := authorizeExtension(m.runtimeInfo(driver), action.Capability, raw); err != nil {
+			return nil, err
 		}
 		if action.Timeout > 0 {
 			var cancel context.CancelFunc
@@ -307,8 +348,11 @@ func (m *Manager) runBoundSessionExtension(ctx context.Context, target capri.Tar
 	}
 	info := m.runtimeInfo(driver)
 	allowedCap := isCatalogCapability(action.Capability) || strings.HasPrefix(action.Capability, info.ID+".")
-	if !info.Available || !info.Capabilities[action.Capability] || !allowedCap {
+	if !allowedCap {
 		return nil, protocol.ErrUnsupported
+	}
+	if err := authorizeExtension(info, action.Capability, raw); err != nil {
+		return nil, err
 	}
 	if action.Live {
 		// historyOwner holds op. Reopen under that same lock so a manual

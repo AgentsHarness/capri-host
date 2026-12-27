@@ -13,6 +13,21 @@ import (
 
 func (m *Manager) deleteVisible(ctx context.Context, req capri.ArchiveChange) (capri.NativeSessionHit, error) {
 	var empty capri.NativeSessionHit
+	if sa, err := m.storeArchive(req.RuntimeID, capri.NativeDirectDelete); err == nil {
+		owner, err := m.owner(req.SessionID, true)
+		if err != nil {
+			return empty, err
+		}
+		if owner.driver.Info().ID != req.RuntimeID {
+			return empty, protocol.ErrNotFound
+		}
+		updated, err := sa.ChangeArchive(ctx, protocol.HistorySource{ID: req.SessionID, NativeID: req.SessionID, Cwd: req.Cwd}, req.Action)
+		if err != nil {
+			return empty, err
+		}
+		m.bus.Publish(capri.Event{"type": "sessions_changed"})
+		return nativeHit(req.RuntimeID, updated), nil
+	}
 	driver, source, release, err := m.historyOwner(ctx, req.SessionID, req.RuntimeID, req.Cwd, true)
 	if err != nil {
 		return empty, err

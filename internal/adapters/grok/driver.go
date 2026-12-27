@@ -5,7 +5,6 @@ package grok
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/acp"
@@ -17,8 +16,6 @@ type Driver struct {
 	*acp.Bridge
 	bin      string
 	env      []string
-	services cliServices
-	importMu sync.Mutex
 	archives *archiveStore
 }
 
@@ -27,7 +24,7 @@ func (*Driver) OpaqueSessionIDs() {}
 
 func (*Driver) CheckSessionSeeds(info capri.RuntimeInfo, servers []map[string]any, seeds ...map[string]any) error {
 	caps := info.Capabilities
-	if len(servers) > 0 && !capri.NativeExtensionAllowed(caps, capri.GrokMcpManage) {
+	if len(servers) > 0 && !capri.NativeExtensionAllowed(caps, capri.CatalogMcpManage) {
 		return protocol.ErrUnsupported
 	}
 	for _, seed := range seeds {
@@ -38,7 +35,7 @@ func (*Driver) CheckSessionSeeds(info capri.RuntimeInfo, servers []map[string]an
 					return protocol.ErrUnsupported
 				}
 			case "mcpServers", "mcp_servers":
-				if !capri.NativeExtensionAllowed(caps, capri.GrokMcpManage) {
+				if !capri.NativeExtensionAllowed(caps, capri.CatalogMcpManage) {
 					return protocol.ErrUnsupported
 				}
 			}
@@ -49,42 +46,46 @@ func (*Driver) CheckSessionSeeds(info capri.RuntimeInfo, servers []map[string]an
 
 func (d *Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
-		Capabilities: map[string]bool{capri.Images: true, capri.Permissions: true, capri.Shell: true,
+		Capabilities: map[string]bool{
+			capri.Images: true, capri.Permissions: true, capri.Shell: true,
 			capri.ModelCatalogCap: true, capri.ClientResponseCap: true, capri.FileReferences: true,
 			capri.LiteralSlashBlock: true, capri.QueueShell: true,
-			capri.GrokAgents: true, capri.GrokAgentsManage: true, capri.GrokPersonas: true,
-			capri.GrokPersonasManage: true, capri.GrokMemory: true, capri.GrokMemoryManage: true,
-			capri.GrokSettings: true, capri.GrokSettingsManage: true, capri.GrokModels: true,
-			capri.GrokModelsManage: true, capri.GrokMcp: true, capri.GrokMcpManage: true,
-			capri.GrokSkills: true, capri.GrokSkillsManage: true, capri.GrokHooks: true,
-			capri.GrokHooksManage: true, capri.GrokWorkflows: true, capri.GrokWorkflowsManage: true,
-			capri.GrokFs: true, capri.GrokFsManage: true, capri.GrokGit: true,
-			capri.GrokGitManage: true, capri.GrokSessions: true, capri.GrokSessionsManage: true,
-			capri.HostGoal: true, capri.HostGoalManage: true, capri.GrokMcpCall: true,
-			capri.GrokMcpAuth: true, capri.GrokPlugins: true,
-			capri.GrokPluginsInspect: d.bin != "", capri.GrokPluginsManage: d.bin != "",
-			capri.GrokSystem: d.bin != "", capri.GrokSystemManage: d.bin != "", capri.GrokBatch: d.bin != "",
-			capri.GrokHistorySearch: true, capri.GrokMode: true, capri.GrokBtw: true,
-			capri.GrokRecap: true, capri.GrokScheduler: true, capri.GrokMedia: true,
-			capri.GrokLoop: true, capri.GrokRestart: true, capri.GrokFeedback: true,
-			capri.GrokPlan:     true,
-			capri.GrokTerminal: true, capri.GrokTerminalManage: true,
-			capri.GrokChanges: true, capri.GrokChangesManage: true, capri.GrokCode: true,
-			capri.GrokCloud: true, capri.GrokCloudManage: true, capri.GrokFeedbackManage: true, capri.GrokSubagent: true,
-
-			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true, capri.ReasoningEffort: true, capri.InteractiveQuestions: true,
-			capri.TaskList: true, capri.SubagentList: true, capri.TaskProbe: true,
-			capri.SubagentMessage: d.Bridge != nil,
-			capri.TaskKill:        true, capri.SubagentCancel: true, capri.TerminalBackground: true, capri.TaskOutput: true,
-			capri.FollowUp: true, capri.Interject: true, capri.NativeFollowUpPreference: true,
-			capri.QueueEdit: true, capri.QueueRemove: true, capri.QueueReorder: true,
-			capri.QueueInterject: true, capri.QueueEditLock: true, capri.QueueClear: true,
-			capri.Commands:               true,
+			capri.DeferModelPreview: true, capri.DeviceAgentDisplay: true,
+			capri.ProcessSharedMode: true, capri.SubagentMessageTextOnly: true,
+			capri.CatalogRuntimeScoped: true,
+			capri.CatalogMcp:           true, capri.CatalogMcpManage: true, capri.CatalogMcpToggleTool: true,
+			capri.CatalogPlugins:       true,
+			capri.CatalogSkills:        true, capri.CatalogSkillsManage: true,
+			capri.CatalogHooks:         true, capri.CatalogHooksManage: true,
+			capri.CatalogAgents:        true, capri.CatalogAgentsManage: true,
+			capri.CatalogWorkflows:     true, capri.CatalogWorkflowsManage: true,
+			capri.CatalogChanges:       true,
+			capri.GrokPersonas:         true, capri.GrokPersonasManage: true,
+			capri.GrokMemory:           true, capri.GrokMemoryManage: true,
+			capri.GrokSettings:         true, capri.GrokSettingsManage: true,
+			capri.GrokModels:           true, capri.GrokModelsManage: true,
+			capri.GrokFs:               true,
+			capri.GrokTerminal:         true, capri.GrokTerminalManage: true,
+			capri.HostGoal:             true, capri.HostGoalManage: true,
+			capri.GrokHistorySearch:    true, capri.GrokMode: true, capri.GrokBtw: true,
+			capri.GrokRecap:            true, capri.GrokScheduler: true, capri.GrokMedia: true,
+			capri.GrokLoop:             true, capri.GrokRestart: true, capri.GrokPlan: true,
+			capri.ModelSwitch:          true, capri.ModelPreview: true, capri.ModelPreference: true,
+			capri.ReasoningEffort:      true, capri.InteractiveQuestions: true,
+			capri.TaskList:             true, capri.SubagentList: true, capri.TaskProbe: true,
+			capri.SubagentMessage:      d.Bridge != nil,
+			capri.TaskKill:             true, capri.SubagentCancel: true, capri.TerminalBackground: true, capri.TaskOutput: true,
+			capri.FollowUp:             true, capri.Interject: true, capri.NativeFollowUpPreference: true,
+			capri.QueueEdit:            true, capri.QueueRemove: true, capri.QueueReorder: true,
+			capri.QueueInterject:       true, capri.QueueEditLock: true, capri.QueueClear: true,
+			capri.Commands:             true,
 			capri.ReservedPromptCommands: true, capri.RestoreSavedEffort: true,
 			capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true, capri.ForkCommandClones: true,
 			capri.NativeArchive: d.Bridge != nil, capri.NativeDelete: d.Bridge != nil, capri.NativeDirectDelete: d.Bridge != nil,
 			capri.RewindConversation: true, capri.RewindFiles: true, capri.RewindAll: true,
-			capri.WorktreeResume: d.Bridge != nil, capri.Compact: d.Bridge != nil, capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true}}
+			capri.WorktreeResume: d.Bridge != nil, capri.Compact: d.Bridge != nil,
+			capri.SessionInfo: true, capri.SessionStats: true, capri.SessionUsage: true, capri.ContextUsageCap: true,
+		}}
 }
 
 func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, _ protocol.Sink) (protocol.Peer, protocol.OpenResult, error) {
@@ -117,7 +118,7 @@ func (p *peer) Done() <-chan struct{} { return p.done }
 
 func (p *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
 	caps := p.driver.Info().Capabilities
-	return p.driver.CommandCatalog(ctx, p.id, capri.NativeExtensionAllowed(caps, capri.GrokSkills))
+	return p.driver.CommandCatalog(ctx, p.id, capri.NativeExtensionAllowed(caps, capri.CatalogSkills))
 }
 
 func (p *peer) Compact(ctx context.Context, instructions string) (map[string]any, error) {

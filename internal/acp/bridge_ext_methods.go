@@ -264,10 +264,45 @@ func (b *Bridge) SessionDelete(ctx context.Context, sessionID string) (map[strin
 		return nil, err
 	}
 	defer release()
-	sessRes, err := b.request(ctx, "_x.ai/session/delete", map[string]any{
-		kSessionID: sessionID,
-	}, 60*time.Second)
+	return b.deleteSession(ctx, sessionID, "")
+}
+
+func (b *Bridge) DeleteVisibleSession(ctx context.Context, id, cwd string) error {
+	if err := b.pinProcess(ctx); err != nil {
+		return err
+	}
+	defer b.unpinProcess()
+	actual, release, err := b.reserveVisibleDelete(id)
 	if err != nil {
+		return err
+	}
+	defer release()
+	if actual == "" {
+		actual, err = b.visibleSummaryCwd(ctx, id)
+		if err != nil {
+			return err
+		}
+	}
+	if !protocol.SameWorkspace(actual, cwd) {
+		return protocol.ErrConflict
+	}
+	if err := b.ensureBooted(ctx); err != nil {
+		return err
+	}
+	_, err = b.deleteSession(ctx, id, actual)
+	return err
+}
+
+func (b *Bridge) deleteSession(ctx context.Context, sessionID, cwd string) (map[string]any, error) {
+	params := map[string]any{kSessionID: sessionID}
+	if cwd != "" {
+		params["cwd"] = cwd
+	}
+	sessRes, err := b.request(ctx, "_x.ai/session/delete", params, 60*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := nativeResult(sessRes); err != nil {
 		return nil, err
 	}
 	// Clear roster and last-session pointers only after native confirmation.

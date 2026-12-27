@@ -27,12 +27,12 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 	}
 
 	s := newLocalServer(t)
-	rec := getJSON(t, s, capri.GrokAgentsPath+"?cwd="+proj)
+	rec := postJSON(t, s, capri.CatalogAgentsPath, `{"runtimeId":"grok","cwd":"`+proj+`"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list %d %s", rec.Code, rec.Body.String())
 	}
 	body := decodeBody(t, rec)
-	rows, _ := body["agents"].([]any)
+	rows, _ := body["result"].([]any)
 	names := map[string]bool{}
 	for _, row := range rows {
 		m, _ := row.(map[string]any)
@@ -49,7 +49,7 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 		if m["name"] != "reviewer" {
 			continue
 		}
-		if m["model"] != "inherit" || m["promptMode"] != "extend" || m["toolsDeclared"] != false {
+		if m["model"] != "inherit" || m["promptMode"] != "extend" || m["toolsDeclared"] == true {
 			t.Fatalf("reviewer defaults: %v", m)
 		}
 		if m["promptBody"] != "# body" {
@@ -57,17 +57,17 @@ func TestAgentsAndPersonasRoundTrip(t *testing.T) {
 		}
 	}
 
-	rec = postJSON(t, s, capri.GrokAgentsDefaultPath, `{"name":"reviewer"}`)
+	rec = postJSON(t, s, capri.CatalogAgentsManagePath, `{"runtimeId":"grok","action":"setDefault","name":"reviewer"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("default %d %s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, s, capri.GrokAgentsTogglePath, `{"name":"explore","enabled":false}`)
+	rec = postJSON(t, s, capri.CatalogAgentsManagePath, `{"runtimeId":"grok","action":"toggle","name":"explore","enabled":false}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("toggle %d %s", rec.Code, rec.Body.String())
 	}
-	rec = getJSON(t, s, capri.GrokAgentsPath)
+	rec = postJSON(t, s, capri.CatalogAgentsPath, `{"runtimeId":"grok"}`)
 	body = decodeBody(t, rec)
-	for _, row := range body["agents"].([]any) {
+	for _, row := range body["result"].([]any) {
 		m := row.(map[string]any)
 		if m["name"] == "reviewer" && m["isDefault"] != true {
 			t.Fatalf("reviewer not default: %v", m)

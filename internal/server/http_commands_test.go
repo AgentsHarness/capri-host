@@ -66,7 +66,7 @@ func TestCommandCatalogAndPrompt(t *testing.T) {
 		}
 	}
 	for _, row := range host.Snapshot().Runtimes {
-		if row.CapabilityVersion != capri.CapabilityVersion || !row.Capabilities[capri.SessionStats] || row.Capabilities[capri.Billing] || row.Capabilities[capri.Commands] != (row.ID != "example") {
+		if row.CapabilityVersion != capri.CapabilityVersion || !row.Capabilities[capri.SessionStats] || row.Capabilities[capri.Commands] != (row.ID != "example") {
 			t.Fatal(row)
 		}
 	}
@@ -178,20 +178,24 @@ func TestExtensionWriteTargetsAndDeduplication(t *testing.T) {
 	s := New(config.Config{}, host)
 	createActiveSessionIn(t, s, dir, "grok")
 	other := createActiveSessionIn(t, s, dir, "example")
-	for _, path := range []string{capri.GrokSkillsTogglePath, capri.GrokHooksActionPath} {
+	for _, tc := range []struct {
+		path, body string
+	}{
+		{capri.CatalogSkillsManagePath, `{"sessionId":"sess-new","name":"verify","enabled":true}`},
+		{capri.CatalogHooksManagePath, `{"sessionId":"sess-new","action":"reload"}`},
+	} {
 		for body, code := range map[string]int{
 			`{"sessionId":"missing"}`: 404, `{"sessionId":"sess-new","cwd":"/other"}`: 404, `{"sessionId":"` + other + `"}`: 422,
 		} {
-			if rec := postJSON(t, s, path, body); rec.Code != code {
-				t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+			if rec := postJSON(t, s, tc.path, body); rec.Code != code {
+				t.Fatalf("%s: %d %s", tc.path, rec.Code, rec.Body)
 			}
 		}
-		body := `{"sessionId":"sess-new","name":"verify","enabled":true,"action":{"type":"reload"}}`
 		for _, scope := range []string{idemScopeDirect, "root"} {
 			rec := httptest.NewRecorder()
-			s.Handler().ServeHTTP(rec, idemRequest("POST", "http://127.0.0.1"+path, body, "action"+path, scope))
+			s.Handler().ServeHTTP(rec, idemRequest("POST", "http://127.0.0.1"+tc.path, tc.body, "action"+tc.path, scope))
 			if rec.Code != 200 || scope == "root" && rec.Header().Get(idemHeaderReplay) != "true" {
-				t.Fatal(path, rec.Code, rec.Body)
+				t.Fatal(tc.path, rec.Code, rec.Body)
 			}
 		}
 	}

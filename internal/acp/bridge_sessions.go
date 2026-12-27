@@ -266,6 +266,21 @@ func (b *Bridge) ensureResident(ctx context.Context, id string) error {
 	return err
 }
 
+func (b *Bridge) reserveLoadLocked(id string) (func(), error) {
+	s := b.sessions[id]
+	if s == nil {
+		if _, reserved := b.nativeTargets.LoadOrStore(id, true); reserved {
+			return nil, &HTTPError{Code: 409, Msg: "会话历史操作中"}
+		}
+		return func() { b.nativeTargets.Delete(id) }, nil
+	}
+	if _, reserved := b.nativeTargets.Load(id); reserved || s.historyWrite {
+		return nil, &HTTPError{Code: 409, Msg: "会话历史操作中"}
+	}
+	s.loading++
+	return func() { b.mu.Lock(); s.loading--; b.mu.Unlock() }, nil
+}
+
 func (b *Bridge) loadSession(ctx context.Context, sessionID, cwd string, implicit bool, meta ...map[string]any) (map[string]any, error) {
 	if sessionID == "" {
 		return nil, &HTTPError{Code: 400, Msg: "需要 sessionId"}
@@ -306,18 +321,12 @@ func (b *Bridge) loadSession(ctx context.Context, sessionID, cwd string, implici
 		}
 		b.mu.Lock()
 	}
-	if _, reserved := b.branchTargets.Load(sessionID); reserved {
+	releaseLoad, err := b.reserveLoadLocked(sessionID)
+	if err != nil {
 		b.mu.Unlock()
-		return nil, &HTTPError{Code: 409, Msg: "正在生成子会话"}
+		return nil, err
 	}
-	if s := b.sessions[sessionID]; s != nil {
-		if s.historyWrite {
-			b.mu.Unlock()
-			return nil, &HTTPError{Code: 409, Msg: "会话历史操作中"}
-		}
-		s.loading++
-		defer func() { b.mu.Lock(); s.loading--; b.mu.Unlock() }()
-	}
+	defer releaseLoad()
 	if s := b.sessions[sessionID]; s != nil && cwd != "" && cwd != s.Cwd {
 		delete(b.commandUpdates, sessionID)
 	}
@@ -515,18 +524,12 @@ func (b *Bridge) ResumeSession(ctx context.Context, sessionID, cwd string, meta 
 		return result, err
 	}
 	b.mu.Lock()
-	if _, reserved := b.branchTargets.Load(sessionID); reserved {
+	releaseLoad, err := b.reserveLoadLocked(sessionID)
+	if err != nil {
 		b.mu.Unlock()
-		return nil, &HTTPError{Code: 409, Msg: "正在生成子会话"}
+		return nil, err
 	}
-	if s := b.sessions[sessionID]; s != nil {
-		if s.historyWrite {
-			b.mu.Unlock()
-			return nil, &HTTPError{Code: 409, Msg: "会话历史操作中"}
-		}
-		s.loading++
-		defer func() { b.mu.Lock(); s.loading--; b.mu.Unlock() }()
-	}
+	defer releaseLoad()
 	if s := b.sessions[sessionID]; s != nil && cwd != "" && cwd != s.Cwd {
 		delete(b.commandUpdates, sessionID)
 	}
@@ -744,9 +747,9 @@ func (b *Bridge) resumeLocal(id, cwd string, meta []map[string]any) (map[string]
 	}
 	file.Close()
 	b.mu.Lock()
-	if _, reserved := b.branchTargets.Load(id); reserved {
+	if _, reserved := b.nativeTargets.Load(id); reserved {
 		b.mu.Unlock()
-		return nil, &HTTPError{Code: 409, Msg: "正在生成子会话"}
+		return nil, &HTTPError{Code: 409, Msg: "会话历史操作中"}
 	}
 	s = b.sessions[id]
 	if s == nil {

@@ -2,13 +2,7 @@ package pi
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -27,22 +21,7 @@ type managementRoute struct {
 
 var management = []managementRoute{
 	{path: capri.PiSessionPath, grant: capri.PiSession},
-	{path: capri.PiSessionManagePath, grant: capri.PiSessionManage, idle: true},
-	{path: capri.PiSessionImportPath, grant: capri.PiSessionManage, idle: true, workspaceWrite: true},
 	{path: capri.PiRetryAbortPath, grant: capri.PiSessionManage},
-	{path: capri.PiSettingsPath, grant: capri.PiSettings},
-	{path: capri.PiSettingsManagePath, grant: capri.PiSettingsManage, idle: true, workspaceWrite: true},
-	{path: capri.PiPackagesPath, grant: capri.PiPackages},
-	{path: capri.PiPackagesManagePath, grant: capri.PiPackagesManage, idle: true, workspaceWrite: true},
-	{path: capri.PiToolsPath, grant: capri.PiTools},
-	{path: capri.PiToolsManagePath, grant: capri.PiToolsManage, idle: true, workspaceWrite: true},
-	{path: capri.PiSkillsPath, grant: capri.PiSkills},
-	{path: capri.PiPluginsPath, grant: capri.PiPlugins},
-	{path: capri.PiMcpPath, grant: capri.PiMcp},
-	{path: capri.PiMcpReadPath, grant: capri.PiMcp},
-	{path: capri.PiMcpManagePath, grant: capri.PiMcpManage, idle: true, workspaceWrite: true},
-	{path: capri.PiMcpAuthPath, grant: capri.PiMcpAuth, idle: true},
-	{path: capri.PiMcpCallPath, grant: capri.PiMcpCall, idle: true, workspaceWrite: true},
 }
 
 func (driver Driver) sessionChanges(ctx context.Context, src protocol.HistorySource, _ json.RawMessage) (any, error) {
@@ -58,82 +37,128 @@ func (driver Driver) sessionChanges(ctx context.Context, src protocol.HistorySou
 	return object{"files": acc.Files()}, nil
 }
 
+func (driver Driver) runPeerAction(idle bool, run func(context.Context, *peer, object) (any, error)) func(context.Context, protocol.Peer, json.RawMessage) (any, error) {
+	return func(ctx context.Context, attached protocol.Peer, body json.RawMessage) (any, error) {
+		p, ok := attached.(*peer)
+		var input object
+		if !ok || (len(body) > 0 && json.Unmarshal(body, &input) != nil) {
+			return nil, protocol.ErrInvalid
+		}
+		if input == nil {
+			input = object{}
+		}
+		delete(input, "sessionId")
+		delete(input, "cwd")
+		delete(input, "runtimeId")
+		timeout := 25 * time.Second
+		if idle {
+			timeout = 115 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return run(ctx, p, input)
+	}
+}
+
 func (driver Driver) SessionExtensions() []protocol.Extension {
-	actions := make([]protocol.Extension, 0, len(management)+1)
+	actions := make([]protocol.Extension, 0, len(management)+7)
 	for _, route := range management {
 		name, ok := strings.CutPrefix(route.path, capri.ExtensionPrefix+"pi/")
 		if !ok {
 			panic("invalid Pi extension: " + route.path)
 		}
-		actions = append(actions, protocol.Extension{Name: name, Capability: route.grant, Live: true, Idle: route.idle, WorkspaceWrite: route.workspaceWrite,
-			RunPeer: func(ctx context.Context, attached protocol.Peer, body json.RawMessage) (any, error) {
-				p, ok := attached.(*peer)
-				var input object
-				if !ok || json.Unmarshal(body, &input) != nil || input == nil {
-					return nil, protocol.ErrInvalid
-				}
-				delete(input, "sessionId")
-				delete(input, "cwd")
-				delete(input, "runtimeId")
-				timeout := 25 * time.Second
-				if route.idle {
-					timeout = 115 * time.Second
-				}
-				ctx, cancel := context.WithTimeout(ctx, timeout)
-				defer cancel()
+		route := route
+		actions = append(actions, protocol.Extension{
+			Name: name, Capability: route.grant, Live: true, Idle: route.idle, WorkspaceWrite: route.workspaceWrite,
+			RunPeer: driver.runPeerAction(route.idle, func(ctx context.Context, p *peer, input object) (any, error) {
 				switch route.path {
 				case capri.PiSessionPath:
 					return p.readSession(ctx, input)
-				case capri.PiSessionManagePath:
-					return p.changeSession(ctx, input)
-				case capri.PiSessionImportPath:
-					if input["action"] != "import" {
-						return nil, protocol.ErrInvalid
-					}
-					var random [16]byte
-					rand.Read(random[:])
-					id := "pi_" + hex.EncodeToString(random[:])
-					value, err := p.invoke(ctx, name, object{"path": input["path"], "newId": id})
-					if err != nil {
-						return nil, err
-					}
-					imported := stdio.Map(value)
-					if imported["id"] != id || !sameWorkspace(imported["cwd"], p.tools.cwd) {
-						return nil, protocol.ErrConflict
-					}
-					return driver.Describe(protocol.HistorySource{NativeID: id, Cwd: p.tools.cwd, File: stdio.Text(imported["path"])})
-				case capri.PiMcpPath, capri.PiMcpReadPath, capri.PiMcpCallPath:
-					// Pi reconnects in the background after a hot reload. Its own
-					// /mcp awaits that startup before a tool is looked up.
-					status, err := p.mcpStatus(ctx)
-					if err != nil {
-						return nil, err
-					}
-					if route.path == capri.PiMcpPath {
-						input["nativeStatus"] = status
-					}
 				case capri.PiRetryAbortPath:
 					if input["action"] != "abort" {
 						return nil, protocol.ErrInvalid
 					}
 					_, err := p.Call(ctx, object{"type": "abort_retry"})
 					return object{"stopped": err == nil}, err
+				default:
+					return nil, protocol.ErrUnsupported
 				}
-				value, err := p.invoke(ctx, name, input)
-				switch route.grant {
-				case capri.PiSettings, capri.PiSettingsManage, capri.PiPackages, capri.PiPackagesManage, capri.PiPlugins, capri.PiSkills, capri.PiMcpManage:
-					value = stdio.RedactConfig(value)
-				}
-				return value, err
-			},
+			}),
 		})
 	}
-	actions = append(actions, protocol.Extension{
-		Name:       "changes",
-		Capability: capri.CatalogChanges,
-		Timeout:    20 * time.Second,
-		Run:        driver.sessionChanges,
-	})
+	actions = append(actions,
+		protocol.Extension{
+			Name: "mcp/list", Capability: capri.CatalogMcp, Live: true,
+			RunPeer: driver.runPeerAction(false, func(ctx context.Context, p *peer, input object) (any, error) {
+				status, err := p.mcpStatus(ctx)
+				if err != nil {
+					return nil, err
+				}
+				input["nativeStatus"] = status
+				return p.invoke(ctx, "mcp/list", input)
+			}),
+		},
+		protocol.Extension{
+			Name: "mcp/manage", Capability: capri.CatalogMcpManage, Live: true, Idle: true, WorkspaceWrite: true,
+			RunPeer: driver.runPeerAction(true, func(ctx context.Context, p *peer, input object) (any, error) {
+				value, err := p.invoke(ctx, "mcp/manage", input)
+				return stdio.RedactConfig(value), err
+			}),
+		},
+		protocol.Extension{
+			Name: "plugins/list", Capability: capri.CatalogPlugins, Live: true,
+			RunPeer: driver.runPeerAction(false, func(ctx context.Context, p *peer, input object) (any, error) {
+				value, err := p.invoke(ctx, "plugins/list", input)
+				return stdio.RedactConfig(value), err
+			}),
+		},
+		protocol.Extension{
+			Name: "plugins/manage", Capability: capri.CatalogPluginsManage, Live: true, Idle: true, WorkspaceWrite: true,
+			RunPeer: driver.runPeerAction(true, func(ctx context.Context, p *peer, input object) (any, error) {
+				if input["action"] != "toggle" {
+					return nil, protocol.ErrInvalid
+				}
+				req := object{
+					"action":  "toggle",
+					"kind":    "extensions",
+					"path":    input["id"],
+					"name":    input["name"],
+					"enabled": input["enabled"],
+					"reload":  true,
+				}
+				value, err := p.invoke(ctx, "packages/manage", req)
+				return stdio.RedactConfig(value), err
+			}),
+		},
+		protocol.Extension{
+			Name: "skills/list", Capability: capri.CatalogSkills, Live: true,
+			RunPeer: driver.runPeerAction(false, func(ctx context.Context, p *peer, input object) (any, error) {
+				value, err := p.invoke(ctx, "skills/list", input)
+				return stdio.RedactConfig(value), err
+			}),
+		},
+		protocol.Extension{
+			Name: "skills/manage", Capability: capri.CatalogSkillsManage, Live: true, Idle: true, WorkspaceWrite: true,
+			RunPeer: driver.runPeerAction(true, func(ctx context.Context, p *peer, input object) (any, error) {
+				req := object{
+					"action":  "toggle",
+					"kind":    "skills",
+					"path":    input["id"],
+					"name":    input["name"],
+					"enabled": input["enabled"],
+					"reload":  true,
+				}
+				value, err := p.invoke(ctx, "packages/manage", req)
+				return stdio.RedactConfig(value), err
+			}),
+		},
+		protocol.Extension{
+			Name:       "changes",
+			Capability: capri.CatalogChanges,
+			Timeout:    20 * time.Second,
+			Run:        driver.sessionChanges,
+		},
+	)
 	return actions
 }
 
@@ -240,75 +265,4 @@ func pageValue(input object, key string, fallback int) int {
 		return -1
 	}
 	return int(n)
-}
-
-func (p *peer) changeSession(ctx context.Context, input object) (any, error) {
-	cmd := object{}
-	var modelChange bool
-	switch input["action"] {
-	case "steering", "followup":
-		if input["mode"] != "all" && input["mode"] != "one-at-a-time" {
-			return nil, protocol.ErrInvalid
-		}
-		cmd["type"] = "set_steering_mode"
-		if input["action"] == "followup" {
-			cmd["type"] = "set_follow_up_mode"
-		}
-		cmd["mode"] = input["mode"]
-	case "compaction", "retry":
-		enabled, ok := input["enabled"].(bool)
-		if !ok {
-			return nil, protocol.ErrInvalid
-		}
-		cmd["type"] = "set_auto_" + stdio.Text(input["action"])
-		cmd["enabled"] = enabled
-	case "cycleModel":
-		cmd["type"] = "cycle_model"
-		modelChange = true
-	case "cycleThinking":
-		cmd["type"] = "cycle_thinking_level"
-		modelChange = true
-	case "html":
-		return p.exportHTML(ctx)
-	case "jsonl", "share", "report":
-		return p.invoke(ctx, "session/manage", input)
-	default:
-		return nil, protocol.ErrInvalid
-	}
-	if _, err := p.Call(ctx, cmd); err != nil {
-		return nil, err
-	}
-	state, err := p.sessionState(ctx, modelChange)
-	if err == nil && input["action"] == "retry" {
-		state["autoRetryEnabled"] = cmd["enabled"]
-	}
-	return state, err
-}
-
-func (p *peer) exportHTML(ctx context.Context) (any, error) {
-	dir, err := os.MkdirTemp("", "capri-pi-export-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "session.html")
-	result, err := p.Call(ctx, object{"type": "export_html", "outputPath": path})
-	if err != nil {
-		return nil, err
-	}
-	if stdio.Text(result["path"]) != path {
-		return nil, protocol.ErrConflict
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 12<<20 {
-		return nil, errors.New("Pi 导出文件异常或超过 12 MiB")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return object{"media": []object{{"name": "session.html", "mime": "text/html", "base64": base64.StdEncoding.EncodeToString(data)}}}, nil
 }

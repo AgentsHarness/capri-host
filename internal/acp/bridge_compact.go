@@ -147,10 +147,14 @@ func (b *Bridge) CompactSession(ctx context.Context, id, instructions string) (m
 func (b *Bridge) reserveClose(id string) (func(), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.reserveCloseLocked(id, false)
+}
+
+func (b *Bridge) reserveCloseLocked(id string, deleting bool) (func(), error) {
 	if id == "" {
 		return nil, &HTTPError{Code: 404, Msg: "暂无活动会话"}
 	}
-	if _, reserved := b.branchTargets.Load(id); reserved {
+	if _, reserved := b.nativeTargets.Load(id); reserved {
 		return nil, protocol.ErrBusy
 	}
 	s := b.sessions[id]
@@ -160,6 +164,36 @@ func (b *Bridge) reserveClose(id string) (func(), error) {
 	if s.compact != nil || s.switchingModel || s.historyWrite || s.closing || s.extensionUsers > 0 || s.hasActiveTerminal() {
 		return nil, protocol.ErrBusy
 	}
+	if deleting && (s.loading > 0 || s.restoring != nil || s.Busy || s.AwaitingInput || queueHoldsWork(b.queueSnapshots[id])) {
+		return nil, protocol.ErrBusy
+	}
 	s.closing = true
-	return func() { b.mu.Lock(); s.closing = false; b.mu.Unlock() }, nil
+	s.historyWrite = deleting
+	return func() {
+		b.mu.Lock()
+		s.closing = false
+		s.historyWrite = false
+		b.mu.Unlock()
+	}, nil
+}
+
+// A visible deletion also excludes prompts, restores and first-time loads.
+func (b *Bridge) reserveVisibleDelete(id string) (string, func(), error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !safeSessionID(id) {
+		return "", nil, protocol.ErrInvalid
+	}
+	s := b.sessions[id]
+	if s == nil {
+		if _, reserved := b.nativeTargets.LoadOrStore(id, true); reserved {
+			return "", nil, protocol.ErrBusy
+		}
+		return "", func() { b.nativeTargets.Delete(id) }, nil
+	}
+	if s.Cwd == "" {
+		return "", nil, protocol.ErrConflict
+	}
+	release, err := b.reserveCloseLocked(id, true)
+	return s.Cwd, release, err
 }
