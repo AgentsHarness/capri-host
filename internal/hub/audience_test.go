@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/AgentsHarness/capri-hub/wire"
@@ -22,12 +23,61 @@ func TestLogEventPreservesSharedPayload(t *testing.T) {
 		t.Fatal("modified a shared bus event")
 	}
 	frame, _ := c.out.frameAfter(0)
-	if len(frame.Events) != 2 || string(frame.Events[1]) != string(wire.TrimmedEvent("closed", 2)) {
+	if len(frame.Events) != 2 {
 		t.Fatalf("missing trimmed placeholder: %s", frame.Events)
+	}
+	var hidden capri.Event
+	want := capri.Event{"type": "trimmed", "seq": float64(2), "sessionId": "closed", "activity": "replying"}
+	if err := json.Unmarshal(frame.Events[1], &hidden); err != nil || !reflect.DeepEqual(hidden, want) {
+		t.Fatalf("unwatched event: %s, %v", frame.Events[1], err)
 	}
 	var event capri.Event
 	if err := json.Unmarshal(frame.Events[0], &event); err != nil || event["text"] != "shown" || event["fullUpdate"] != nil {
 		t.Fatalf("watched event: %s, %v", frame.Events[0], err)
+	}
+}
+
+func TestUnwatchedActivityTransitions(t *testing.T) {
+	c := &Client{out: newOutbox()}
+	c.setAudience(wire.Audience{Watchers: 1, Sessions: []string{"open"}})
+	for i, test := range []struct {
+		event              capri.Event
+		activity, id, tool string
+	}{
+		{capri.Event{"type": "thought", "text": "private", "thoughtId": "a"}, "thinking", "a", ""},
+		{capri.Event{"type": "thought", "text": "", "thoughtId": "a"}, "thought_end", "a", ""},
+		{capri.Event{"type": "tool_call", "toolCall": map[string]any{
+			"toolCallId": "b", "title": "run private", "rawInput": map[string]any{"cmd": "private"},
+		}}, "tool", "b", "tool"},
+		{capri.Event{"type": "tool_call", "toolCall": map[string]any{
+			"tool_call_id": "c", "title": "AwaitShell", "status": "pending",
+		}}, "tool", "c", "waiting"},
+		{capri.Event{"type": "tool_call_update", "toolCallUpdate": map[string]any{
+			"toolCallId": "c", "status": "in_progress", "content": "private",
+		}}, "tool", "c", ""},
+		{capri.Event{"type": "tool_call_update", "toolCallUpdate": map[string]any{
+			"toolCallId": "c", "status": "completed", "rawOutput": "private",
+		}}, "tool_end", "c", ""},
+		{capri.Event{"type": "user_message", "text": "private"}, "none", "", ""},
+		{capri.Event{"type": "chunk", "text": "history", "msgSeq": 0}, "none", "", ""},
+	} {
+		seq := uint64(i + 1)
+		test.event["sessionId"], test.event["seq"] = "closed", seq
+		if err := c.logEvent(test.event); err != nil {
+			t.Fatal(err)
+		}
+		frame, _ := c.out.frameAfter(seq - 1)
+		want := capri.Event{"type": "trimmed", "seq": float64(seq), "sessionId": "closed", "activity": test.activity}
+		if test.id != "" {
+			want["activityId"] = test.id
+		}
+		if test.tool != "" {
+			want["toolKind"] = test.tool
+		}
+		var got capri.Event
+		if len(frame.Events) != 1 || json.Unmarshal(frame.Events[0], &got) != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("event %d: got %s, want %v", seq, frame.Events, want)
+		}
 	}
 }
 

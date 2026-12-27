@@ -99,7 +99,7 @@ func (c *Client) logEvent(ev capri.Event) error {
 		return nil
 	}
 	if c.shouldTrim(ev) {
-		return c.out.appendEvent(seq, wire.TrimmedEvent(eventSessionID(ev), seq))
+		return c.out.appendEvent(seq, trimmedActivity(ev, seq))
 	}
 	// Local SSE subscribers share the event map. Copy only when stripping
 	// a legacy fullUpdate, and never mutate a shared event in place.
