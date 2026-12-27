@@ -13,7 +13,7 @@
   <a href="docs/capri-protocol.md">开发协议</a>
 </p>
 
-**Capri 是轻量级的多 Agent 远程协作平台。** Host 是运行在你电脑上的执行端，已支持 **Pi、Grok Build、Codex、DeepSeek Harness 和 Antigravity CLI**。一个 Host 进程、一个端口就能同时提供网页和 API。本机使用无需另装前端、数据库或中继服务。
+**Capri 是轻量级的多 Agent 远程协作平台。** Host 是运行在你电脑上的执行端，已支持 **Pi、Grok Build、Codex、DeepSeek Harness、Antigravity CLI 和 OpenCode V2**。一个 Host 进程、一个端口就能同时提供网页和 API。本机使用无需另装前端、数据库或中继服务。
 
 <p align="center">
   <img src="docs/screenshot.png" width="76%" alt="Codex 浅色主题：项目会话、并行子 Agent 与搜索防抖代码差异">
@@ -35,6 +35,7 @@
 | **Codex** | 自动查找 `codex`，可用 `CAPRI_CODEX_BIN` 指定 | 搜索原生历史、审批命令和文件变更、引导运行中的任务 |
 | **Antigravity CLI** | 自动查找 `agy`，可用 `CAPRI_AGY_BIN` 指定 | 继续原生会话、切换模型和思考档位、审批工具调用 |
 | **DeepSeek Harness** | 自动查找 `dsh`，可用 `CAPRI_DSH_BIN` 指定 | 切换模型及推理强度、查看后台任务和子 Agent |
+| **OpenCode V2** | 自动查找 `opencode`，可用 `CAPRI_OPENCODE_BIN` 指定 | 离线查看本机历史、切换工作模式、处理权限请求 |
 
 安装新的 Agent 后，点击「设置 → Agent 运行时 → 刷新能力」，Host 会重新读取 PATH 并启用新发现的 Agent。要固定某个版本，可在运行时设置中填写可执行文件的绝对路径，保存并重启。Host 会自行添加 `acp`、`app-server` 或 `--profile acp` 参数。
 
@@ -77,6 +78,8 @@
 
 [Capri FE](https://github.com/AgentsHarness/capri-fe) 负责展示与操作，Host 负责执行，Hub 负责设备配对和转发。**要使用中继，必须在自己的服务器上部署 [Capri Hub](https://github.com/AgentsHarness/capri-hub#部署中继)，并单独部署 FE。**
 
+v1.0.9 使用会话协议 v13。本机直连只需更新 Host。通过中继使用时，请同步更新 Host、Hub 和独立部署的 FE，然后刷新浏览器。
+
 1. 登录自建的 FE，在左上角点「添加 Host」，获取当前用户的 6 位配对码。
 2. 在每台 Host 的设置中填入 Hub 地址和配对码。为同一账号下的每台设备设置不同的 `HOST_ID`，例如 `studio` 和 `build`。
 3. Host 主动连接 Hub，无需对公网开放 `8765`。配对后回到 FE，选择设备即可。通过 Hub 查看历史时，默认先传对话和工具摘要，详情按需加载。
@@ -104,10 +107,11 @@
 | `BIND` / `PORT` | 默认 `127.0.0.1:8765`。监听非回环地址时必须设置访问令牌，否则拒绝启动。 |
 | `FE_TOKEN` | 保护本机接口。与 Hub 的同名令牌相互独立，不必相同。 |
 | `CAPRI_HOME` | 配置与状态目录，默认 `~/.capri-host`。可用于隔离开发实例。 |
-| `CAPRI_DEFAULT_RUNTIME` | 首选 `agy`、`pi`、`grok`、`codex` 或 `dsh`。浏览器已有的设备偏好优先。 |
+| `CAPRI_DEFAULT_RUNTIME` | 首选 `agy`、`pi`、`grok`、`codex`、`dsh` 或 `opencode`。浏览器已有的设备偏好优先。 |
 | `HOST_ID` / `HOST_NAME` | 设备标识和显示名称。多台设备不要复用标识。 |
 | `HUB_URL` / `HUB_PAIR_CODE` | 自建 Hub 地址和首次配对码。留空 Hub 地址即可仅使用本机模式。 |
-| `HUB_QUIC_HOST` / `HUB_QUIC_PIN` / `HUB_QUIC_DISABLE` | 指定 QUIC 目的地址、证书公钥指纹，或设 `HUB_QUIC_DISABLE=1` 只用 WebSocket。 |
+| `HUB_QUIC` | 默认使用 WebSocket。设为 `1` 或在配置文件中设置 `"hub_quic": true` 后优先尝试 QUIC，连接失败时回退到 WebSocket。 |
+| `HUB_QUIC_HOST` / `HUB_QUIC_PIN` | 分别指定 QUIC 目的地址和证书公钥指纹。旧配置中的 `HUB_QUIC_DISABLE=1` 会强制使用 WebSocket。 |
 | `PROXY` / `NO_PROXY` | 出站代理与排除列表。可用 `AGENT_PROXY`、`HUB_PROXY` 分别控制两条连接。 |
 | `CAPRI_WORKSPACE_READ_ONLY` / `CAPRI_WORKSPACE_OFFLINE` | 设为 `1` 分别限制工作区写入或 Git 同步。这些开关不限制 Agent 自己的工具权限。 |
 
