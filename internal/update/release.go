@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/AgentsHarness/capri-host/internal/config"
 )
 
 const (
@@ -125,7 +123,7 @@ func check(current string) (Package, error) {
 // Run in the short-lived update process, so the proxy never leaks into
 // agents or overrides the Host's separate Hub proxy preference.
 func Run(current string, args []string) (string, error) {
-	config.Load().WithSystemProxy().ApplyProxyEnv()
+	proxyConfig().ApplyProxyEnv()
 	pkg, err := check(current)
 	if err != nil {
 		return "", err
