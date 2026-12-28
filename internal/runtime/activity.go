@@ -108,9 +108,21 @@ func (m *Manager) SessionActivity(ctx context.Context, req capri.ActivityRequest
 		go func() {
 			defer close(read.done)
 			defer m.activityReads.Delete(key)
+			var censusOwner *session
+			var censusTokenValue censusToken
+			if current, ok := m.lookup(key.source.ID); ok && current.taskRegistry != nil {
+				current.mu.Lock()
+				if !current.closed {
+					censusOwner = current
+					censusTokenValue = current.beginCensusTokenLocked()
+				}
+				current.mu.Unlock()
+			}
 			read.result = readActivity(driver, caps, key.source)
 			if after, err := m.activityTarget(req, true); err != nil || after != key {
 				read.err = protocol.ErrConflict
+			} else if censusOwner != nil && read.result.Tasks.State == capri.ActivityOK {
+				censusOwner.applyCensusSnapshot(censusTokenValue, read.result.Tasks.Items, read.result.Tasks.Complete)
 			}
 		}()
 	}
@@ -173,16 +185,13 @@ func readActivity(d protocol.Driver, caps map[string]bool, source protocol.Histo
 		})
 	})
 	wg.Wait()
-	owned := map[string]bool{}
-	tasks := out.Tasks.Items[:0]
-	for _, t := range out.Tasks.Items {
-		if t.TaskID == "" || t.SessionID != "" && t.SessionID != source.ID {
-			out.Tasks.Complete = false
-			continue
-		}
-		t.SessionID = source.ID
+	tasks, cleanComplete := cleanTaskRows(out.Tasks.Items, source.ID)
+	if !cleanComplete {
+		out.Tasks.Complete = false
+	}
+	owned := make(map[string]bool, len(tasks))
+	for _, t := range tasks {
 		owned[t.TaskID] = true
-		tasks = append(tasks, t)
 	}
 	out.Tasks.Items = tasks
 	agents := out.Subagents.Items[:0]
@@ -220,6 +229,20 @@ func readActivity(d protocol.Driver, caps map[string]bool, source protocol.Histo
 	return out
 }
 
+func cleanTaskRows(items []capri.ActivityTask, sessionID string) ([]capri.ActivityTask, bool) {
+	tasks := items[:0]
+	complete := true
+	for _, t := range items {
+		if t.TaskID == "" || t.SessionID != "" && t.SessionID != sessionID {
+			complete = false
+			continue
+		}
+		t.SessionID = sessionID
+		tasks = append(tasks, t)
+	}
+	return tasks, complete
+}
+
 func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest, action string) (any, error) {
 	if (action == capri.TaskOutput || action == capri.TaskKill) && req.TaskID == "" ||
 		action == capri.SubagentCancel && req.SubagentID == "" || action == capri.TerminalBackground && req.TerminalID == "" {
@@ -254,13 +277,22 @@ func (m *Manager) ActivityAction(ctx context.Context, req capri.ActivityRequest,
 		if !result.ValidFor(req.TaskID) {
 			return nil, protocol.ErrConflict
 		}
+		if current, ok := m.lookup(key.source.ID); ok {
+			current.scheduleCensusSync()
+		}
 		return result, nil
 	case capri.SubagentCancel:
 		return driver.(protocol.SubagentCanceller).CancelActivitySubagent(ctx, key.source, req.SubagentID)
 	case capri.SubagentMessage:
 		return driver.(protocol.SubagentMessenger).MessageActivitySubagent(ctx, key.source, req.SubagentMessagePayload)
 	case capri.TerminalBackground:
-		return driver.(protocol.TerminalBackgrounder).BackgroundTerminal(ctx, key.source, req.TerminalID)
+		result, err := driver.(protocol.TerminalBackgrounder).BackgroundTerminal(ctx, key.source, req.TerminalID)
+		if err == nil {
+			if current, ok := m.lookup(key.source.ID); ok {
+				current.scheduleCensusSync()
+			}
+		}
+		return result, err
 	}
 	return nil, unsupported
 }
@@ -272,6 +304,7 @@ func (current *session) activityEvent(event protocol.Event) {
 	if update == nil {
 		return
 	}
+	current.censusEventLocked(event)
 	current.flush()
 	current.appendUpdate(update, time.Now().UnixMilli())
 	current.publish(capri.Event{"type": string(event.Type), "update": update})

@@ -398,3 +398,16 @@ func TestAGYWorkspaceProcessPool(t *testing.T) {
 		t.Fatal("shared agy process did not exit after last peer closed")
 	}
 }
+
+func TestAGYMultiFilePatchCountsChangedPaths(t *testing.T) {
+	update := object{"content": []any{
+		object{"type": "diff", "path": "a", "oldText": "old", "newText": "first"},
+		object{"type": "diff", "path": "a", "oldText": "first", "newText": "next"},
+		object{"type": "diff", "path": "b", "newText": "created"},
+		object{"type": "diff", "path": "unchanged", "oldText": "x", "newText": "x"},
+	}}
+	out := object{}
+	if !agyNormalizeEditDiffBlocks(update, out) || out["fileCount"] != 2 || len(stdio.List(update["locations"])) != 2 {
+		t.Fatalf("multi-file AGY patch: %v %v", out, update)
+	}
+}

@@ -95,6 +95,12 @@ func activityRows[T any](ctx context.Context, driver *Driver, src protocol.Histo
 	return rows, nil
 }
 
+// Only AGY reads the task logs. DSH can evict finished jobs and Codex
+// only lists live terminals.
+func (driver *Driver) ReportsHistoricalTasks() bool {
+	return driver.Kind == "agy"
+}
+
 func (driver *Driver) ActivityTasks(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityTask], error) {
 	if driver.Kind == "agy" {
 		return driver.agyTasks(ctx, src)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -160,6 +162,27 @@ func rolloutItem(item object) object {
 	}
 	item["type"] = strings.ToLower(kind[:1]) + kind[1:]
 	switch kind {
+	case "FileChange", "fileChange":
+		// Raw rollouts key changes by path. The projected app-server item
+		// already carries an ordered array in the shape codexPatch expects.
+		if changes := stdio.Map(item["changes"]); changes != nil {
+			files := make([]any, 0, len(changes))
+			for _, path := range slices.Sorted(maps.Keys(changes)) {
+				change := stdio.Map(changes[path])
+				kind := object{"type": change["type"]}
+				diff := change["unified_diff"]
+				switch change["type"] {
+				case "add", "delete":
+					diff = change["content"]
+				case "update":
+					kind["move_path"] = change["move_path"]
+				default:
+					continue
+				}
+				files = append(files, object{"path": path, "kind": kind, "diff": diff})
+			}
+			item["changes"] = files
+		}
 	case "CollabAgentToolCall":
 		if item["tool"] == "spawn_agent" {
 			item["tool"] = "spawnAgent"

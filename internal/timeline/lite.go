@@ -99,6 +99,7 @@ var liteKeepKeys = map[string]bool{
 	"exitCode":     true,
 	"entry_count":  true,
 	"entryCount":   true,
+	"fileCount":    true,
 	"insertions":   true,
 	"deletions":    true,
 }

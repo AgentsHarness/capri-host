@@ -1622,6 +1622,7 @@ INSERT INTO session_v2 VALUES ('ses_child', 'ses_parent', 'proj_1', '/repo', 'Ex
 INSERT INTO session_message VALUES ('msg_u1', 'ses_parent', 1, 'user', 1000, '{"text":"hi"}');
 INSERT INTO session_message VALUES ('msg_c1', 'ses_child', 1, 'assistant', 3500, '{"content":[{"type":"text","text":"child reply"}]}');
 INSERT INTO permission VALUES ('psv_1', 'proj_1', 'bash', 'npm test', 100, 200);
+INSERT INTO job VALUES ('n2', 'job_pending', 'ses_parent', NULL, 'shell', 'Pending', 'running', '', '', 'none', 1400, 1450);
 INSERT INTO job VALUES ('n1', 'job_cm', 'ses_parent', NULL, 'codemode', 'Run script', 'completed', 'ok-out', '', 'none', 1500, 2500);
 `
 	if _, err := db.Exec(schema); err != nil {
@@ -1649,8 +1650,11 @@ INSERT INTO job VALUES ('n1', 'job_cm', 'ses_parent', NULL, 'codemode', 'Run scr
 	}
 
 	tasks, err := offline.ActivityTasks(t.Context(), src)
-	if err != nil || len(tasks.Items) != 1 || tasks.Items[0].TaskID != "job_cm" || tasks.Items[0].Running {
-		t.Fatalf("unexpected offline ActivityTasks: %+v %v", tasks, err)
+	if err != nil || len(tasks.Items) != 1 || tasks.Items[0].TaskID != "job_cm" || tasks.Items[0].Running || !tasks.Partial {
+		t.Fatalf("unexpected offline ActivityTasks (must be partial and non-running): %+v %v", tasks, err)
+	}
+	if !offline.ReportsHistoricalTasks() {
+		t.Fatal("opencode snapshots include finished jobs and must report historical tasks")
 	}
 	taskLog, err := offline.ActivityLog(t.Context(), src, "job_cm")
 	if err != nil || taskLog.Output != "ok-out" {
@@ -2076,7 +2080,7 @@ func TestOpenCodeEditWritePatchDiffsLiveAndReplay(t *testing.T) {
 	if locs, _ := pUpd["locations"].([]object); len(locs) != 2 || locs[0]["path"] != "a.ts" || locs[1]["path"] != "b.ts" {
 		t.Fatalf("expected locations from patch metadata.files, got %#v", pUpd["locations"])
 	}
-	if ro, _ := pUpd["rawOutput"].(map[string]any); ro["insertions"] != 3 || ro["deletions"] != 1 {
+	if ro, _ := pUpd["rawOutput"].(map[string]any); ro["fileCount"] != 2 || ro["insertions"] != 3 || ro["deletions"] != 1 {
 		t.Fatalf("unexpected p_patch counts: %+v", ro)
 	}
 
@@ -2104,5 +2108,21 @@ func TestOpenCodeEditWritePatchDiffsLiveAndReplay(t *testing.T) {
 	errUpd := updates["p_failed"]
 	if errUpd["toolFormat"] == "patch.v1" || errUpd["status"] != "failed" || !strings.Contains(extractToolText(errUpd["content"]), "Could not find oldString") {
 		t.Fatalf("failed edit must not emit patch.v1: %+v", errUpd)
+	}
+}
+
+func TestPatchFileCountFromUnifiedHeaders(t *testing.T) {
+	first := "--- a b\n+++ a b\n@@ -1 +1 @@\n--- literal\n+++ literal\n"
+	move := "--- before\n+++ after\n"
+	last := "--- removed\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+	for _, meta := range []object{
+		{"diff": first + move + last},
+		{"files": []any{object{"file": "a b", "patch": first}, object{"patch": move}, object{"patch": last}}},
+	} {
+		tool := buildTool("id", "apply_patch", "completed", object{"path": "a b"}, nil, meta, "")
+		locs := tool.Extra["locations"].([]object)
+		if tool.RawOutput.(object)["fileCount"] != 3 || len(locs) != 3 || locs[1]["path"] != "after" || locs[2]["path"] != "removed" {
+			t.Fatalf("patch metadata: %v %v", tool.RawOutput, locs)
+		}
 	}
 }

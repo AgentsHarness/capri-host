@@ -328,13 +328,14 @@ func codexPatch(tool *protocol.Tool, changes []any, out object, completed bool) 
 		if path == "" {
 			continue
 		}
-		paths = append(paths, path)
 		locations = append(locations, object{"path": path})
 		kind := stdio.Map(change["kind"])
 		move := stdio.Text(kind["move_path"])
 		if move != "" {
-			paths = append(paths, move)
+			paths = append(paths, path+" → "+move)
 			locations = append(locations, object{"path": move})
+		} else {
+			paths = append(paths, path)
 		}
 		if !completed {
 			continue
@@ -383,10 +384,18 @@ func codexPatch(tool *protocol.Tool, changes []any, out object, completed bool) 
 	}
 	tool.Extra["toolFormat"] = "patch.v1"
 	tool.Extra["locations"] = locations
-	tool.RawInput = object{"path": paths[0]}
+	tool.RawInput = object{"path": locations[0]["path"]}
+	out["fileCount"] = len(paths)
+	if !completed {
+		// The initial event precedes approval and carries no patch body.
+		tool.RawOutput = object{"fileCount": len(paths)}
+	}
 	if completed {
 		tool.Content = toolText(patch.String())
 		out["insertions"], out["deletions"] = added, deleted
 	}
-	return strings.Join(paths, "\n")
+	if len(paths) > 1 {
+		return fmt.Sprintf("%d 个文件\n%s", len(paths), strings.Join(paths, "\n"))
+	}
+	return paths[0]
 }

@@ -564,7 +564,13 @@ func buildTool(id, name, status string, input object, content []ocToolContent, m
 	patch, ins, del, patchPaths, hasPatch := extractToolPatch(kind, status, input, meta, errText)
 	if hasPatch {
 		extra["toolFormat"] = "patch.v1"
-		if extra["locations"] == nil && len(patchPaths) > 0 {
+		if out == nil {
+			out = object{}
+		}
+		if len(patchPaths) == 0 {
+			patchPaths = timeline.UnifiedPatchPaths(patch)
+		}
+		if len(patchPaths) > 0 {
 			locs := make([]object, 0, len(patchPaths))
 			seen := make(map[string]bool, len(patchPaths))
 			for _, p := range patchPaths {
@@ -575,11 +581,9 @@ func buildTool(id, name, status string, input object, content []ocToolContent, m
 				locs = append(locs, object{"path": p})
 			}
 			if len(locs) > 0 {
+				out["fileCount"] = len(locs)
 				extra["locations"] = locs
 			}
-		}
-		if out == nil {
-			out = object{}
 		}
 		if _, has := out["insertions"]; !has {
 			out["insertions"] = ins
@@ -640,7 +644,10 @@ func extractToolPatch(kind, status string, input, meta object, errText string) (
 			if !ok {
 				continue
 			}
-			file := cmp.Or(firstString(entry, "file", "path", "newPath", "oldPath"), defaultPath)
+			file := firstString(entry, "file", "path", "newPath", "oldPath")
+			if file == "" && len(files) == 1 {
+				file = defaultPath
+			}
 			fileStatus := firstString(entry, "status")
 			p := firstString(entry, "patch", "diff")
 			var entryIns, entryDel int
@@ -659,6 +666,8 @@ func extractToolPatch(kind, status string, input, meta object, errText string) (
 			}
 			if file != "" {
 				paths = append(paths, file)
+			} else {
+				paths = append(paths, timeline.UnifiedPatchPaths(p)...)
 			}
 			buf.WriteString(p)
 			if !hasCounts {
@@ -722,12 +731,15 @@ func extractToolPatch(kind, status string, input, meta object, errText string) (
 
 	// Fallback when completed write/edit lacks metadata diffs (OpenCode V2 write emits no metadata.files).
 	if st == "completed" {
+		if defaultPath != "" {
+			paths = []string{defaultPath}
+		}
 		switch kind {
 		case "write":
 			if contentStr, ok := input["content"].(string); ok && contentStr != "" {
 				p, i, d := timeline.UnifiedPatch(defaultPath, "", contentStr, 3)
 				if p != "" {
-					return p, i, d, nil, true
+					return p, i, d, paths, true
 				}
 			}
 		case "edit":
@@ -736,7 +748,7 @@ func extractToolPatch(kind, status string, input, meta object, errText string) (
 			if hasOld && hasNew && oldStr != newStr {
 				p, i, d := timeline.UnifiedPatch(defaultPath, oldStr, newStr, 3)
 				if p != "" {
-					return p, i, d, nil, true
+					return p, i, d, paths, true
 				}
 			}
 		}

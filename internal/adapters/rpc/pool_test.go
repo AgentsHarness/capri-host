@@ -142,6 +142,16 @@ func serveRPC(kind string, resume bool) {
 			result["data"] = []object{{"thread": object{"id": native, "cwd": "/repo"}, "snippet": params["searchTerm"]}}
 		case "collaborationMode/list":
 			result = object{"data": []any{}}
+		case "thread/backgroundTerminals/list":
+			if kind != "codex" || params["threadId"] != native {
+				return
+			}
+			result = object{"data": []any{}}
+		case "_capri/activity/taskList":
+			if kind != "dsh" || params["sessionId"] != native {
+				return
+			}
+			result = object{"sessionId": native, "items": []any{}}
 		case "turn/settings/update":
 			if params["threadId"] != native || params["approvalsReviewer"] != "auto_review" || len(params) != 3 {
 				return

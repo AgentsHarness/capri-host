@@ -198,8 +198,11 @@ func TestCodexMultiFileChangeAndCancelledApproval(t *testing.T) {
 		object{"path": "deleted", "kind": object{"type": "delete"}, "diff": "gone\n"},
 	}}
 	p.codexTool(item, false, "turn")
+	if stdio.Map(got.Tool.RawOutput)["fileCount"] != 3 {
+		t.Fatalf("initial multi-file edit: %+v", got.Tool)
+	}
 	p.codexEvent("item/fileChange/requestApproval", object{"itemId": "file", "reason": "Confirm"}, 1)
-	for _, path := range []string{"a b", "before", "after", "deleted"} {
+	for _, path := range []string{"3 个文件", "a b", "before → after", "deleted"} {
 		if !strings.Contains(ask.Title, path) {
 			t.Fatalf("missing path %q in %q", path, ask.Title)
 		}
@@ -209,12 +212,34 @@ func TestCodexMultiFileChangeAndCancelledApproval(t *testing.T) {
 	item["status"] = "declined"
 	p.codexTool(item, true, "turn")
 	out := stdio.Map(got.Tool.RawOutput)
-	if got.Tool.Status != "failed" || out["cancelled"] != true || out["declined"] != nil || out["insertions"] != 3 || out["deletions"] != 2 {
+	if got.Tool.Status != "failed" || out["cancelled"] != true || out["declined"] != nil || out["fileCount"] != 3 || out["insertions"] != 3 || out["deletions"] != 2 {
 		t.Fatal(out)
 	}
 	content := stdio.Map(stdio.List(got.Tool.Content)[0])["content"]
 	want := "--- /dev/null\n+++ a b\n@@ -0,0 +1,2 @@\n+one\n+two\n--- before\n+++ after\n@@ -1 +1 @@\n-old\n+new\n--- deleted\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-gone\n"
 	if stdio.Map(content)["text"] != want {
 		t.Fatal(content)
+	}
+}
+
+func TestCodexRolloutFileChanges(t *testing.T) {
+	item := rolloutItem(object{"type": "FileChange", "id": "edit", "status": "completed", "changes": object{
+		"z":   object{"type": "delete", "content": "gone"},
+		"a b": object{"type": "add", "content": "new\n"},
+		"c":   object{"type": "update", "move_path": "d", "unified_diff": "@@ -3 +3 @@\n-old\n+replacement\n"},
+	}})
+	var replay archiveReplay
+	replay.codexTool(1, item)
+	if len(replay.rows) != 2 {
+		t.Fatalf("single start and finish expected: %v", replay.rows)
+	}
+	update := stdio.Map(stdio.Map(replay.rows[1]["params"])["update"])
+	out := stdio.Map(update["rawOutput"])
+	if update["toolCallId"] != "edit" || out["fileCount"] != 3 || out["insertions"] != 2 || out["deletions"] != 2 || stdio.Map(update["rawInput"])["path"] != "a b" {
+		t.Fatalf("unexpected replay: %v", update)
+	}
+	body := stdio.Text(stdio.Map(stdio.Map(stdio.List(update["content"])[0])["content"])["text"])
+	if !strings.Contains(body, "+new\n--- c\n+++ d\n@@ -3 +3 @@\n-old\n+replacement\n--- z\n+++ /dev/null\n") || !strings.HasSuffix(body, "-gone\n") {
+		t.Fatal(body)
 	}
 }

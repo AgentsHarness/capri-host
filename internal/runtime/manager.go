@@ -482,7 +482,8 @@ func (manager *Manager) ListSessions(ctx context.Context, options ...capri.ListS
 	if opts.Cursor != "" {
 		return rows, cursor, meta, err
 	}
-	extra := manager.list(opts.Cwd)
+	counts := make(map[string]censusView)
+	extra := manager.listWithCensus(opts.Cwd, counts)
 	if err != nil && len(extra) == 0 && len(rows) == 0 {
 		return nil, "", nil, err
 	}
@@ -498,12 +499,19 @@ func (manager *Manager) ListSessions(ctx context.Context, options ...capri.ListS
 		if state.Context != nil {
 			row["contextUsed"], row["contextSize"] = state.Context.Used, state.Context.Size
 		}
+		if view, ok := counts[state.SessionID]; ok {
+			view.writeTo(row)
+		}
 		merged = append(merged, row)
 	}
 	return append(merged, rows...), cursor, meta, nil
 }
 
 func (manager *Manager) list(cwd string) []capri.SessionState {
+	return manager.listWithCensus(cwd, nil)
+}
+
+func (manager *Manager) listWithCensus(cwd string, counts map[string]censusView) []capri.SessionState {
 	sessions := manager.all()
 	var rows []capri.SessionState
 	if cwd == "" {
@@ -513,6 +521,9 @@ func (manager *Manager) list(cwd string) []capri.SessionState {
 		current.mu.Lock()
 		if cwd == "" || current.record.Cwd == cwd {
 			rows = append(rows, current.stateLocked())
+			if counts != nil && current.taskRegistry != nil {
+				counts[current.record.ID] = current.census.view()
+			}
 		}
 		current.mu.Unlock()
 	}

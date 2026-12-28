@@ -74,6 +74,8 @@ type session struct {
 	usageSeq        uint64 // per session, reset with the Host process
 	statsMu         sync.Mutex
 	cached          *metricsCache
+	taskRegistry    protocol.TaskRegistry
+	census          taskCensus
 }
 
 func (manager *Manager) newSession(record Record) *session {
@@ -83,7 +85,7 @@ func (manager *Manager) newSession(record Record) *session {
 func (manager *Manager) sessionFor(registry *driverRegistry, record Record) *session {
 	driver := registry.drivers[record.Runtime]
 	native, _ := driver.(protocol.NativeHistory)
-	current := &session{manager: manager, driver: driver, record: record, nativeHistory: native,
+	current := &session{manager: manager, driver: driver, taskRegistry: registry.taskRegistries[record.Runtime], record: record, nativeHistory: native,
 		op: make(operationLock, 1), hosted: registry.hostQueues[record.Runtime]}
 	if _, ok := driver.(protocol.SessionArchive); ok && !record.NativeReplay {
 		_, err := os.Lstat(current.path(".jsonl"))
@@ -213,6 +215,7 @@ func (current *session) openWith(ctx context.Context, intent openIntent) error {
 	if err != nil {
 		current.manager.residents.Delete(current)
 		current.generation++
+		current.resetCensusConnectionLocked()
 		current.clearPending()
 		current.mu.Unlock()
 		if peer != nil {
@@ -229,7 +232,13 @@ func (current *session) openWith(ctx context.Context, intent openIntent) error {
 		current.publish(capri.Event{"type": "models_update", "params": map[string]any{"currentModelId": current.record.Model, "reasoningEffort": current.record.Effort}})
 	}
 	current.refreshNativeSize()
+	// Brand-new native conversations cannot have pre-existing background
+	// tasks; only resumed/reattached ones need silent snapshot calibration.
+	needsCensusSync := record.NativeID != ""
 	current.mu.Unlock()
+	if needsCensusSync {
+		current.scheduleCensusSync()
+	}
 	go func() {
 		select {
 		case <-detach:
@@ -258,6 +267,7 @@ func (current *session) stop() {
 func (current *session) detachLocked(reason string) protocol.Peer {
 	current.manager.residents.Delete(current)
 	current.generation++
+	current.resetCensusConnectionLocked()
 	peer := current.peer
 	current.peer = nil
 	if current.detach != nil {

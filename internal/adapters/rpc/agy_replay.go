@@ -401,7 +401,7 @@ func agyLocalToolUpdate(cwd string, status int, metaBytes, errBytes, payload []b
 			if patch, ins, del, ok := agyFileEditPatch(path, name, args, typeURL, anyVal); ok {
 				update["toolFormat"] = "patch.v1"
 				update["content"] = toolText(patch)
-				update["rawOutput"] = object{"insertions": ins, "deletions": del}
+				update["rawOutput"] = object{"insertions": ins, "deletions": del, "fileCount": 1}
 				break
 			}
 		}
@@ -576,29 +576,35 @@ func agyNormalizeEditDiffBlocks(update object, out object) bool {
 	}
 	var patch strings.Builder
 	var locations []any
+	seen := make(map[string]bool)
 	totalIns, totalDel := 0, 0
-	found := false
 	for _, raw := range blocks {
 		block := stdio.Map(raw)
 		if block == nil || block["type"] != "diff" {
 			continue
 		}
-		found = true
 		path := cmp.Or(stdio.Text(block["path"]), stdio.Text(block["filePath"]), stdio.Text(block["file_path"]))
-		if path != "" {
-			locations = append(locations, object{"path": path})
-		}
 		p, ins, del := timeline.UnifiedPatch(path, stdio.Text(block["oldText"]), stdio.Text(block["newText"]), agyDiffContextLines)
+		if p == "" {
+			continue
+		}
+		if path != "" && !seen[path] {
+			locations = append(locations, object{"path": path})
+			seen[path] = true
+		}
 		totalIns += ins
 		totalDel += del
 		patch.WriteString(p)
 	}
-	if !found || patch.Len() == 0 {
+	if patch.Len() == 0 {
 		return false
 	}
 	update["toolFormat"] = "patch.v1"
 	update["content"] = toolText(patch.String())
-	if len(stdio.List(update["locations"])) == 0 && len(locations) > 0 {
+	if len(locations) > 0 {
+		out["fileCount"] = len(locations)
+	}
+	if len(locations) > len(stdio.List(update["locations"])) {
 		update["locations"] = locations
 	}
 	out["insertions"] = totalIns

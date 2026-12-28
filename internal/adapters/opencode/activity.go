@@ -47,6 +47,8 @@ func (d *Driver) loadJobsOfflineOK(ctx context.Context, nativeID, kind string) (
 	return filtered, false, nil
 }
 
+func (d *Driver) ReportsHistoricalTasks() bool { return true }
+
 func (d *Driver) ActivityTasks(ctx context.Context, src protocol.HistorySource) (protocol.ActivityRows[capri.ActivityTask], error) {
 	var rows protocol.ActivityRows[capri.ActivityTask]
 	if src.NativeID == "" {
@@ -56,7 +58,14 @@ func (d *Driver) ActivityTasks(ctx context.Context, src protocol.HistorySource) 
 	if err != nil {
 		return rows, err
 	}
+	// Offline SQLite rows never observe live running state; they may only
+	// supplement history, never prove that a background task stopped.
+	rows.Partial = !online
 	for _, job := range jobs {
+		// A stale running row is neither proof of liveness nor a terminal edge.
+		if !online && job.Status != "completed" && job.Status != "cancelled" && job.Status != "error" {
+			continue
+		}
 		if job.Kind == "subagent" {
 			continue
 		}

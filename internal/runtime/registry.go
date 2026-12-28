@@ -8,22 +8,24 @@ import (
 )
 
 type driverRegistry struct {
-	defaultID     string
-	hasPeerDriver bool // an available runtime that can open a peer on demand
-	hostQueues    map[string]bool
-	drivers       map[string]protocol.Driver
-	stores        []protocol.SessionStore
-	opaque        protocol.OpaqueSessionStore
-	extensions    map[string]extensionSet
-	archives      map[string]protocol.SessionArchive
+	defaultID      string
+	hasPeerDriver  bool // an available runtime that can open a peer on demand
+	taskRegistries map[string]protocol.TaskRegistry
+	hostQueues     map[string]bool
+	drivers        map[string]protocol.Driver
+	stores         []protocol.SessionStore
+	opaque         protocol.OpaqueSessionStore
+	extensions     map[string]extensionSet
+	archives       map[string]protocol.SessionArchive
 }
 
 func newRegistry(preference string, drivers []protocol.Driver) *driverRegistry {
 	registry := &driverRegistry{
-		hostQueues: make(map[string]bool),
-		drivers:    make(map[string]protocol.Driver),
-		archives:   make(map[string]protocol.SessionArchive),
-		extensions: make(map[string]extensionSet),
+		taskRegistries: make(map[string]protocol.TaskRegistry),
+		hostQueues:     make(map[string]bool),
+		drivers:        make(map[string]protocol.Driver),
+		archives:       make(map[string]protocol.SessionArchive),
+		extensions:     make(map[string]extensionSet),
 	}
 	for _, driver := range drivers {
 		info := driver.Info()
@@ -48,6 +50,9 @@ func newRegistry(preference string, drivers []protocol.Driver) *driverRegistry {
 			}
 		} else {
 			registry.hasPeerDriver = true
+			if tasks, ok := driver.(protocol.TaskRegistry); ok && info.Capabilities[capri.TaskList] {
+				registry.taskRegistries[info.ID] = tasks
+			}
 			// Queue ownership is shared by every indexed record of this driver.
 			registry.hostQueues[info.ID] = usesHostQueue(info.Capabilities)
 		}

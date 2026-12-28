@@ -17,6 +17,11 @@ type ActivityRows[T any] struct {
 type TaskRegistry interface {
 	ActivityTasks(context.Context, HistorySource) (ActivityRows[capri.ActivityTask], error)
 }
+
+// TaskHistoryReporter marks drivers whose complete ActivityTasks snapshots
+// include finished tasks too. Drivers that only list live terminals omit
+// bgCount instead of reporting an undercounted history total.
+type TaskHistoryReporter interface{ ReportsHistoricalTasks() bool }
 type SubagentRegistry interface {
 	ActivitySubagents(context.Context, HistorySource) (ActivityRows[capri.ActivitySubagent], error)
 }

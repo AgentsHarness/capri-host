@@ -318,3 +318,12 @@ func TestHarnessActivityWithoutAttachment(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReportsHistoricalTasksByRuntime(t *testing.T) {
+	for kind, want := range map[string]bool{"codex": false, "agy": true, "dsh": false} {
+		d := &Driver{Kind: kind}
+		if got := d.ReportsHistoricalTasks(); got != want {
+			t.Fatalf("%s ReportsHistoricalTasks = %v, want %v", kind, got, want)
+		}
+	}
+}

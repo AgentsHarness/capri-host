@@ -141,6 +141,21 @@ func (a *SessionDiffAccumulator) AddMultiFilePatch(rawPatch string) {
 		a.addApplyPatchFormat(text)
 		return
 	}
+	walkUnifiedPatch(text, func(path, status string, lines []string) {
+		a.AddPatch(path, strings.Join(lines, "\n"), status)
+	})
+}
+
+// UnifiedPatchPaths recovers paths for providers returning only a raw diff.
+func UnifiedPatchPaths(text string) []string {
+	var paths []string
+	walkUnifiedPatch(text, func(path, _ string, _ []string) {
+		paths = append(paths, path)
+	})
+	return paths
+}
+
+func walkUnifiedPatch(text string, visit func(string, string, []string)) {
 	lines := strings.Split(text, "\n")
 	var sections [][]string
 	var cur []string
@@ -204,7 +219,7 @@ func (a *SessionDiffAccumulator) AddMultiFilePatch(rawPatch string) {
 			target = oldPath
 			status = "deleted"
 		}
-		a.AddPatch(target, strings.Join(sec, "\n"), status)
+		visit(target, status, sec)
 	}
 }
 
