@@ -29,7 +29,7 @@
 
 ### 输入、历史与搜索
 
-`canUseImages` 同时约束选择、粘贴、拖入、排队和发送。DSH 和任何声明 `imageHandshake` 的驱动要求已建立会话且当前模型目录的 `supportsImages` 为真，当前模型行仍可显式关闭图片。Host 的 `internal/runtime/input.go` 根据实际会话复查。纯文本无需额外读模型目录。
+`canUseImages` 同时约束选择、粘贴、拖入、排队和发送。DSH 和任何声明 `imageHandshake` 的驱动在草稿态按支持 `modelPreview` 的预览目录判断图片输入，当前模型行可显式关闭图片；发送前由会话握手复核，会话建立后要求实时模型目录的 `supportsImages` 为真。Host 的 `internal/runtime/input.go` 根据实际会话复查。纯文本无需额外读模型目录。
 
 Pi 和 DSH 的工具结果可分别标记 `toolFormat=pi.text.v1` 和 `toolFormat=dsh.file.v1`。`src/scrollback/toolResult.ts` 对缺少格式标记的历史记录按其运行时识别。DSH 用 Host 索引中保存的原生 ID 恢复会话，读取已有的归一化历史。Pi 的原生 JSONL 和 Grok 的 `updates.jsonl` 仍由各自驱动读取，Grok 按日志顺序应用回退标记。历史边界、源文件隔离、回退预览与执行见[分支及回退契约](branches.md)。
 
