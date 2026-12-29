@@ -6,14 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/archivedb"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
-	_ "github.com/ncruces/go-sqlite3/driver"
-	_ "github.com/ncruces/go-sqlite3/embed"
 )
 
 const sessionColumns = `id, parent_id, project_id, directory, title, agent, model, permission, revert, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, time_created, time_updated, time_archived`
@@ -22,27 +19,7 @@ const sessionColumns = `id, parent_id, project_id, directory, title, agent, mode
 // committed transactions from a running daemon or CLI remain visible without
 // ever modifying or creating the database.
 func (d *Driver) openReadOnlyDB() (*sql.DB, error) {
-	path := d.dbPath()
-	if path == "" {
-		return nil, os.ErrNotExist
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, protocol.ErrInvalid
-	}
-	name := filepath.ToSlash(path)
-	if !strings.HasPrefix(name, "/") {
-		name = "/" + name
-	}
-	uri := url.URL{
-		Scheme:   "file",
-		Path:     name,
-		RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=trusted_schema(0)&_pragma=busy_timeout(1500)",
-	}
-	return sql.Open("sqlite3", uri.String())
+	return archivedb.Open(d.dbPath())
 }
 
 type rowScanner interface {

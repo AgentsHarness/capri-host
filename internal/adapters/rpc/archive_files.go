@@ -8,33 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/url"
-	"os"
-	"path/filepath"
-	"strings"
 
-	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-host/internal/adapters/archivedb"
 	"github.com/klauspost/compress/zstd"
-	_ "github.com/ncruces/go-sqlite3/driver"
-	_ "github.com/ncruces/go-sqlite3/embed"
 )
 
-// Read committed WAL transactions too. SQLite's immutable mode would miss
-// recent writes by the desktop app or a running CLI.
 func archiveDB(path string) (*sql.DB, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, protocol.ErrInvalid
-	}
-	name := filepath.ToSlash(path)
-	if !strings.HasPrefix(name, "/") {
-		name = "/" + name
-	}
-	uri := url.URL{Scheme: "file", Path: name, RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=trusted_schema(0)&_pragma=busy_timeout(1500)"}
-	return sql.Open("sqlite3", uri.String())
+	return archivedb.Open(path)
 }
 
 func readZstd(src io.Reader) (*zstd.Decoder, error) {
