@@ -70,6 +70,7 @@ func (current *session) request(generation uint64, req protocol.Interaction, rep
 		})
 	}
 	current.pending[id] = dialog{wire: wire, request: req, reply: reply, timer: timer}
+	current.progressLocked()
 	current.publish(wire.Event())
 	current.mu.Unlock()
 }
@@ -95,6 +96,7 @@ func (current *session) resolve(id string, cancelled, timedOut bool) {
 		item.timer.Stop()
 	}
 	delete(current.pending, id)
+	current.progressLocked()
 	current.publish(capri.Event{"type": "client_request_resolved", "requestId": id,
 		"receivedAt": item.wire.ReceivedAt, "interactionKind": item.wire.InteractionKind, "cancelled": cancelled, "timedOut": timedOut})
 }
@@ -153,6 +155,7 @@ func (current *session) deliver(generation uint64, reply func(protocol.Answer) e
 	defer current.mu.Unlock()
 	if current.generation == generation {
 		current.replying--
+		current.progressLocked()
 		current.touchIdleLocked()
 		if err != nil {
 			current.publish(capri.Event{"type": "status", "text": "交互应答写入失败，请核对当前回合", "notice": true})

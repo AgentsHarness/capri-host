@@ -214,7 +214,7 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 		current.mu.Unlock()
 		return
 	}
-	if n := current.submittedCount(); n > 0 {
+	if n := current.submittedCount(); current.hosted && n > 0 {
 		queue := current.peer.(protocol.HostQueue)
 		current.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -248,6 +248,10 @@ func (current *session) advance(generation uint64, id string, event protocol.Eve
 		event.Type = protocol.Cancelled
 	}
 	current.settling, current.cancelSettled = false, false
+	if event.Type == protocol.Cancelled && current.stall.recovery != nil && !current.closed {
+		current.continueInterrupted()
+		return
+	}
 	if event.Type != protocol.Done || len(current.queue) == 0 {
 		current.finish(event)
 		current.mu.Unlock()

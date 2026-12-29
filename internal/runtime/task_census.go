@@ -79,6 +79,9 @@ func (view censusView) writeTo(row map[string]any) {
 // with current.mu held.
 func (current *session) publishCensusLocked() {
 	view := current.census.view()
+	if view.running != current.census.published.running {
+		current.progressLocked()
+	}
 	if view == current.census.published {
 		return
 	}

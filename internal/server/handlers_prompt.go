@@ -95,6 +95,27 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, receipt)
 }
 
+func (s *Server) handleRecoverStall(w http.ResponseWriter, r *http.Request) {
+	var body capri.RecoverStallRequest
+	if !readBody(w, r, &body) || !requireTarget(w, body.SessionID) || !requireTarget(w, body.StallID) {
+		return
+	}
+	manager, ok := s.bridge.(interface {
+		RecoverStall(context.Context, capri.RecoverStallRequest) error
+	})
+	if !ok {
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	s.work.RLock()
+	defer s.work.RUnlock()
+	if err := manager.RecoverStall(context.WithoutCancel(r.Context()), body); err != nil {
+		writeAgentError(w, "session/recover-stall", err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	var body capri.CancelRequest
 	if !readBody(w, r, &body) || !requireTarget(w, body.SessionID) {

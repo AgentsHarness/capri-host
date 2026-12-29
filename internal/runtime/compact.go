@@ -139,6 +139,7 @@ func (current *session) interruptCompactionLocked(reason string) {
 }
 
 func (current *session) compactionLocked(event protocol.Event) {
+	current.progressLocked()
 	data := event.Compaction
 	kind := string(event.Type)
 	now := time.Now()

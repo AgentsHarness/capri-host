@@ -85,6 +85,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.PromptPath, s.handlePrompt)
 	mux.HandleFunc("POST "+capri.PromptStatusPath, s.handlePromptStatus)
 	mux.HandleFunc("POST "+capri.CancelPath, s.handleCancel)
+	mux.HandleFunc("POST "+capri.RecoverStallPath, s.handleRecoverStall)
 	mux.HandleFunc("POST "+capri.RespondPath, s.handleClientResponse)
 	mux.HandleFunc("POST "+capri.CreatePath, s.handleSession)
 	mux.HandleFunc("POST "+capri.SetModelPath, s.handleSetModel)

@@ -499,6 +499,9 @@ func (manager *Manager) ListSessions(ctx context.Context, options ...capri.ListS
 		if state.Context != nil {
 			row["contextUsed"], row["contextSize"] = state.Context.Used, state.Context.Size
 		}
+		if state.StallID != "" {
+			row["stallId"] = state.StallID
+		}
 		if view, ok := counts[state.SessionID]; ok {
 			view.writeTo(row)
 		}

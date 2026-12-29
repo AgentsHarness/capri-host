@@ -305,6 +305,17 @@ func (current *session) activityEvent(event protocol.Event) {
 		return
 	}
 	current.censusEventLocked(event)
+	if child := event.Subagent; child != nil {
+		if event.Type == protocol.SubagentFinished {
+			delete(current.runningChildren, child.SubagentID)
+		} else {
+			if current.runningChildren == nil {
+				current.runningChildren = make(map[string]bool)
+			}
+			current.runningChildren[child.SubagentID] = true
+		}
+		current.progressLocked()
+	}
 	current.flush()
 	current.appendUpdate(update, time.Now().UnixMilli())
 	current.publish(capri.Event{"type": string(event.Type), "update": update})

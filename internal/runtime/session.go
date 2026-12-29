@@ -43,6 +43,8 @@ type session struct {
 	closed          bool
 	lastUse         time.Time
 	active          *protocol.Prompt
+	stall           stallWatch
+	runningChildren map[string]bool
 	lastTurnAt      int64
 	lastTurnFailed  bool
 	lastPromptID    string
@@ -105,8 +107,8 @@ func (current *session) stateLocked() capri.SessionState {
 	record := current.record
 	return capri.SessionState{SessionID: record.ID, RuntimeID: record.Runtime, Cwd: record.Cwd, Title: cmp.Or(record.Title, current.preview),
 		LastTurnAt: current.lastTurnAt, LastTurnFailed: current.lastTurnFailed, LastPromptID: current.lastPromptID, LastAction: current.lastAction,
-		RuntimeMode: current.restoredModeLocked(),
-		Context:     record.Context, CurrentModelID: record.Model, ReasoningEffort: record.Effort,
+		StallID: current.stall.id, RuntimeMode: current.restoredModeLocked(),
+		Context: record.Context, CurrentModelID: record.Model, ReasoningEffort: record.Effort,
 		CreatedAt: record.Created, LastActiveAt: max(record.Updated, current.lastActionAt), UpdatedAt: time.UnixMilli(record.Updated).UTC().Format(time.RFC3339Nano),
 		Compacting: current.manual != nil && !current.compactAt.IsZero(), Busy: current.busyLocked(), AwaitingInput: len(current.pending) > 0}
 }
@@ -268,6 +270,7 @@ func (current *session) detachLocked(reason string) protocol.Peer {
 	current.manager.residents.Delete(current)
 	current.generation++
 	current.resetCensusConnectionLocked()
+	current.runningChildren = nil
 	peer := current.peer
 	current.peer = nil
 	if current.detach != nil {
@@ -307,6 +310,10 @@ func promptText(prompt protocol.Prompt) string {
 }
 
 func (current *session) queueChanged() {
+	if !current.hosted && len(current.queue) > 0 {
+		// The native queue owns the next input until it reports delivery.
+		current.setStallLocked("")
+	}
 	current.queueRevision++
 	current.publish(capri.Event{"type": "queue_changed", "params": current.queueState()})
 }
@@ -345,6 +352,7 @@ func (current *session) begin(prompt protocol.Prompt) {
 }
 
 func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
+	current.progressLocked()
 	current.resetGenRate()
 	steer := prompt.Behavior == capri.Steer
 	// The interjection ID identifies the whole message. Keep the original
@@ -393,6 +401,7 @@ func (current *session) finish(event protocol.Event) {
 
 // A follow-up closes the previous turn without discarding the remaining queue.
 func (current *session) completeTurn(event protocol.Event) {
+	defer current.endWatchLocked()
 	reason, message := terminalResult(event)
 	current.flush()
 	current.resetGenRate()
@@ -614,6 +623,9 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 	case protocol.Usage:
 		current.usageLocked(event)
 	case protocol.Text, protocol.Thought:
+		if event.Text != "" || event.Thought.EndMs > 0 {
+			current.progressLocked()
+		}
 		current.lastAction, current.lastActionAt = string(event.Type), time.Now().UnixMilli()
 		if !current.firstToken && event.Text != "" {
 			current.firstToken = true
@@ -637,6 +649,9 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 			current.flush()
 		}
 	case protocol.StreamDelta:
+		if event.Text != "" {
+			current.progressLocked()
+		}
 		now := time.Now().UnixMilli()
 		current.lastActionAt = now
 		current.observeGenRate(event, now)
@@ -650,6 +665,7 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		if event.Tool == nil {
 			return
 		}
+		current.observeToolLocked(event)
 		if event.Type == protocol.ToolCall {
 			current.resetGenRate()
 		}
@@ -673,7 +689,8 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		if current.cancelSettled {
 			event.Type = protocol.Cancelled
 		}
-		if current.hosted && len(current.queue) > 0 {
+		recovering := current.stall.recovery != nil && event.Type == protocol.Cancelled
+		if recovering || current.hosted && len(current.queue) > 0 {
 			// The stdout reader also delivers RPC replies; don't block it on op or Start.
 			current.settling = true
 			go current.advance(generation, current.active.ID, event)
@@ -722,6 +739,10 @@ func (current *session) startLocked(ctx context.Context, prompt protocol.Prompt)
 		return protocol.ErrInvalid
 	}
 	if current.active != nil || prompt.Behavior != "" {
+		if current.stall.recovery != nil && (!current.hosted || prompt.Behavior == capri.Steer) {
+			current.mu.Unlock()
+			return protocol.ErrBusy
+		}
 		behavior := cmp.Or(prompt.Behavior, capri.FollowUp)
 		if !current.queueCapabilities()[behavior] {
 			current.mu.Unlock()
@@ -891,6 +912,7 @@ func (current *session) Cancel(ctx context.Context) error {
 
 func (current *session) CancelWithMeta(_ context.Context, meta map[string]any) error {
 	current.mu.Lock()
+	current.endWatchLocked()
 	if current.settling {
 		current.cancelSettled = true
 		current.mu.Unlock()
