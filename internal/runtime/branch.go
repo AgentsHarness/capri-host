@@ -47,7 +47,7 @@ func (manager *Manager) historyOwner(ctx context.Context, id, runtimeID, cwd str
 		return nil, source, nil, err
 	}
 	state := owner.state()
-	if state == nil || runtimeID != "" && runtimeID != state.RuntimeID || cwd != "" && cwd != state.Cwd {
+	if state == nil || runtimeID != "" && runtimeID != state.RuntimeID || cwd != "" && !protocol.SameWorkspace(cwd, state.Cwd) {
 		return nil, source, nil, missing
 	}
 	driver := owner.driver
@@ -318,7 +318,7 @@ func (manager *Manager) registerBranch(branch *session, data capri.BranchResult)
 
 func (manager *Manager) Rewind(ctx context.Context, req capri.RewindRequest) (capri.RewindResult, error) {
 	var empty capri.RewindResult
-	driver, source, release, err := manager.historyOwner(ctx, req.SessionID, req.RuntimeID, req.Cwd, true)
+	driver, source, release, err := manager.historyOwner(ctx, req.SessionID, req.RuntimeID, req.Cwd, req.Action != capri.RewindActionList)
 	if err != nil {
 		return empty, err
 	}

@@ -80,11 +80,14 @@ func readSummary(dir string) (localSummary, bool) {
 		return localSummary{}, false
 	}
 	info, _ := data["info"].(map[string]any)
-	id, cwd := fieldText(info, "id"), fieldText(info, "cwd")
+	id, cwd := fieldText(info, "id"), protocol.NormalizePath(fieldText(info, "cwd"))
 	kind := fieldText(data, "session_kind")
 	hidden, explicit := data["hidden"].(bool)
 	if id != filepath.Base(dir) || cwd == "" || hidden || (!explicit && strings.HasPrefix(kind, "subagent")) {
 		return localSummary{}, false
+	}
+	if info != nil {
+		info["cwd"] = cwd
 	}
 	active, err := time.Parse(time.RFC3339Nano, fieldText(data, "last_active_at", "updated_at"))
 	if err != nil {

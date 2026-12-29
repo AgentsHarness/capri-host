@@ -19,7 +19,7 @@ func (driver *Driver) rewindPeer(req capri.RewindRequest) (*peer, error) {
 		if connection.publicID != req.SessionID {
 			continue
 		}
-		if found != nil || connection.id != id || connection.cwd != req.Cwd || connection.client != driver.client || connection.driver != driver {
+		if found != nil || connection.id != id || !protocol.SameWorkspace(connection.cwd, req.Cwd) || connection.client != driver.client || connection.driver != driver {
 			return nil, protocol.ErrConflict
 		}
 		found = connection

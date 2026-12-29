@@ -172,7 +172,7 @@ func (manager *Manager) GitInfo(_ context.Context, id, cwd string) (map[string]a
 
 func summary(row capri.SessionState) map[string]any {
 	return map[string]any{
-		"info":            map[string]any{"id": row.SessionID, "cwd": row.Cwd},
+		"info":            map[string]any{"id": row.SessionID, "cwd": protocol.NormalizePath(row.Cwd)},
 		"session_summary": row.Title, "updated_at": row.UpdatedAt, "runtimeId": row.RuntimeID,
 		"current_model_id": row.CurrentModelID, "reasoning_effort": row.ReasoningEffort,
 	}

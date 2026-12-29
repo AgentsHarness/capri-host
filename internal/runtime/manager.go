@@ -767,7 +767,7 @@ func (manager *Manager) initialSessions(registry *driverRegistry, drivers map[st
 			if !strings.HasPrefix(source.ID, kind+"_") || filepath.Base(source.ID) != source.ID {
 				continue
 			}
-			record := Record{ID: source.ID, Runtime: kind, NativeID: source.NativeID, Cwd: source.Cwd, File: source.File,
+			record := Record{ID: source.ID, Runtime: kind, NativeID: source.NativeID, Cwd: protocol.NormalizePath(source.Cwd), File: source.File,
 				StatsBytes: source.Limit, Persisted: true, Title: source.Title, Created: source.Created, Updated: source.Updated}
 			if _, err := os.Stat(filepath.Join(manager.dir, record.ID+".hidden")); !errors.Is(err, os.ErrNotExist) {
 				continue
@@ -788,6 +788,7 @@ func (manager *Manager) initialSessions(registry *driverRegistry, drivers map[st
 			if _, store := driver.(protocol.SessionStore); store || err != nil || record.ID+".json" != entry.Name() || !strings.HasPrefix(record.ID, record.Runtime+"_") || driver == nil {
 				continue
 			}
+			record.Cwd = protocol.NormalizePath(record.Cwd)
 			// Reuse discovery when possible. Sessions created outside the
 			// configured discovery directory are known by their exact path.
 			if metadata, ok := driver.(protocol.NativeMetadata); ok {

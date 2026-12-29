@@ -277,7 +277,7 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	if current.closed || (current.generation != generation && generation != 0) {
+	if current.closed {
 		return m, record, missing
 	}
 	// Native append and live delivery are independent during a turn. Only
