@@ -78,7 +78,7 @@ Host 启动时或点击「设置 → Agent 运行时 → 刷新能力」时，�
 
 [Capri FE](https://github.com/AgentsHarness/capri-fe) 负责展示与操作，Host 负责执行，Hub 负责设备配对和转发。**要使用中继，必须在自己的服务器上部署 [Capri Hub](https://github.com/AgentsHarness/capri-hub#部署中继)，并单独部署 FE。**
 
-v1.0.9 使用会话协议 v13。本机直连只需更新 Host。通过中继使用时，请同步更新 Host、Hub 和独立部署的 FE，然后刷新浏览器。
+v1.0.10 使用会话协议 v14。本机直连只需更新 Host。通过中继使用时，请同步更新 Host、Hub 和独立部署的 FE，然后刷新浏览器。
 
 1. 登录自建的 FE，在左上角点「添加 Host」，获取当前用户的 6 位配对码。
 2. 在每台 Host 的设置中填入 Hub 地址和配对码。为同一账号下的每台设备设置不同的 `HOST_ID`，例如 `studio` 和 `build`。
