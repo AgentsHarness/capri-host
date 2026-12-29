@@ -208,7 +208,7 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, sink proto
 	}
 	if d.peers[sess.ID] != nil {
 		d.peersMu.Unlock()
-		return nil, protocol.OpenResult{}, errors.New("原生会话已打开")
+		return nil, protocol.OpenResult{}, protocol.ErrSessionInUse
 	}
 	d.peers[sess.ID] = p
 	d.peersMu.Unlock()

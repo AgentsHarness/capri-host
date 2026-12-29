@@ -63,6 +63,7 @@ func (p *peer) codexBranchPoints(ctx context.Context, rewind bool) ([]branchPoin
 	return points, turns, nil
 }
 
+// Caller holds driver.start until the new thread subscription is released.
 func (p *peer) forkCodex(ctx context.Context, turns []object, selected branchPoint) (*protocol.DiscoveredSession, error) {
 	if len(turns) == 0 {
 		return nil, protocol.ErrConflict
@@ -82,10 +83,6 @@ func (p *peer) forkCodex(ctx context.Context, turns []object, selected branchPoi
 		params["lastTurnId"] = selected.ID
 		turns = turns[:selected.turn+1]
 	}
-	// Fork subscribes this connection to its new thread. Prevent an archive
-	// refresh from resuming that child until we release our own subscription.
-	p.driver.start.Lock()
-	defer p.driver.start.Unlock()
 	result, err := call(p.client, ctx, "thread/fork", params)
 	if err != nil {
 		return nil, err

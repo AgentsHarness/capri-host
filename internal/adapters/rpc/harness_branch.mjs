@@ -22,11 +22,42 @@ function points(events) {
   return rows
 }
 
+async function checkSource(header, sessionId, cwd) {
+  if (header.id !== sessionId || ['side', 'subagent'].includes(header.origin) ||
+      !cwd || !header.cwd || (header.cwd !== cwd && await realpath(header.cwd) !== await realpath(cwd))) {
+    throw new Error('会话或工作区已切换')
+  }
+}
+
+export async function cloneArchive(ctx, { sessionId, cwd }) {
+  const source = await ctx.get('sessionQuery').observeSession(sessionId)
+  try {
+    const { header, data, events } = source
+    await checkSource(header, sessionId, cwd)
+    if (source.source !== 'prepared') throw new Error('无法读取会话快照')
+    // Follow DSH's completed-prefix rule, keeping saved settings after a
+    // turn but leaving queued messages and unfinished work with the writer.
+    let at = events.findLast(event => event.type === 'turn/end')?.seq
+    if (at === undefined) throw new Error('请等第一轮对话结束后再创建分支')
+    for (const event of events.slice(at + 1)) {
+      if (event.type === 'turn/start' || event.type === 'agent/inbox/spliced' ||
+          (event.type === 'user/message' && event.surfaceOp === 'append')) break
+      at = event.seq
+    }
+    const meta = header.agentPreset ? { agentPreset: header.agentPreset } : {}
+    const child = await data.fork(randomUUID(), { at, meta })
+    await child.close()
+    return storedBranch(ctx, sessionId, child.header.id, cwd)
+  } finally {
+    source[Symbol.dispose]()
+  }
+}
+
 export async function branch(ctx, agent, params) {
   const { sessionId, cwd, action } = params
   const session = agent.session
-  if (agent.id !== sessionId || session.id !== sessionId || ['side', 'subagent'].includes(session.header.origin) ||
-      !cwd || !session.header.cwd || (session.header.cwd !== cwd && await realpath(session.header.cwd) !== await realpath(cwd)) ||
+  await checkSource(session.header, sessionId, cwd)
+  if (agent.id !== sessionId || session.id !== sessionId ||
       ctx.agents.get(sessionId) !== agent) throw new Error('会话或工作区已切换')
   const titles = ctx.get('sessionTitle')
   if (action === 'rename') {
@@ -86,9 +117,14 @@ export async function branch(ctx, agent, params) {
     // ACP session/resume requires the child to be detached from the registry.
     await handle.dispose()
   }
+  return storedBranch(ctx, sessionId, id, cwd, title)
+}
+
+async function storedBranch(ctx, sessionId, id, cwd, title) {
   const stored = await ctx.sessionPersistence.stat(id)
-  if (stored?.header.id !== id || stored.header.cwd !== session.header.cwd || !stored.header.isSeeded) {
+  if (!stored?.header.isSeeded) {
     throw new Error('分支会话未持久化')
   }
+  await checkSource(stored.header, id, cwd)
   return { sessionId, childId: id, cwd, title, created: stored.header.createdAt }
 }

@@ -105,6 +105,9 @@ func agyError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, protocol.ErrSessionInUse) {
+		return protocol.ErrSessionInUse
+	}
 	var rejection *stdio.Rejection
 	if errors.As(err, &rejection) && rejection.Code == -32002 {
 		return protocol.ErrNotFound

@@ -807,12 +807,11 @@ func (b *Bridge) reportPromptFailure(sessionID string, err error) bool {
 // 该字段，仅按带 sessionId 的回合错误处理。sessionId 为空（如恢复/新建
 // 会话失败，会话尚不存在）时省略该键，前端按 host 级错误渲染。
 func (b *Bridge) broadcastPromptError(sessionID string, err error) {
-	source := "transport"
+	ev := protocol.FailedTurn("", err).LiveError()
 	var rpcErr *RPCError
-	if errors.As(err, &rpcErr) {
-		source = "agent"
+	if !errors.As(err, &rpcErr) && !errors.Is(err, protocol.ErrSessionInUse) {
+		ev["source"] = "transport"
 	}
-	ev := Event{kType: kError, "message": err.Error(), "source": source}
 	if sessionID != "" {
 		ev[kSessionID] = sessionID
 	}

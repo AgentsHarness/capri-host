@@ -407,7 +407,9 @@ func (current *session) completeTurn(event protocol.Event) {
 	update := map[string]any{"sessionUpdate": "turn_completed", "prompt_id": id, "stop_reason": reason, "elapsed_ms": now.UnixMilli() - current.started}
 	if message != "" {
 		update["agent_result"] = message
-		current.publish(capri.Event{"type": "error", "message": message, "source": "agent", "meta": meta})
+		failure := event.LiveError()
+		failure["meta"] = meta
+		current.publish(failure)
 	}
 	current.appendUpdate(update, now.UnixMilli())
 	completed := capri.Event{"type": "turn_completed", "update": update, "meta": meta, "stopReason": reason}
@@ -700,10 +702,7 @@ func (current *session) startLocked(ctx context.Context, prompt protocol.Prompt)
 		return nil
 	}
 	if err := current.open(ctx); err != nil {
-		event := capri.Event{"type": "error", "message": err.Error(), "meta": map[string]any{"promptId": prompt.ID}, "source": "agent"}
-		if errors.Is(err, protocol.ErrSessionInUse) {
-			event["code"] = protocol.SessionInUseCode
-		}
+		event := protocol.FailedTurn(prompt.ID, err).LiveError()
 		current.mu.Lock()
 		current.publish(event)
 		current.mu.Unlock()
@@ -786,7 +785,7 @@ func (current *session) submit(ctx context.Context, peer protocol.Peer, prompt p
 			delete(current.seen, prompt.ID)
 		}
 		if current.active != nil && current.active.ID == prompt.ID {
-			current.finish(protocol.Event{Type: protocol.Failed, Text: err.Error()})
+			current.finish(protocol.FailedTurn(prompt.ID, err))
 		} else {
 			for index, next := range current.queue {
 				if next.ID == prompt.ID {
@@ -860,7 +859,9 @@ func (manager *Manager) startPrompt(ctx context.Context, owner sessionOwner, blo
 		err = turns.Start(ctx, prompt)
 	}
 	if err != nil && owner.store != nil {
-		manager.bus.Publish(capri.Event{"type": "error", "sessionId": owner.id, "runtimeId": owner.driver.Info().ID, "source": "agent", "message": err.Error()})
+		event := protocol.FailedTurn(prompt.ID, err).LiveError()
+		event["sessionId"], event["runtimeId"] = owner.id, owner.driver.Info().ID
+		manager.bus.Publish(event)
 	}
 	return err
 }

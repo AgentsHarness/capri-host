@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"errors"
 	"maps"
 
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
@@ -51,6 +52,7 @@ type Event struct {
 	SubagentStatus string // SubagentFinished: completed, cancelled or failed
 	TurnID         string
 	Text           string
+	ErrorCode      string
 	StreamStartMs  int64
 	TimestampMs    int64
 	Thought        ThoughtSpan
@@ -70,6 +72,28 @@ type Event struct {
 	API            string
 
 	PredictionTurnID string // Native source ID shared by Done and its asynchronous Prediction.
+}
+
+func FailedTurn(turnID string, err error) Event {
+	event := Event{Type: Failed, TurnID: turnID, Text: err.Error()}
+	if errors.Is(err, ErrSessionInUse) {
+		event.Text = ErrSessionInUse.Error()
+		event.ErrorCode = SessionInUseCode
+	}
+	return event
+}
+
+// Ownership is transient. Only the live error carries the code, so replaying
+// an old failed turn cannot put a reopened session back into read-only mode.
+func (e Event) LiveError() capri.Event {
+	out := capri.Event{"type": "error", "message": e.Text, "source": "agent"}
+	if e.TurnID != "" {
+		out["meta"] = map[string]any{"promptId": e.TurnID}
+	}
+	if e.ErrorCode != "" {
+		out["code"] = e.ErrorCode
+	}
+	return out
 }
 
 // ThoughtSpan identifies a single reasoning item within a generation stream.

@@ -8,6 +8,10 @@ type RPCError struct {
 
 func (e *RPCError) Error() string { return e.Msg }
 
+func (e *RPCError) Is(target error) bool {
+	return target == ErrSessionInUse && e.Kind == SessionInUseCode
+}
+
 type HTTPError struct {
 	Code int
 	Msg  string

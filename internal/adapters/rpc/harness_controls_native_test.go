@@ -3,14 +3,43 @@ package rpc_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/rpc"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-host/internal/runtime"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
+
+func TestNativeHarnessSessionInUse(t *testing.T) {
+	writer, dir := nativeRPCDriver(t, "dsh")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	options := protocol.OpenOptions{ID: "first", Cwd: dir}
+	owner, session, err := writer.Open(ctx, options, protocol.Sink{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &rpc.Driver{Kind: "dsh", Bin: writer.Bin, Env: writer.Env}
+	options.NativeID = session.NativeID
+	unexpected, _, err := reader.Open(ctx, options, protocol.Sink{})
+	owner.Close()
+	if unexpected != nil {
+		unexpected.Close()
+		t.Fatal("second writer opened an occupied session")
+	}
+	if !errors.Is(err, protocol.ErrSessionInUse) {
+		t.Fatalf("expected an occupied session, got %v", err)
+	}
+	resumed, _, err := reader.Open(ctx, options, protocol.Sink{})
+	if err != nil {
+		t.Fatal("resume after release", err)
+	}
+	resumed.Close()
+}
 
 func TestNativeHarnessDraftPresets(t *testing.T) {
 	driver, dir := nativeRPCDriver(t, "dsh")

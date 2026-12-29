@@ -2,6 +2,7 @@ package stdio
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/agentio"
 	"github.com/AgentsHarness/capri-host/internal/procattr"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 type Object = map[string]any
@@ -26,14 +28,45 @@ type Object = map[string]any
 // such guarantee and a caller must not assume that the write was rejected.
 type Rejection struct {
 	Code    int
+	Kind    string
 	Message string
 }
 
 func (e *Rejection) Error() string { return e.Message }
 
+func (e *Rejection) Is(target error) bool {
+	return target == protocol.ErrSessionInUse && e.Kind == protocol.SessionInUseCode
+}
+
 func Text(value any) string { text, _ := value.(string); return text }
 func Map(value any) Object  { obj, _ := value.(Object); return obj }
 func List(value any) []any  { list, _ := value.([]any); return list }
+
+func parseRejection(value any) *Rejection {
+	rpcErr := Map(value)
+	code, _ := rpcErr["code"].(float64)
+	message := cmp.Or(Text(value), Text(rpcErr["message"]))
+	summary := strings.TrimSpace(message)
+	if summary == "" || strings.EqualFold(summary, "Internal error") {
+		message = cmp.Or(rejectionDetail(rpcErr["data"]), summary, "Agent 拒绝了请求")
+	}
+	data := Map(rpcErr["data"])
+	kind := cmp.Or(Text(data["kind"]), Text(data["code"]), Text(rpcErr["code"]))
+	return &Rejection{Message: message, Code: int(code), Kind: kind}
+}
+
+// ACP wraps ordinary exceptions in "Internal error". Only surface diagnostic
+// strings, never the full data object or its stack.
+func rejectionDetail(data any) string {
+	fields := Map(data)
+	for _, value := range []any{fields["details"], fields["message"], Map(fields["error"])["message"], data} {
+		detail := strings.TrimSpace(Text(value))
+		if detail != "" && !strings.EqualFold(detail, "Internal error") {
+			return fmt.Sprintf("%.2000s", RedactText(detail))
+		}
+	}
+	return ""
+}
 
 type Client struct {
 	cmd       *exec.Cmd
@@ -213,15 +246,7 @@ func (client *Client) BeginTrackedCall(ctx context.Context, frame Object, bind f
 		select {
 		case reply := <-inbox:
 			if reply["success"] == false || reply["error"] != nil {
-				message := Text(reply["error"])
-				if message == "" {
-					message = Text(Map(reply["error"])["message"])
-				}
-				if strings.TrimSpace(message) == "" {
-					message = "Agent 拒绝了请求"
-				}
-				code, _ := Map(reply["error"])["code"].(float64)
-				return nil, &Rejection{Message: message, Code: int(code)}
+				return nil, parseRejection(reply["error"])
 			}
 			if reply["type"] == "response" {
 				return Map(reply["data"]), nil

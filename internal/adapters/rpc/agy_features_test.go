@@ -256,6 +256,30 @@ func TestAGYActiveArchiveWatch(t *testing.T) {
 	}
 }
 
+func TestACPSessionOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		kind, id, message string
+		occupied          bool
+	}{
+		{"agy", "one", "conversation one: leased by another host", true},
+		{"agy", "one", "conversation lease lost to another host", true},
+		{"agy", "two", "conversation one: leased by another host", false},
+		{"agy", "one", "Conversation already open", false},
+		{"dsh", "one", `session "one" is already owned by an active write handle`, true},
+		{"dsh", "two", `session "one" is already owned by an active write handle`, false},
+		{"dsh", "", `session "" is already owned by an active write handle`, false},
+	} {
+		p := &peer{driver: &Driver{Kind: tc.kind}, id: tc.id}
+		err := p.acpSessionError(&stdio.Rejection{Code: -32603, Message: tc.message})
+		if errors.Is(err, protocol.ErrSessionInUse) != tc.occupied {
+			t.Errorf("%+v: %v", tc, err)
+		}
+		if errors.Is(p.acpSessionError(errors.New(tc.message)), protocol.ErrSessionInUse) {
+			t.Errorf("transport failure classified as ownership: %+v", tc)
+		}
+	}
+}
+
 func TestAGYAuthErrors(t *testing.T) {
 	cases := []error{
 		&stdio.Rejection{Code: -32000, Message: "Authentication required"},

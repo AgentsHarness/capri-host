@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -60,7 +61,10 @@ func TestNativeRPCBranches(t *testing.T) {
 				driver = &rpc.Driver{Kind: kind, Bin: driver.Bin, Env: driver.Env}
 				host = runtime.New(cfg, driver)
 			}
-			cwd := t.TempDir()
+			cwd, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			parent, err := host.CreateSession(ctx, capri.SessionConfig{RuntimeID: kind, Cwd: cwd})
 			if err != nil {
 				t.Fatal(err)
@@ -122,6 +126,39 @@ func TestNativeRPCBranches(t *testing.T) {
 			if _, err := host.Branch(ctx, capri.BranchRequest{RuntimeID: kind, Target: capri.Target{SessionID: clone.SessionID, Cwd: cwd}, Action: "fork", EntryID: list[0].EntryID}); !errors.Is(err, protocol.ErrInvalid) {
 				t.Fatal("accepted another thread's locator", err)
 			}
+			t.Run("occupied", func(t *testing.T) {
+				reader := runtime.New(runtime.Config{Dir: t.TempDir(), Preferred: kind}, &rpc.Driver{Kind: kind, Bin: driver.Bin, Env: driver.Env})
+				defer reader.Shutdown()
+				details, err := host.SessionDetails(ctx, parent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sourceID := driver.ArchiveID(details.(capri.Details).ConversationID)
+				if _, err := reader.ResumeSession(ctx, sourceID, cwd); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := reader.ResumeSession(ctx, sourceID, cwd, map[string]any{"capriRetryWriter": true}); !errors.Is(err, protocol.ErrSessionInUse) {
+					t.Fatal("retry missed writer conflict", err)
+				}
+				req := capri.BranchRequest{RuntimeID: kind, Target: capri.Target{SessionID: sourceID, Cwd: cwd}, Action: "list"}
+				if _, err := reader.Branch(ctx, req); !errors.Is(err, protocol.ErrSessionInUse) {
+					t.Fatal("expected a writer conflict", err)
+				}
+				req.Action = "clone"
+				child, err := reader.Branch(ctx, req)
+				if err != nil || child.SessionID == sourceID || child.SessionID == "" {
+					t.Fatal("clone occupied session", child, err)
+				}
+				req.Action, req.SessionID = "list", child.SessionID
+				history, err := reader.Branch(ctx, req)
+				if err != nil || len(history.Messages) != 2 || history.Messages[1].Text != "parent-two" {
+					t.Fatal("open cloned history", history, err)
+				}
+				req.SessionID = sourceID
+				if _, err := reader.Branch(ctx, req); !errors.Is(err, protocol.ErrSessionInUse) {
+					t.Fatal("source ownership changed", err)
+				}
+			})
 			restart()
 			details, err := host.SessionDetails(ctx, parent)
 			if err != nil {

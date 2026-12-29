@@ -56,6 +56,9 @@ func (driver *Driver) Branch(ctx context.Context, source protocol.HistorySource,
 	}
 	p, err := driver.branchPeer(source)
 	if err != nil {
+		if action == capri.BranchActionClone && source.NativeID != "" && source.ID == driver.ArchiveID(source.NativeID) {
+			return driver.cloneArchive(ctx, source)
+		}
 		return out, err
 	}
 	var points []branchPoint
@@ -92,10 +95,39 @@ func (driver *Driver) Branch(ctx context.Context, source protocol.HistorySource,
 		return out, protocol.ErrInvalid
 	}
 	if driver.Kind == "codex" {
+		driver.start.Lock()
+		defer driver.start.Unlock()
 		out.Session, err = p.forkCodex(ctx, turns, selected)
 	} else {
 		out.Session, err = p.forkDSH(ctx, action, selected.ID)
 	}
+	return out, err
+}
+
+// Borrow only the RPC connection. The source stays detached throughout the
+// native fork, and the child is the only session opened for writing.
+func (driver *Driver) cloneArchive(ctx context.Context, source protocol.HistorySource) (protocol.BranchResult, error) {
+	var out protocol.BranchResult
+	err := driver.withCatalog(ctx, func(client *stdio.Client) error {
+		if driver.peers[source.NativeID] != nil {
+			return protocol.ErrConflict
+		}
+		p := &peer{driver: driver, client: client, id: source.NativeID, cwd: source.Cwd}
+		var err error
+		switch driver.Kind {
+		case "codex":
+			_, turns, readErr := p.codexBranchPoints(ctx, false)
+			if readErr != nil {
+				return readErr
+			}
+			out.Session, err = p.forkCodex(ctx, turns, branchPoint{})
+		case "dsh":
+			out.Session, err = p.forkDSH(ctx, capri.BranchActionClone, "")
+		default:
+			return protocol.ErrUnsupported
+		}
+		return err
+	})
 	return out, err
 }
 

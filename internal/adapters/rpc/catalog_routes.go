@@ -31,7 +31,9 @@ func (driver *Driver) catalogAction(name, grant string, idle bool, handler catal
 		}
 		result, err := handler(connection, ctx, body)
 		if rejection, ok := err.(*stdio.Rejection); ok {
-			err = &stdio.Rejection{Code: rejection.Code, Message: stdio.RedactText(rejection.Message)}
+			redacted := *rejection
+			redacted.Message = stdio.RedactText(rejection.Message)
+			err = &redacted
 		}
 		driver.mu.RLock()
 		defer driver.mu.RUnlock()

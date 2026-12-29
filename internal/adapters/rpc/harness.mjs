@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { activity, watchActivity } from './harness_activity.mjs'
 import { watchAssistant } from './harness_stream.mjs'
 import { commands, skills, commandInput, runCommand, watchCommands, modelInfo } from './harness_commands.mjs'
-import { branch } from './harness_branch.mjs'
+import { branch, cloneArchive } from './harness_branch.mjs'
 import { catalog } from './harness_catalog.mjs'
 import { runShell } from './harness_tools.mjs'
 import { manage } from './harness_management.mjs'
@@ -238,6 +238,7 @@ async function dispatch(ctx, method, params, input, active, send, steer, activat
     return { sessionId, archived: registry.archivedSessionIds.includes(sessionId) }
   }
   const agent = ctx.agents.get(params.sessionId)
+  if (!agent && method === '_capri/branch' && params.action === 'clone') return cloneArchive(ctx, params)
   if (!agent || agent.session.header.origin === 'subagent') throw new Error('会话不可用')
   if (method === '_capri/steer' || method === '_capri/clearQueue') return steer(agent, method, params)
   if (method === '_capri/branch') return branch(ctx, agent, params)

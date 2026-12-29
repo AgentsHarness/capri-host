@@ -14,6 +14,29 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+// Only a rejection for this conversation can establish that another writer
+// owns it. A busy turn or a transport failure says nothing about ownership.
+func (connection *peer) acpSessionError(err error) error {
+	var rejection *stdio.Rejection
+	if connection.id != "" && errors.As(err, &rejection) {
+		switch connection.driver.Kind {
+		case "dsh":
+			if rejection.Message == "session "+strconv.Quote(connection.id)+" is already owned by an active write handle" {
+				return protocol.ErrSessionInUse
+			}
+		case "agy":
+			if rejection.Message == "conversation "+connection.id+": leased by another host" ||
+				rejection.Message == "conversation lease lost to another host" {
+				return protocol.ErrSessionInUse
+			}
+		}
+	}
+	if connection.driver.Kind == "agy" {
+		return agyError(err)
+	}
+	return err
+}
+
 func (connection *peer) openACP(ctx context.Context, record protocol.OpenOptions) error {
 	agentPreset := record.AgentPreset
 	params := object{"cwd": record.Cwd, "mcpServers": []any{}}
@@ -32,10 +55,7 @@ func (connection *peer) openACP(ctx context.Context, record protocol.OpenOptions
 	}
 	result, err := call(connection.client, ctx, method, params)
 	if err != nil {
-		if connection.driver.Kind == "agy" {
-			return agyError(err)
-		}
-		return err
+		return connection.acpSessionError(err)
 	}
 	if returned := stdio.Text(result["sessionId"]); method == "session/resume" && returned != "" && returned != connection.id {
 		return protocol.ErrConflict
@@ -503,10 +523,7 @@ func (connection *peer) beginACP(ctx context.Context, turn, method string, param
 		}
 		event := protocol.Event{Type: protocol.Done}
 		if err != nil {
-			if connection.driver.Kind == "agy" {
-				err = agyError(err)
-			}
-			event = protocol.Event{Type: protocol.Failed, Text: err.Error()}
+			event = protocol.FailedTurn(turn, connection.acpSessionError(err))
 		} else if result["stopReason"] == "cancelled" {
 			event.Type = protocol.Cancelled
 		}

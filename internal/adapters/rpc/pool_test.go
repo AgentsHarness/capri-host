@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -513,12 +514,16 @@ func TestNativeRPCResumeAndTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			opts.NativeID = opened.NativeID
+			if _, _, err := driver.Open(ctx, opts, sink); !errors.Is(err, protocol.ErrSessionInUse) {
+				t.Fatalf("duplicate native session: %v", err)
+			}
 			first.Close()
 			if opened.NativeID != "same-native-id" || opened.Model != "alpha" {
 				t.Fatal(opened)
 			}
 			driver.Env = append(driver.Env, "CAPRI_TEST_RPC_RESUME=1")
-			opts.NativeID, opts.Model, opts.Effort = opened.NativeID, opened.Model, opened.Effort
+			opts.Model, opts.Effort = opened.Model, opened.Effort
 			second, restored, err := driver.Open(ctx, opts, sink)
 			if err != nil {
 				t.Fatal(err)

@@ -271,7 +271,7 @@ func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error
 		go func() {
 			result, err := wait(context.Background())
 			if err != nil {
-				connection.sink.Emit(protocol.Event{Type: protocol.Failed, TurnID: prompt.ID, Text: err.Error()})
+				connection.sink.Emit(protocol.FailedTurn(prompt.ID, err))
 			} else if result["disposition"] == "handled" {
 				connection.sink.Emit(protocol.Event{Type: protocol.Done, TurnID: prompt.ID})
 			}

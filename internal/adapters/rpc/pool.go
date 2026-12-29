@@ -272,7 +272,7 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 		exists := driver.peers[record.NativeID] != nil
 		driver.mu.RUnlock()
 		if exists {
-			return nil, protocol.OpenResult{}, errors.New("原生会话已打开")
+			return nil, protocol.OpenResult{}, protocol.ErrSessionInUse
 		}
 	}
 	client, err := driver.connect(ctx)
@@ -328,7 +328,7 @@ func (driver *Driver) Open(ctx context.Context, record protocol.OpenOptions, sin
 	duplicate := driver.peers[connection.id] != nil
 	driver.mu.RUnlock()
 	if duplicate {
-		return nil, protocol.OpenResult{}, errors.New("原生会话已打开")
+		return nil, protocol.OpenResult{}, protocol.ErrSessionInUse
 	}
 	if driver.Kind == "agy" && agyConversationID.MatchString(connection.id) && sink.Emit != nil {
 		connection.startAGYActivity(ctx, record.NativeID != "")

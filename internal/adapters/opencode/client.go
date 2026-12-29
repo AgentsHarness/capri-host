@@ -383,10 +383,14 @@ func (d *Driver) doJSON(ctx context.Context, autoStart bool, method, path string
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := strings.TrimSpace(string(raw))
 		var structured struct {
+			Code    any    `json:"code"`
 			Message string `json:"message"`
 			Error   any    `json:"error"`
 		}
 		if json.Unmarshal(raw, &structured) == nil {
+			if resp.StatusCode == http.StatusConflict && structured.Code == protocol.SessionInUseCode {
+				return protocol.ErrSessionInUse
+			}
 			if structured.Message != "" {
 				msg = structured.Message
 			} else if s, ok := structured.Error.(string); ok && s != "" {

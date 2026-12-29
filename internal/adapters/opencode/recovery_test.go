@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -160,6 +161,22 @@ func TestOpenCodeRecoverBusyAndInteractions(t *testing.T) {
 	}
 }
 
+func TestSessionConflictCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprintf(w, `{"code":%q,"message":"conflict"}`, r.URL.Query().Get("code"))
+	}))
+	defer srv.Close()
+	d := New("", nil)
+	d.BaseURL = srv.URL
+	for code, want := range map[string]error{"session_in_use": protocol.ErrSessionInUse, "busy": protocol.ErrConflict} {
+		err := d.getData(t.Context(), false, "/api/session/ses_test?code="+code, nil)
+		if !errors.Is(mapAPIError(err), want) {
+			t.Errorf("%s: got %v, want %v", code, err, want)
+		}
+	}
+}
+
 func TestOpenCodeOpenModelSnapshot(t *testing.T) {
 	updates := make(chan struct{})
 	var once sync.Once
@@ -198,6 +215,9 @@ func TestOpenCodeOpenModelSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
+	if _, _, err := d.Open(t.Context(), protocol.OpenOptions{ID: "alias", NativeID: "ses_test"}, protocol.Sink{}); !errors.Is(err, protocol.ErrSessionInUse) {
+		t.Fatalf("duplicate session: %v", err)
+	}
 	if !(res.Model == "test/m0" && res.Effort == "v0" && res.WindowSize == 100 || res.Model == "test/m1" && res.Effort == "v1" && res.WindowSize == 200) {
 		t.Fatalf("torn model snapshot: %+v", res)
 	}

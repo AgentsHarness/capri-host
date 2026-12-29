@@ -96,12 +96,19 @@ func (manager *Manager) openBranchSource(ctx context.Context, source protocol.Hi
 	if !found || source.NativeID == "" {
 		return Record{}, protocol.ErrNotFound
 	}
-	if err := current.open(ctx); err != nil {
+	err := current.open(ctx)
+	if err != nil && !errors.Is(err, protocol.ErrSessionInUse) {
 		return Record{}, err
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	if current.peer == nil || current.closed || current.record.source(0) != source {
+	if current.closed || current.record.source(0) != source {
+		return Record{}, protocol.ErrConflict
+	}
+	if err != nil {
+		return current.record, err
+	}
+	if current.peer == nil {
 		return Record{}, protocol.ErrConflict
 	}
 	record := current.record
@@ -141,8 +148,15 @@ func (manager *Manager) Branch(ctx context.Context, req capri.BranchRequest) (ca
 	archive, hasArchive := driver.(protocol.SessionArchive)
 	if hasArchive {
 		parent, err = manager.openBranchSource(deadline, source)
+		// A whole-chat clone can use the durable snapshot while another
+		// client owns the writer. Point selection still needs a live peer.
 		if err != nil {
-			return empty, err
+			if req.Action != capri.BranchActionClone || !errors.Is(err, protocol.ErrSessionInUse) {
+				return empty, err
+			}
+			// Locally created chats can have a different public ID. Address
+			// the detached snapshot by its canonical archive identity.
+			source.ID = archive.ArchiveID(source.NativeID)
 		}
 	}
 	result, err := brancher.Branch(deadline, source, req.Action, req.EntryID)

@@ -7,10 +7,56 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
+
+func TestExplicitSessionInUse(t *testing.T) {
+	for _, raw := range []Object{
+		{"code": "session_in_use"},
+		{"code": float64(-32603), "data": Object{"kind": "session_in_use"}},
+		{"data": Object{"code": "session_in_use"}},
+	} {
+		err := parseRejection(raw)
+		event := protocol.FailedTurn("turn", err).LiveError()
+		if event["code"] != "session_in_use" || Map(event["meta"])["promptId"] != "turn" {
+			t.Fatal(event)
+		}
+	}
+	if errors.Is(parseRejection(Object{"message": "session_in_use"}), protocol.ErrSessionInUse) {
+		t.Fatal("plain text is not an ownership code")
+	}
+}
+
+func TestParseRejection(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		data    any
+		want    string
+	}{
+		{"Internal error", Object{"details": " failed: token=secret ", "stack": "private"}, "failed: token=***"},
+		{"Internal Error", Object{"message": "model unavailable"}, "model unavailable"},
+		{"", Object{"error": Object{"message": "request declined"}}, "request declined"},
+		{"Internal error", "connect https://user:pass@example.org/api?secret=123", "connect https://example.org/api"},
+		{"Internal error", Object{"details": "  ", "stack": "private"}, "Internal error"},
+		{"Internal error", Object{"details": Object{"token": "secret"}}, "Internal error"},
+		{"Internal error", strings.Repeat("错", 2001), strings.Repeat("错", 2000)},
+		{"model unavailable", Object{"details": "private"}, "model unavailable"},
+		{"", nil, "Agent 拒绝了请求"},
+	} {
+		err := parseRejection(Object{"code": float64(-32603), "message": tc.message, "data": tc.data})
+		if err.Code != -32603 || err.Error() != tc.want {
+			t.Errorf("got (%d, %q), want (-32603, %q)", err.Code, err, tc.want)
+		}
+	}
+	if err := parseRejection("plain rejection"); err.Code != 0 || err.Error() != "plain rejection" {
+		t.Fatal(err)
+	}
+}
 
 func TestCloseWithInheritedStdout(t *testing.T) {
 	const testArg = "-test.run=^TestCloseWithInheritedStdout$"

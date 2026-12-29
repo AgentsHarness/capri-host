@@ -47,6 +47,9 @@ func (p *peer) Compact(ctx context.Context, instructions string) (object, error)
 // too small, already compacted, invalid instructions). Classify those as 4xx so
 // the HTTP layer never reports a live agent refusal as 502 Bad Gateway.
 func mapPiCompactRejection(rejected *stdio.Rejection) error {
+	if errors.Is(rejected, protocol.ErrSessionInUse) {
+		return protocol.ErrSessionInUse
+	}
 	msg := stdio.RedactText(rejected.Message)
 	lower := strings.ToLower(msg)
 	switch {

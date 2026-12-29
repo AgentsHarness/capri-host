@@ -557,6 +557,15 @@ func (manager *Manager) restoreSession(ctx context.Context, id, cwd string, resu
 	}
 	result, err := load(ctx, id, cwd, meta...)
 	if err == nil && result != nil {
+		// Normal resume only reads history. An explicit retry must check the
+		// writer even when the runtime defers its model and mode requests.
+		if resume && owner.current != nil && len(meta) > 0 && meta[0]["capriRetryWriter"] == true {
+			_, release, err := owner.acquire(ctx)
+			if err != nil {
+				return nil, err
+			}
+			release()
+		}
 		result["runtimeId"] = owner.driver.Info().ID
 	}
 	return result, err

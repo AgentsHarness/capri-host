@@ -519,6 +519,17 @@ func TestSilentTransportFailureStillSurfaced(t *testing.T) {
 	}
 }
 
+func TestPromptOwnershipRejection(t *testing.T) {
+	b, _ := metaReadyBridge(t)
+	sub, unsub := b.Subscribe()
+	defer unsub()
+	b.reportPromptFailure("s1", &RPCError{Kind: "session_in_use", Code: -32603, Msg: "Internal error"})
+	ev, ok := firstEvent(sub, kError)
+	if !ok || ev[kSessionID] != "s1" || ev["code"] != "session_in_use" || ev["source"] != "agent" {
+		t.Fatal(ev)
+	}
+}
+
 // agent 自己回了错误（进程活着、拒绝了回合）时，即便回合正在输出也必须上
 // 事件流——那是真失败。走完整 PromptWithOpts 路径验证接线。
 func TestAgentRejectedPromptAlwaysSurfaced(t *testing.T) {
