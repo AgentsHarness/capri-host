@@ -17,10 +17,11 @@ import (
 )
 
 type Server struct {
-	cfg     config.Config
-	bridge  coreAPI
-	handler http.Handler
-	http    *http.Server
+	cfg       config.Config
+	runtimeMu sync.Mutex // order runtime saves and their in-memory application
+	bridge    coreAPI
+	handler   http.Handler
+	http      *http.Server
 	// promptFn runs a turn when injected (tests only; signature unchanged).
 	// When nil, handlePrompt uses bridge.PromptWithOpts — the default path —
 	// so the optional messageId/meta fields ride the session/prompt params.
@@ -190,13 +191,10 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			// (hostId, seq) 与 hub 中继推回的同源事件去重（双连接时
 			// 本地 SSE 与 /ws/fe 各来一份）。不改 bridge 共享 map ——
 			// hub-client 与 SSE 订阅同一事件，改 map 会污染上传路径。
-			// 与 Hub 上行对齐：去掉大体积 fullUpdate，
-			// 避免撑爆 SSE 帧与 Subscribe 缓冲导致 Broadcast drop。
 			out := make(map[string]any, len(ev)+1)
 			for k, v := range ev {
 				out[k] = v
 			}
-			delete(out, "fullUpdate")
 			out["hostId"] = hello.HostID
 			b, err := json.Marshal(out)
 			if err != nil {

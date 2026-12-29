@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"path/filepath"
 
 	"github.com/AgentsHarness/capri-host/internal/gitinfo"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -47,6 +46,38 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, capri.SessionStateResponse{OK: true, Session: st.Snapshot()})
+}
+
+type sessionPlanReader interface {
+	SessionPlan(context.Context, string, string) (string, error)
+}
+
+func (s *Server) handleSessionPlan(w http.ResponseWriter, r *http.Request) {
+	var body capri.SessionPlanRequest
+	if err := readJSON(r, &body); err != nil {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
+	}
+	if body.SessionID == "" || body.Cwd == "" {
+		writeProtocolError(w, protocol.ErrInvalid)
+		return
+	}
+	var content string
+	switch reader := s.bridge.(type) {
+	case sessionPlanReader:
+		var err error
+		content, err = reader.SessionPlan(r.Context(), body.SessionID, body.Cwd)
+		if err != nil {
+			writeAgentError(w, capri.SessionPlanPath, err)
+			return
+		}
+	case protocol.PlanReader:
+		content, _ = reader.SessionPlan(body.SessionID, body.Cwd)
+	default:
+		writeProtocolError(w, protocol.ErrUnsupported)
+		return
+	}
+	writeJSON(w, http.StatusOK, capri.SessionPlanResponse{OK: true, Content: content})
 }
 
 // handleSessionUpdates fetches a session's stored updates (message history)
@@ -259,7 +290,7 @@ func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {
 }
 
 func matchesCwd(state *capri.SessionState, cwd string) bool {
-	return state != nil && (cwd == "" || filepath.Clean(cwd) == filepath.Clean(state.Cwd))
+	return state != nil && (cwd == "" || protocol.SameWorkspace(cwd, state.Cwd))
 }
 
 func (s *Server) handleSessionSummariesWorkspaceList(w http.ResponseWriter, r *http.Request) {

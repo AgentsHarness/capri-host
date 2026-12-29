@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
@@ -19,7 +20,8 @@ const RuntimeID = "opencode"
 
 // Driver connects Capri directly to OpenCode V2's native HTTP + SSE API.
 type Driver struct {
-	Bin        string
+	Bin string
+	stdio.LaunchPath
 	Env        []string
 	BaseURL    string // Optional explicit server URL (tests / overrides).
 	Password   string // Optional Basic auth password paired with BaseURL.
@@ -58,6 +60,10 @@ func New(bin string, env []string) *Driver {
 	}
 }
 
+func (d *Driver) Executable() string {
+	return d.PathOr(d.Bin)
+}
+
 func (d *Driver) Info() capri.RuntimeInfo {
 	caps := map[string]bool{
 		// Core & media
@@ -76,8 +82,7 @@ func (d *Driver) Info() capri.RuntimeInfo {
 		capri.AgentPresets:      true,
 		capri.AgentPresetSwitch: true,
 		// Interactions
-		capri.ClientResponseCap:    true,
-		capri.InteractiveQuestions: true,
+		capri.ClientResponseCap: true,
 		// Queue & steer
 		capri.FollowUp:       true,
 		capri.HostQueue:      true,
@@ -111,11 +116,13 @@ func (d *Driver) Info() capri.RuntimeInfo {
 		// Activity & subagents
 		capri.TaskList:           true,
 		capri.TaskOutput:         true,
+		capri.LiveTaskCensus:     true,
 		capri.TaskKill:           true,
 		capri.TerminalBackground: true,
 		capri.SubagentList:       true,
 		capri.SubagentCancel:     true,
 		capri.SubagentMessage:    true,
+		capri.SubagentReuse:      true,
 		// Extensions
 		capri.CatalogMcp:               true,
 		capri.CatalogMcpManage:         true,

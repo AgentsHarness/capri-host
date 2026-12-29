@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
@@ -58,6 +59,31 @@ func (manager *Manager) previewSnapshot(driver protocol.Driver) (previewSnapshot
 		}
 	}
 	return previewSnapshot{Schema: previewSchemaVersion, Source: key}, path
+}
+
+func (manager *Manager) resolveModelDisplayName(driver protocol.Driver, modelID string) string {
+	if modelID == "" {
+		return ""
+	}
+	if driver != nil {
+		if data, _ := manager.previewSnapshot(driver); len(data.Models) > 0 {
+			for _, m := range data.Models {
+				if m.ModelID == modelID && strings.TrimSpace(m.Name) != "" {
+					return strings.TrimSpace(m.Name)
+				}
+			}
+		}
+	}
+	var tuple []string
+	if strings.HasPrefix(modelID, "[") && json.Unmarshal([]byte(modelID), &tuple) == nil && len(tuple) == 2 {
+		if model := strings.TrimSpace(tuple[1]); model != "" {
+			return model
+		}
+		if provider := strings.TrimSpace(tuple[0]); provider != "" {
+			return provider
+		}
+	}
+	return ""
 }
 
 func (manager *Manager) rememberPreview(driver protocol.Driver, models *capri.ModelCatalog, modes *capri.RuntimeModes) {

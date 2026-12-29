@@ -245,6 +245,7 @@ type Metrics struct {
 	EstimatedByModel            map[string]bool
 	MissingCost                 map[string]bool
 	Incomplete                  bool
+	ReasoningOmitted            bool
 }
 
 type NativeStats interface {

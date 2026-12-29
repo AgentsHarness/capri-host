@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
 // The initial rollout uses the thread ID. After a revert the filename is
@@ -113,7 +114,7 @@ func (t *codexThread) readHead(ctx context.Context, home, rollout string) bool {
 			default:
 				return io.EOF
 			}
-			t.cwd = stdio.Text(p["cwd"])
+			t.cwd = protocol.NormalizePath(stdio.Text(p["cwd"]))
 			t.created = t.updated
 			if stamp, err := time.Parse(time.RFC3339Nano, stdio.Text(p["timestamp"])); err == nil {
 				t.created = stamp.UnixMilli()

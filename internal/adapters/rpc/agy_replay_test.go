@@ -245,7 +245,7 @@ func TestAGYLocalReplayAndEditPatch(t *testing.T) {
 		t.Fatalf("waiting question reported a finished turn: %+v", end)
 	}
 	waiting := stdio.Map(stdio.Map(rows[8]["params"])["update"])
-	if waiting["status"] != "waiting" || stdio.Map(waiting["args"])["questions"] == nil {
+	if waiting["status"] != "waiting" || waiting["toolFormat"] != "question.draft.v1" || stdio.Map(waiting["args"])["questions"] == nil {
 		t.Fatalf("lost waiting question: %+v", waiting)
 	}
 }

@@ -24,6 +24,7 @@ type session struct {
 	mu              sync.Mutex
 	manager         *Manager
 	driver          protocol.Driver
+	kind            string // immutable owner for registry filtering, even during record replacement
 	record          Record
 	indexPending    bool // validated native child whose first index write failed
 	nativeHistory   protocol.NativeHistory
@@ -85,9 +86,9 @@ func (manager *Manager) newSession(record Record) *session {
 }
 
 func (manager *Manager) sessionFor(registry *driverRegistry, record Record) *session {
-	driver := registry.drivers[record.Runtime]
+	driver := registry.all[record.Runtime]
 	native, _ := driver.(protocol.NativeHistory)
-	current := &session{manager: manager, driver: driver, taskRegistry: registry.taskRegistries[record.Runtime], record: record, nativeHistory: native,
+	current := &session{manager: manager, driver: driver, kind: record.Runtime, taskRegistry: registry.taskRegistries[record.Runtime], record: record, nativeHistory: native,
 		op: make(operationLock, 1), hosted: registry.hostQueues[record.Runtime]}
 	if _, ok := driver.(protocol.SessionArchive); ok && !record.NativeReplay {
 		_, err := os.Lstat(current.path(".jsonl"))
@@ -375,7 +376,7 @@ func (current *session) publishInput(prompt protocol.Prompt, stamp int64) {
 		} else if text, _ := block["text"].(string); !steer && text != "" {
 			meta, _ := block["_meta"].(map[string]any)
 			_, shell := meta["bash_command"].(string)
-			current.publish(capri.Event{"type": "user_chunk", "text": text, "streamStartMs": current.started, "isShell": shell, "meta": map[string]any{"promptId": prompt.ID}})
+			current.publish(capri.Event{"type": "user_chunk", "text": text, "streamStartMs": current.started, "isShell": shell, "promptId": prompt.ID, "meta": map[string]any{"promptId": prompt.ID}})
 		}
 	}
 }
@@ -417,17 +418,18 @@ func (current *session) completeTurn(event protocol.Event) {
 	if message != "" {
 		update["agent_result"] = message
 		failure := event.LiveError()
+		failure["promptId"] = id
 		failure["meta"] = meta
 		current.publish(failure)
 	}
 	current.appendUpdate(update, now.UnixMilli())
-	completed := capri.Event{"type": "turn_completed", "update": update, "meta": meta, "stopReason": reason}
+	completed := capri.TurnCompletedEventPayload{PromptID: id, Update: update, Meta: meta, StopReason: reason}
 	if event.Type == protocol.Done && event.PredictionTurnID != "" {
 		current.predictionTurn = event.PredictionTurnID
-		completed["predictionTurnId"] = event.PredictionTurnID
+		completed.PredictionTurnID = event.PredictionTurnID
 	}
-	current.publish(completed)
-	current.publish(capri.Event{"type": "done", "stopReason": reason, "meta": meta})
+	current.publish(completed.Event())
+	current.publish(capri.DoneEventPayload{PromptID: id, StopReason: reason, Meta: meta}.Event())
 	current.active = nil
 	current.drainedInputs = nil
 	current.endReplay()
@@ -472,13 +474,11 @@ func (current *session) usageLocked(event protocol.Event) {
 		update["usage"], update["modelId"] = event.Usage, cmp.Or(event.Model, current.record.Model)
 	}
 	current.appendUpdate(update, time.Now().UnixMilli())
-	live := capri.Event{"type": "usage", "usage": event.Usage}
+	live := capri.UsageEvent(current.record.Context)
 	if event.Usage != nil {
+		live["usage"] = event.Usage
 		live["usageSeq"] = current.usageSeq
 		live["modelId"] = update["modelId"]
-	}
-	if window := current.record.Context; window != nil {
-		live["used"], live["size"] = window.Used, window.Size
 	}
 	current.publish(live)
 }
@@ -599,7 +599,7 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 				window.Used = current.record.Context.Used
 			}
 			current.record.Context = &window
-			current.publish(capri.Event{"type": "usage", "used": window.Used, "size": window.Size})
+			current.publish(capri.UsageEvent(&window))
 		}
 		return
 	}
@@ -641,7 +641,13 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		current.streamType = event.Type
 		current.streamThought = event.Thought
 		current.stream.WriteString(event.Text)
-		live := capri.Event{"type": string(event.Type), "text": event.Text, "streamStartMs": current.started}
+		var live capri.Event
+		if event.Type == protocol.Thought {
+			live = capri.ThoughtEvent(event.Text)
+		} else {
+			live = capri.ChunkEvent(event.Text)
+		}
+		live["streamStartMs"] = current.started
 		event.Thought.Attach(live)
 		current.publish(live)
 		current.observeGenRate(event, current.lastActionAt)
@@ -658,10 +664,6 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 	case protocol.ToolCall, protocol.ToolUpdate:
 		current.lastAction, current.lastActionAt = string(event.Type), time.Now().UnixMilli()
 		current.flush()
-		key := "toolCall"
-		if event.Type == protocol.ToolUpdate {
-			key = "toolCallUpdate"
-		}
 		if event.Tool == nil {
 			return
 		}
@@ -677,7 +679,11 @@ func (current *session) receive(generation uint64, event protocol.Event) {
 		} else {
 			current.appendUpdate(update, time.Now().UnixMilli())
 		}
-		current.publish(capri.Event{"type": string(event.Type), key: update})
+		if event.Type == protocol.ToolUpdate {
+			current.publish(capri.ToolCallUpdateEvent(update))
+		} else {
+			current.publish(capri.ToolCallEvent(update))
+		}
 	case protocol.SteerDrained, protocol.FollowUpDrained:
 		current.drain(event)
 	case protocol.Dequeue:
@@ -730,7 +736,7 @@ func (current *session) startLocked(ctx context.Context, prompt protocol.Prompt)
 	}
 	peer := current.peer
 	if peer == nil {
-		current.publish(capri.Event{"type": "error", "source": "agent", "message": "Agent 进程已退出", "meta": map[string]any{"promptId": prompt.ID}})
+		current.publish(protocol.Event{Type: protocol.Failed, TurnID: prompt.ID, Text: "Agent 进程已退出"}.LiveError())
 		current.mu.Unlock()
 		return errors.New("进程已退出")
 	}

@@ -97,6 +97,37 @@ func TestRefreshActivatesOnceAndKeepsResidentSession(t *testing.T) {
 	}
 }
 
+func TestRuntimeSwitchPreservesSessionsAndBlocksDispatch(t *testing.T) {
+	dir := t.TempDir()
+	driver := &testDriver{kind: "pi"}
+	m := newTestManager(dir, driver, &testDriver{kind: "example"})
+	defer m.Shutdown()
+	id := createForTest(t, m, "pi", dir)
+	if m.RuntimeBusy("pi") {
+		t.Fatal("idle peer reported as busy")
+	}
+	m.ConfigureRuntimes("pi", nil, map[string]bool{"pi": false})
+	m.RefreshRuntimes()
+	status := m.Snapshot()
+	if status.DefaultRuntimeID != "example" || len(status.Roster) != 0 || m.HasSession(id) || !m.RuntimeInstalled()["pi"] {
+		t.Fatal(status)
+	}
+	if rows, _, _, err := m.ListSessions(t.Context()); err != nil || len(rows) != 0 {
+		t.Fatalf("disabled session listed: %v, %v", rows, err)
+	}
+	if _, err := m.CreateSession(t.Context(), capri.SessionConfig{RuntimeID: "pi", Cwd: dir}); err == nil {
+		t.Fatal("disabled agent accepted a session")
+	}
+	m.ConfigureRuntimes("pi", nil, map[string]bool{"pi": true})
+	if m.Snapshot().DefaultRuntimeID != "pi" || !m.HasSession(id) {
+		t.Fatal("did not restore preferred runtime and session")
+	}
+	sendForTest(t, m, id, "turn")
+	if !m.RuntimeBusy("pi") || m.RuntimeBusy("example") {
+		t.Fatal("active turn must only block its own runtime")
+	}
+}
+
 func TestAutomaticSelectionFollowsCatalogOrder(t *testing.T) {
 	for _, tc := range []struct {
 		first, second, preferred, want string

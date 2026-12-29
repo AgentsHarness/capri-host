@@ -15,6 +15,7 @@ struct ConfigFile: Codable, Equatable {
     var piSessionsDir: String?
     var piApprovalExtension: String?
     var defaultRuntime: String?
+    var runtimeEnabled: [String: Bool]?
     var agyBin: String?
     var codexBin: String?
     var dshBin: String?
@@ -53,6 +54,7 @@ struct ConfigFile: Codable, Equatable {
         case piSessionsDir = "pi_sessions_dir"
         case piApprovalExtension = "pi_approval_extension"
         case defaultRuntime = "default_runtime"
+        case runtimeEnabled = "runtime_enabled"
         case agyBin = "agy_bin"
         case codexBin = "codex_bin"
         case dshBin = "dsh_bin"

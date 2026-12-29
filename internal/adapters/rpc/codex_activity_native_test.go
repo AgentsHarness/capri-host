@@ -183,7 +183,7 @@ func TestNativeCodexBackgroundTerminal(t *testing.T) {
 			t.Fatal(f.ctx.Err())
 		}
 	}
-	change := capri.ArchiveChange{Target: f.target, RuntimeID: "codex", Action: capri.ArchiveSession}
+	change := capri.ArchiveChange{SessionID: f.target.SessionID, Cwd: f.target.Cwd, RuntimeID: "codex", Action: capri.ArchiveSession}
 	if _, err := f.host.ChangeArchive(f.ctx, change); !errors.Is(err, protocol.ErrBusy) {
 		t.Fatalf("live terminal should hold the idle parent open: %v", err)
 	}

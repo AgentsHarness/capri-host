@@ -18,8 +18,9 @@ import (
 type object = map[string]any
 
 type Driver struct {
-	Kind        string
-	Bin         string
+	Kind string
+	Bin  string
+	stdio.LaunchPath
 	Env         []string
 	startDir    string
 	start       sync.Mutex
@@ -69,6 +70,10 @@ type peer struct {
 	dshBudget     *dshTurnBudget
 }
 
+func (driver *Driver) Executable() string {
+	return driver.PathOr(driver.Bin)
+}
+
 func (driver *Driver) Info() capri.RuntimeInfo {
 	caps := map[string]bool{
 		capri.ModelPreview: true, capri.ModelPreference: true, capri.SessionModes: true,
@@ -86,8 +91,10 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		caps[capri.Commands] = true
 		caps[capri.TaskList] = true
 		caps[capri.TaskOutput] = true
+		caps[capri.LiveTaskCensus] = true
 		caps[capri.TaskProbe] = true
 		caps[capri.SubagentList] = true
+		caps[capri.SubagentReuse] = true
 		// ACP exposes session/fork through session cursors. The branch adapter
 		// loads those cursors from the native session before forking.
 		caps[capri.Fork] = true
@@ -113,7 +120,7 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		return capri.RuntimeInfo{ID: driver.Kind, Name: "Antigravity CLI", Available: driver.Bin != "", Capabilities: caps}
 	}
 	for _, key := range []string{
-		capri.SessionStats, capri.SessionUsage, capri.InteractiveQuestions,
+		capri.SessionStats, capri.SessionUsage, capri.LiveTaskCensus,
 		capri.Compact, capri.CompactNoArgs, capri.Shell, capri.NativeHistorySearch, capri.NativeArchive,
 		capri.Clone, capri.Fork, capri.ForkIncludesTurn, capri.Steer, capri.QueueInterject,
 	} {
@@ -136,7 +143,7 @@ func (driver *Driver) Info() capri.RuntimeInfo {
 		caps[capri.InputPrediction] = true
 		caps[capri.SkillBlockInput] = true
 		caps[capri.DeferModelPreview] = true
-		for _, key := range []string{capri.TaskList, capri.TaskKill, capri.TaskOutput, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage} {
+		for _, key := range []string{capri.TaskList, capri.TaskKill, capri.TaskOutput, capri.TaskOutputLiveOnly, capri.SubagentList, capri.SubagentCancel, capri.SubagentMessage, capri.SubagentReuse} {
 			caps[key] = true
 		}
 	}
@@ -203,11 +210,11 @@ func (driver *Driver) connect(ctx context.Context) (*stdio.Client, error) {
 	return client, nil
 }
 
-func (driver *Driver) codexClientInfo(ctx context.Context, home string) object {
+func (driver *Driver) codexClientInfo(ctx context.Context, home, bin string) object {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	env := stdio.WithBinPath(driver.Bin, driver.Env)
-	output, _ := stdio.RunCommand(ctx, driver.Bin, env, home, "--version")
+	env := stdio.WithBinPath(bin, driver.Env)
+	output, _ := stdio.RunCommand(ctx, bin, env, home, "--version")
 	version := ""
 	fields := strings.Fields(stdio.Text(output))
 	if len(fields) >= 2 && (fields[0] == "codex-cli" || fields[0] == "codex") {
@@ -217,6 +224,7 @@ func (driver *Driver) codexClientInfo(ctx context.Context, home string) object {
 }
 
 func (driver *Driver) spawnInitialized(ctx context.Context, receive func(*stdio.Client, object), extra ...string) (*stdio.Client, object, error) {
+	bin := driver.Executable()
 	dir := driver.startDir
 	if dir == "" {
 		home, err := os.UserHomeDir()
@@ -236,14 +244,14 @@ func (driver *Driver) spawnInitialized(ctx context.Context, receive func(*stdio.
 	} else if driver.Kind == "codex" {
 		args = []string{"app-server"}
 		initialize = object{
-			"clientInfo":   driver.codexClientInfo(ctx, dir),
+			"clientInfo":   driver.codexClientInfo(ctx, dir, bin),
 			"capabilities": object{"experimentalApi": true},
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	client, err := stdio.Spawn(driver.Bin, dir, driver.Env, args, receive)
+	client, err := stdio.Spawn(bin, dir, driver.Env, args, receive)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -471,8 +479,7 @@ func (connection *peer) Start(ctx context.Context, prompt protocol.Prompt) error
 		}
 		if connection.driver.Kind == "codex" {
 			// Native command executions publish the same item and turn events as a prompt.
-			_, err := call(connection.client, ctx, "thread/shellCommand", object{"threadId": connection.id, "command": command})
-			return err
+			return connection.startCodexTurn(ctx, "thread/shellCommand", object{"threadId": connection.id, "command": command})
 		}
 		return connection.beginACP(ctx, prompt.ID, "_capri/shell", object{"command": command})
 	}

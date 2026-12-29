@@ -12,16 +12,53 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
+// codexRelPath resolves target relative to base, falling back to symlink and
+// canonical-case resolution when either side uses symlinks, junctions, or
+// differing case on Windows.
+func codexRelPath(base, target string) (string, error) {
+	rel, err := filepath.Rel(base, target)
+	if err == nil && filepath.IsLocal(rel) {
+		return rel, nil
+	}
+	resolvedBase := base
+	if b, e := filepath.EvalSymlinks(base); e == nil {
+		resolvedBase = b
+	}
+	resolvedDir := filepath.Dir(target)
+	if d, e := filepath.EvalSymlinks(resolvedDir); e == nil {
+		resolvedDir = d
+	}
+	return filepath.Rel(resolvedBase, filepath.Join(resolvedDir, filepath.Base(target)))
+}
+
+// cleanCodexRolloutPath strips Windows verbatim prefixes (\\?\, \\?\UNC\)
+// emitted by Rust std::fs::canonicalize while still rejecting uncleaned paths
+// or traversal segments.
+func cleanCodexRolloutPath(raw string) (string, bool) {
+	if raw == "" || strings.ContainsRune(raw, 0) {
+		return "", false
+	}
+	stripped := filepath.FromSlash(protocol.StripWindowsVerbatim(raw))
+	if !filepath.IsAbs(stripped) || filepath.Clean(stripped) != stripped {
+		return "", false
+	}
+	return protocol.NormalizePath(stripped), true
+}
+
 // Open only a native, local rollout. Codex compresses old JSONL logs in
 // place, retaining the original path in the thread index.
 func codexRollout(thread object) (io.Reader, func(), error) {
-	home, path, id := stdio.Text(thread["archiveHome"]), stdio.Text(thread["path"]), stdio.Text(thread["id"])
-	if id == "" || !filepath.IsAbs(home) || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+	home := protocol.NormalizePath(stdio.Text(thread["archiveHome"]))
+	path, ok := cleanCodexRolloutPath(stdio.Text(thread["path"]))
+	id := stdio.Text(thread["id"])
+	if id == "" || !filepath.IsAbs(home) || !ok {
 		return nil, nil, protocol.ErrInvalid
 	}
 	folder := "sessions"
-	if thread["historyBase"] == true && filepath.Dir(path) == filepath.Join(home, "archived_sessions") {
-		folder = "archived_sessions"
+	if thread["historyBase"] == true {
+		if archivedRel, err := codexRelPath(filepath.Join(home, "archived_sessions"), path); err == nil && filepath.IsLocal(archivedRel) {
+			folder = "archived_sessions"
+		}
 	}
 	suffix := "-" + id
 	if rollout := stdio.Text(thread["rolloutID"]); rollout != "" && rollout != id {
@@ -30,14 +67,7 @@ func codexRollout(thread object) (io.Reader, func(), error) {
 		// Rewind creates a new immutable rollout for the same logical thread.
 		suffix += "_" + rollout
 	}
-	rel, err := filepath.Rel(filepath.Join(home, folder), path)
-	// The CLI may have recorded either spelling of a symlinked home, e.g.
-	// /var and /private/var. Keep file access confined to the opened root.
-	if err == nil && !filepath.IsLocal(rel) {
-		if dir, e := filepath.EvalSymlinks(filepath.Dir(path)); e == nil {
-			rel, err = filepath.Rel(filepath.Join(home, folder), filepath.Join(dir, filepath.Base(path)))
-		}
-	}
+	rel, err := codexRelPath(filepath.Join(home, folder), path)
 	if err != nil || !filepath.IsLocal(rel) ||
 		!strings.HasPrefix(filepath.Base(rel), "rollout-") || !strings.HasSuffix(filepath.Base(rel), suffix+".jsonl") {
 		return nil, nil, protocol.ErrInvalid

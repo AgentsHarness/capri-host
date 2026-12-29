@@ -140,7 +140,7 @@ func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any
 		rows = manager.list("")
 		single = single && len(rows) == 0
 	} else {
-		sessions := manager.all()
+		sessions := manager.sessionsFor(registry)
 		rows = recentSessionRows(sessions, *limit)
 		single = single && len(sessions) == 0
 	}
@@ -148,6 +148,16 @@ func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any
 	payload := map[string]any{}
 	var recent []any
 	all := map[string]any{}
+	allKeys := map[string]string{}
+	canonicalCwd := func(raw string) string {
+		norm := protocol.NormalizePath(raw)
+		key := protocol.WorkspaceKey(norm)
+		if existing, ok := allKeys[key]; ok {
+			return existing
+		}
+		allKeys[key] = norm
+		return norm
+	}
 	for _, store := range registry.stores {
 		catalog, ok := store.(workspaceCatalog)
 		if !ok {
@@ -187,16 +197,18 @@ func (manager *Manager) WorkspaceSummaries(ctx context.Context, limit *int) (any
 		groups, _ := data["all_sessions"].(map[string]any)
 		for cwd, group := range groups {
 			items, _ := group.([]any)
-			existing, _ := all[cwd].([]any)
-			all[cwd] = appendCatalogRows(existing, items, kind)
+			target := canonicalCwd(cwd)
+			existing, _ := all[target].([]any)
+			all[target] = appendCatalogRows(existing, items, kind)
 		}
 	}
 	// A single catalog retains its original ordering, metadata and envelope.
 	var result any = recent
 	if limit == nil {
 		for _, row := range rows {
-			group, _ := all[row.Cwd].([]any)
-			all[row.Cwd] = append(group, summary(row))
+			target := canonicalCwd(row.Cwd)
+			group, _ := all[target].([]any)
+			all[target] = append(group, summary(row))
 		}
 		payload["all_sessions"] = all
 		result = payload

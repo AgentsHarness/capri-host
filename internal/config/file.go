@@ -21,22 +21,23 @@ const (
 // File 是 ~/.capri-host/config.json 的磁盘形状。环境变量仍然覆盖这里的字段。
 // 带 json 标签的 app 专用项 host 的 Load() 会读到但忽略。
 type File struct {
-	Bind                string `json:"bind,omitempty"`
-	Port                int    `json:"port,omitempty"`
-	HostID              string `json:"host_id,omitempty"`
-	HostName            string `json:"host_name,omitempty"`
-	HubURL              string `json:"hub_url,omitempty"`
-	HubPairCode         string `json:"hub_pair_code,omitempty"`
-	FEToken             string `json:"fe_token,omitempty"`
-	GrokBin             string `json:"grok_bin,omitempty"`
-	PiBin               string `json:"pi_bin,omitempty"`
-	PiSessionsDir       string `json:"pi_sessions_dir,omitempty"`
-	PiApprovalExtension string `json:"pi_approval_extension,omitempty"`
-	DefaultRuntime      string `json:"default_runtime,omitempty"`
-	AGYBin              string `json:"agy_bin,omitempty"`
-	CodexBin            string `json:"codex_bin,omitempty"`
-	DSHBin              string `json:"dsh_bin,omitempty"`
-	OpenCodeBin         string `json:"opencode_bin,omitempty"`
+	Bind                string          `json:"bind,omitempty"`
+	Port                int             `json:"port,omitempty"`
+	HostID              string          `json:"host_id,omitempty"`
+	HostName            string          `json:"host_name,omitempty"`
+	HubURL              string          `json:"hub_url,omitempty"`
+	HubPairCode         string          `json:"hub_pair_code,omitempty"`
+	FEToken             string          `json:"fe_token,omitempty"`
+	GrokBin             string          `json:"grok_bin,omitempty"`
+	PiBin               string          `json:"pi_bin,omitempty"`
+	PiSessionsDir       string          `json:"pi_sessions_dir,omitempty"`
+	PiApprovalExtension string          `json:"pi_approval_extension,omitempty"`
+	DefaultRuntime      string          `json:"default_runtime,omitempty"`
+	RuntimeEnabled      map[string]bool `json:"runtime_enabled,omitempty"`
+	AGYBin              string          `json:"agy_bin,omitempty"`
+	CodexBin            string          `json:"codex_bin,omitempty"`
+	DSHBin              string          `json:"dsh_bin,omitempty"`
+	OpenCodeBin         string          `json:"opencode_bin,omitempty"`
 	// AgentEnv 是额外传给本机 grok agent 子进程的环境变量。代理变量由
 	// proxy / agent_proxy 生成；这里同名的键优先，其余变量继续从 host
 	// 进程继承。
@@ -49,9 +50,6 @@ type File struct {
 	// HubQUIC 显式开启优先使用 QUIC（hub_quic）。默认 false，直接使用 WebSocket。
 	// 开启后若 QUIC 握手/连接失败会自动回退 WebSocket。
 	HubQUIC bool `json:"hub_quic,omitempty"`
-	// HubQUICDisable 保留向后兼容：旧配置设为 true 或环境变量 HUB_QUIC_DISABLE=1
-	// 时强制走 WebSocket。
-	HubQUICDisable bool `json:"hub_quic_disable,omitempty"`
 
 	// Proxy / NoProxy 是出网代理地址。留空时 macOS 上改读系统网络设置里的
 	// HTTP/HTTPS/SOCKS 代理；系统也没开才是直连。

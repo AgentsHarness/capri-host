@@ -123,6 +123,9 @@ func (manager *Manager) watchArchiveChanges(ctx context.Context, kind string, ar
 			if !ok {
 				return
 			}
+			if manager.registry.Load().archives[kind] == nil {
+				continue
+			}
 			// Serialize with full snapshots and archive/restore. A scan taken
 			// before a commit must not overwrite its newly published row.
 			manager.libraryMu.Lock()
@@ -157,7 +160,7 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 	}
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
-	if manager.closed {
+	if manager.closed || manager.registry.Load().archives[kind] == nil {
 		return nil
 	}
 	var changed []string
@@ -183,6 +186,7 @@ func (manager *Manager) mergeArchive(kind string, archive protocol.SessionArchiv
 			if record.NativeReplay && record.Persisted && record.Updated < started && current.peer == nil && !current.indexPending {
 				current.closed = true
 				delete(manager.sessions, id)
+				_ = os.Remove(current.path(".json"))
 				changed = append(changed, id)
 			}
 		} else if source.Title != "" && protocol.SameWorkspace(source.Cwd, record.Cwd) && current.mergeArchiveRecord(source) {
@@ -216,7 +220,7 @@ func (current *session) mergeArchiveRecord(source protocol.DiscoveredSession) bo
 	if record.WorkspaceRoots == nil && source.Roots != nil && current.peer == nil {
 		record.WorkspaceRoots = source.Roots
 	}
-	if record.LocalTitle {
+	if record.LocalTitle || (record.Title != "" && source.Updated < record.Updated) {
 		source.Title = record.Title
 	}
 	previous := current.archiveUpdated

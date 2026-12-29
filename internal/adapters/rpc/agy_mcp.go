@@ -124,7 +124,8 @@ func (d *Driver) agyMCPManage(ctx context.Context, _ protocol.HistorySource, raw
 	if len(raw) == 0 || json.Unmarshal(raw, &body) != nil {
 		return nil, protocol.ErrInvalid
 	}
-	if d.Bin == "" {
+	bin := d.Executable()
+	if bin == "" {
 		return nil, protocol.ErrUnsupported
 	}
 	name := strings.TrimSpace(stdio.Text(body["name"]))
@@ -160,7 +161,7 @@ func (d *Driver) agyMCPManage(ctx context.Context, _ protocol.HistorySource, raw
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if _, err := stdio.RunCommand(callCtx, d.Bin, stdio.WithBinPath(d.Bin, d.Env), home, args...); err != nil {
+	if _, err := stdio.RunCommand(callCtx, bin, stdio.WithBinPath(bin, d.Env), home, args...); err != nil {
 		return nil, agyError(err)
 	}
 	return object{"name": name, "ok": true}, nil

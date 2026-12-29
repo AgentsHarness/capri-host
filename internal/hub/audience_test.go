@@ -12,14 +12,14 @@ import (
 func TestLogEventPreservesSharedPayload(t *testing.T) {
 	c := &Client{out: newOutbox()}
 	c.setAudience(wire.Audience{Sessions: []string{"open"}})
-	open := capri.Event{"seq": uint64(1), "type": "chunk", "sessionId": "open", "text": "shown", "fullUpdate": "local"}
+	open := capri.Event{"seq": uint64(1), "type": "chunk", "sessionId": "open", "text": "shown"}
 	closed := capri.Event{"seq": 2, "type": "chunk", "params": map[string]any{"sessionId": "closed"}, "text": "hidden"}
 	for _, ev := range []capri.Event{open, closed} {
 		if err := c.logEvent(ev); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if open["fullUpdate"] != "local" || closed["type"] != "chunk" || closed["text"] != "hidden" {
+	if open["text"] != "shown" || closed["type"] != "chunk" || closed["text"] != "hidden" {
 		t.Fatal("modified a shared bus event")
 	}
 	frame, _ := c.out.frameAfter(0)
@@ -32,7 +32,7 @@ func TestLogEventPreservesSharedPayload(t *testing.T) {
 		t.Fatalf("unwatched event: %s, %v", frame.Events[1], err)
 	}
 	var event capri.Event
-	if err := json.Unmarshal(frame.Events[0], &event); err != nil || event["text"] != "shown" || event["fullUpdate"] != nil {
+	if err := json.Unmarshal(frame.Events[0], &event); err != nil || event["text"] != "shown" {
 		t.Fatalf("watched event: %s, %v", frame.Events[0], err)
 	}
 }

@@ -96,6 +96,10 @@ func codexThreads(ctx context.Context, home, dir, id string) ([]codexThread, err
 		if err := rows.Scan(&t.id, &t.cwd, &t.path, &t.name, &t.preview, &t.created, &t.updated); err != nil {
 			return nil, err
 		}
+		t.cwd = protocol.NormalizePath(t.cwd)
+		if t.path != "" {
+			t.path = protocol.NormalizePath(t.path)
+		}
 		if t.id != "" && filepath.IsAbs(t.cwd) {
 			result = append(result, t)
 		}

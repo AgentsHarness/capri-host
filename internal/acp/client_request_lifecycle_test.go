@@ -154,7 +154,7 @@ func TestQuestionWaitOutlivesPromptBudget(t *testing.T) {
 		request := &clientRequest{SessionID: "s1", kind: "question"}
 		bridge.setSessionAwaiting(request, true)
 		time.Sleep(promptTimeout + time.Hour)
-		if bridge.reportPromptFailure("s1", errors.New("session/prompt 超时")) {
+		if bridge.reportPromptFailure("s1", "", errors.New("session/prompt 超时")) {
 			t.Fatal("question wait reported as turn failure")
 		}
 		bridge.setSessionAwaiting(request, false)

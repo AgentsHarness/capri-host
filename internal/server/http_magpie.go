@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -108,6 +109,9 @@ func (s *Server) handleMagpieUsage(w http.ResponseWriter, r *http.Request) {
 	out := capri.MagpieSnapshot{HostID: s.cfg.HostID, Quotas: []capri.MagpieQuota{}}
 	gateway := magpieGateway{base: base, token: strings.TrimSpace(os.Getenv("CAPRI_MAGPIE_TOKEN"))}
 	bin := stdio.Find(s.cfg.AGYBin)
+	if manager, ok := s.bridge.(protocol.RuntimeConfigurer); ok {
+		bin = manager.RuntimeExecutable("agy")
+	}
 	var rows []magpieAccount
 	var agyRow *capri.MagpieQuota
 	var group sync.WaitGroup

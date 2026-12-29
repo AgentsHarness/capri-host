@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func systemPath(ctx context.Context) string {
+func systemLookup(ctx context.Context, name string) (string, string) {
 	shell := os.Getenv("SHELL")
 	if !filepath.IsAbs(shell) {
 		shell = "/bin/bash"
@@ -23,19 +23,29 @@ func systemPath(ctx context.Context) string {
 			shell = "/bin/sh"
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, shell, "-ilc", `printf 'CAPRI_PATH=%s\n' "$PATH"`)
+	// Start on a fresh line even if a shell startup banner has no newline.
+	script := `printf '\nCAPRI_PATH=%s\n' "$PATH"`
+	if name != "" {
+		script += `
+printf 'CAPRI_BIN='
+which "$CAPRI_LOOKUP" || true`
+	}
+	cmd := exec.CommandContext(ctx, shell, "-ilc", script)
 	cmd.Dir, _ = os.UserHomeDir()
+	cmd.Env = append(cmd.Environ(), "CAPRI_LOOKUP="+name)
 	cmd.WaitDelay = 200 * time.Millisecond
 	output, err := cmd.Output()
 	if err != nil {
-		return ""
+		return "", ""
 	}
+	var path, bin string
 	for line := range strings.SplitSeq(string(output), "\n") {
-		if path, ok := strings.CutPrefix(line, "CAPRI_PATH="); ok {
-			return path
+		if value, ok := strings.CutPrefix(line, "CAPRI_PATH="); ok {
+			path = value
+		}
+		if value, ok := strings.CutPrefix(line, "CAPRI_BIN="); ok {
+			bin = executablePath(value)
 		}
 	}
-	return ""
+	return path, bin
 }

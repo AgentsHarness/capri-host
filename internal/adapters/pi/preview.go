@@ -49,5 +49,5 @@ func (driver Driver) Preview(ctx context.Context) (capri.ModelCatalog, error) {
 }
 
 func (driver Driver) PreviewSources() []string {
-	return []string{driver.Bin, filepath.Join(driver.agentDir(), "settings.json"), filepath.Join(driver.agentDir(), "models.json")}
+	return []string{driver.Executable(), filepath.Join(driver.agentDir(), "settings.json"), filepath.Join(driver.agentDir(), "models.json")}
 }

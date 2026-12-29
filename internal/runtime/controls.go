@@ -138,7 +138,11 @@ func (current *session) SessionInfo(id string) *capri.Info {
 	host := manager.hostStatus()
 	info := &capri.Info{SessionID: id, RuntimeID: state.RuntimeID, Title: state.Title, Cwd: state.Cwd,
 		Busy: state.Busy, UpdatedAt: state.UpdatedAt, State: state.State(), HostID: host.HostID, HostName: host.HostName, HomeDir: host.HomeDir,
-		Model: &capri.ModelInfo{ModelID: state.CurrentModelID, ReasoningEffort: state.ReasoningEffort}}
+		Model: &capri.ModelInfo{
+			ModelID:         state.CurrentModelID,
+			Name:            manager.resolveModelDisplayName(current.driver, state.CurrentModelID),
+			ReasoningEffort: state.ReasoningEffort,
+		}}
 	if c := state.Context; c != nil {
 		info.ContextSize, info.Model.ContextWindow = c.Size, c.Size
 		if c.Used != nil {
@@ -155,7 +159,7 @@ func (current *session) SessionInfo(id string) *capri.Info {
 func (manager *Manager) GitInfo(_ context.Context, id, cwd string) (map[string]any, error) {
 	if id != "" {
 		state := manager.SessionStateOf(id)
-		if state == nil || (cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd)) {
+		if state == nil || (cwd != "" && !protocol.SameWorkspace(cwd, state.Cwd)) {
 			return nil, missing
 		}
 		cwd = state.Cwd

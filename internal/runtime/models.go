@@ -220,5 +220,5 @@ func (current *session) applyModelLocked(data capri.ModelCatalog) {
 		window.Used = old.Used
 	}
 	current.record.Context = window
-	current.publish(capri.Event{"type": "usage", "used": window.Used, "size": size})
+	current.publish(capri.UsageEvent(window))
 }

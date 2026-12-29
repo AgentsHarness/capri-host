@@ -71,7 +71,10 @@ func TestCapriHostWithoutNativeBackend(t *testing.T) {
 			t.Fatalf("%s returned %d", path, rec.Code)
 		}
 	}
-	if rec := postJSON(t, s, capri.GrokPlanPath, "{}"); rec.Code != http.StatusMethodNotAllowed {
+	if rec := postJSON(t, s, capri.SessionPlanPath, `{"sessionId":"`+sid+`","cwd":`+quotedPath(t, dir)+`}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("%s returned %d", capri.SessionPlanPath, rec.Code)
+	}
+	if rec := postJSON(t, s, capri.GrokBtwPath, "{}"); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("unregistered provider route: %d", rec.Code)
 	}
 	if rec := postJSON(t, s, capri.RecentPath, `{"limit":1}`); rec.Code != 200 || len(decodeBody(t, rec)["result"].([]any)) != 1 {
@@ -97,7 +100,12 @@ func TestCapriHostWithoutNativeBackend(t *testing.T) {
 	if chunk["text"] != "once" || chunk["runtimeId"] != "example" {
 		t.Fatal(chunk)
 	}
-	waitEvent(t, ch, func(ev capri.Event) bool { return ev["type"] == "done" })
+	for _, kind := range []string{"turn_completed", "done"} {
+		ev := waitEvent(t, ch, func(ev capri.Event) bool { return ev["type"] == kind })
+		if ev["sessionId"] != sid || ev["promptId"] != "one" {
+			t.Fatal("missing turn identity", ev)
+		}
+	}
 	host.Shutdown()
 	restored := runtime.New(cfg, minimalDriver{})
 	defer restored.Shutdown()
@@ -168,8 +176,8 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 	if rec := postJSON(t, s, capri.GrokMemoryFlushPath, `{"sessionId":"unowned"}`); rec.Code != 404 {
 		t.Fatal(rec.Body)
 	}
-	for _, path := range []string{capri.GrokMemoryFlushPath, capri.CompactPath, "/api/queue/clear", capri.GrokModeSetPath} {
-		rec := postJSON(t, s, path, `{"sessionId":"`+other+`","modeId":"auto"}`)
+	for _, path := range []string{capri.GrokMemoryFlushPath, capri.CompactPath, "/api/queue/clear", capri.GrokModeResetPath} {
+		rec := postJSON(t, s, path, `{"sessionId":"`+other+`"}`)
 		if rec.Code != 422 {
 			t.Fatalf("wrong provider received %s: %s", path, rec.Body)
 		}
@@ -190,6 +198,9 @@ func TestCapriMixedBackendOwnership(t *testing.T) {
 			t.Fatalf("sequence gap at %d: %v", start, ev)
 		}
 		if ev["type"] == "turn_completed" || ev["type"] == "done" {
+			if ev["promptId"] != "one" {
+				t.Fatal("missing Grok turn identity", ev)
+			}
 			terminals++
 		}
 		return ev["type"] == "done" && ev["sessionId"] == id

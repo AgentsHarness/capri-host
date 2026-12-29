@@ -14,7 +14,6 @@ import (
 
 type Driver struct {
 	*acp.Bridge
-	bin      string
 	env      []string
 	archives *archiveStore
 }
@@ -47,38 +46,40 @@ func (*Driver) CheckSessionSeeds(info capri.RuntimeInfo, servers []map[string]an
 func (d *Driver) Info() capri.RuntimeInfo {
 	return capri.RuntimeInfo{ID: "grok", Name: "Grok Build", Available: d.Bridge != nil,
 		Capabilities: map[string]bool{
-			capri.Images: true, capri.Permissions: true, capri.Shell: true,
+			capri.Images: true, capri.Permissions: true, capri.SessionModes: true, capri.Shell: true,
 			capri.ModelCatalogCap: true, capri.ClientResponseCap: true, capri.FileReferences: true,
 			capri.LiteralSlashBlock: true, capri.QueueShell: true,
 			capri.DeferModelPreview: true, capri.DeviceAgentDisplay: true,
 			capri.ProcessSharedMode: true, capri.SubagentMessageTextOnly: true,
 			capri.CatalogRuntimeScoped: true,
 			capri.CatalogMcp:           true, capri.CatalogMcpManage: true, capri.CatalogMcpToggleTool: true,
-			capri.CatalogPlugins:       true,
-			capri.CatalogSkills:        true, capri.CatalogSkillsManage: true,
-			capri.CatalogHooks:         true, capri.CatalogHooksManage: true,
-			capri.CatalogAgents:        true, capri.CatalogAgentsManage: true,
-			capri.CatalogWorkflows:     true, capri.CatalogWorkflowsManage: true,
-			capri.CatalogChanges:       true,
-			capri.GrokPersonas:         true, capri.GrokPersonasManage: true,
-			capri.GrokMemory:           true, capri.GrokMemoryManage: true,
-			capri.GrokSettings:         true, capri.GrokSettingsManage: true,
-			capri.GrokModels:           true, capri.GrokModelsManage: true,
-			capri.GrokFs:               true,
-			capri.GrokTerminal:         true, capri.GrokTerminalManage: true,
-			capri.HostGoal:             true, capri.HostGoalManage: true,
-			capri.GrokHistorySearch:    true, capri.GrokMode: true, capri.GrokBtw: true,
-			capri.GrokRecap:            true, capri.GrokScheduler: true, capri.GrokMedia: true,
-			capri.GrokLoop:             true, capri.GrokRestart: true, capri.GrokPlan: true,
-			capri.ModelSwitch:          true, capri.ModelPreview: true, capri.ModelPreference: true,
-			capri.ReasoningEffort:      true, capri.InteractiveQuestions: true,
-			capri.TaskList:             true, capri.SubagentList: true, capri.TaskProbe: true,
-			capri.SubagentMessage:      d.Bridge != nil,
-			capri.TaskKill:             true, capri.SubagentCancel: true, capri.TerminalBackground: true, capri.TaskOutput: true,
-			capri.FollowUp:             true, capri.Interject: true, capri.NativeFollowUpPreference: true,
-			capri.QueueEdit:            true, capri.QueueRemove: true, capri.QueueReorder: true,
-			capri.QueueInterject:       true, capri.QueueEditLock: true, capri.QueueClear: true,
-			capri.Commands:             true,
+			capri.CatalogPlugins: true,
+			capri.CatalogSkills:  true, capri.CatalogSkillsManage: true,
+			capri.CatalogHooks: true, capri.CatalogHooksManage: true,
+			capri.CatalogAgents: true, capri.CatalogAgentsManage: true,
+			capri.CatalogWorkflows: true, capri.CatalogWorkflowsManage: true,
+			capri.CatalogChanges: true,
+			capri.GrokPersonas:   true, capri.GrokPersonasManage: true,
+			capri.GrokMemory: true, capri.GrokMemoryManage: true,
+			capri.GrokSettings: true, capri.GrokSettingsManage: true,
+			capri.GrokModels: true, capri.GrokModelsManage: true,
+			capri.GrokFs:       true,
+			capri.GrokTerminal: true, capri.GrokTerminalManage: true,
+			capri.HostGoal: true, capri.HostGoalManage: true,
+			capri.NativeHistorySearch: d.Bridge != nil,
+			capri.GrokMode:            true, capri.GrokBtw: true,
+			capri.GrokRecap: true, capri.GrokScheduler: true, capri.GrokMedia: true,
+			capri.GrokLoop: true, capri.GrokRestart: true,
+			capri.SessionPlan: true,
+			capri.ModelSwitch: true, capri.ModelPreview: true, capri.ModelPreference: true,
+			capri.ReasoningEffort: true,
+			capri.TaskList:        true, capri.SubagentList: true, capri.TaskProbe: true,
+			capri.SubagentMessage: d.Bridge != nil,
+			capri.TaskKill:        true, capri.SubagentCancel: true, capri.TerminalBackground: true, capri.TaskOutput: true,
+			capri.FollowUp: true, capri.Interject: true, capri.NativeFollowUpPreference: true,
+			capri.QueueEdit: true, capri.QueueRemove: true, capri.QueueReorder: true,
+			capri.QueueInterject: true, capri.QueueEditLock: true, capri.QueueClear: true,
+			capri.Commands:               true,
 			capri.ReservedPromptCommands: true, capri.RestoreSavedEffort: true,
 			capri.Clone: true, capri.Fork: true, capri.ForkIncludesTurn: true, capri.ForkCommandClones: true,
 			capri.NativeArchive: d.Bridge != nil, capri.NativeDelete: d.Bridge != nil, capri.NativeDirectDelete: d.Bridge != nil,
@@ -92,13 +93,32 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, _ protocol
 	if d.Bridge == nil {
 		return nil, protocol.OpenResult{}, protocol.ErrUnsupported
 	}
+	if opts.AgentPreset != "" {
+		return nil, protocol.OpenResult{}, protocol.ErrUnsupported
+	}
+	if !acp.ValidateGrokPermission(opts.Permission) {
+		return nil, protocol.OpenResult{}, protocol.ErrInvalid
+	}
 	id := opts.NativeID
 	if id == "" {
+		meta := make(map[string]any, len(opts.Meta)+2)
+		for k, v := range opts.Meta {
+			meta[k] = v
+		}
+		if opts.Permission != "" {
+			meta["yoloMode"] = opts.Permission == "always-approve"
+			meta["autoMode"] = opts.Permission == "auto"
+		}
 		var err error
 		id, err = d.CreateSession(ctx, capri.SessionConfig{Cwd: opts.Cwd, AdditionalDirectories: opts.AdditionalDirectories,
-			MCPServers: opts.MCPServers, Meta: opts.Meta})
+			MCPServers: opts.MCPServers, Meta: meta})
 		if err != nil {
 			return nil, protocol.OpenResult{}, err
+		}
+		if opts.Plan != nil && *opts.Plan {
+			if err := d.SetSessionPlan(ctx, id, true); err != nil {
+				return nil, protocol.OpenResult{}, err
+			}
 		}
 	}
 	done := d.SessionDone(id)
@@ -106,6 +126,13 @@ func (d *Driver) Open(ctx context.Context, opts protocol.OpenOptions, _ protocol
 		return nil, protocol.OpenResult{}, protocol.ErrNotFound
 	}
 	return &peer{driver: d, id: id, done: done}, protocol.OpenResult{NativeID: id}, nil
+}
+
+func (d *Driver) PreviewModes(_ context.Context) (capri.RuntimeModes, error) {
+	if d.Bridge == nil {
+		return capri.RuntimeModes{}, protocol.ErrUnsupported
+	}
+	return d.RuntimeModesSnapshot(""), nil
 }
 
 type peer struct {
@@ -119,6 +146,17 @@ func (p *peer) Done() <-chan struct{} { return p.done }
 func (p *peer) Commands(ctx context.Context) ([]protocol.Command, error) {
 	caps := p.driver.Info().Capabilities
 	return p.driver.CommandCatalog(ctx, p.id, capri.NativeExtensionAllowed(caps, capri.CatalogSkills))
+}
+
+func (p *peer) Modes(ctx context.Context, patch capri.ModePatch) (capri.RuntimeModes, error) {
+	if patch.Permission == "" && patch.Plan == nil && patch.AgentPreset == "" {
+		return p.driver.RuntimeModesSnapshot(p.id), nil
+	}
+	return p.driver.ApplyRuntimeModes(ctx, p.id, patch)
+}
+
+func (p *peer) SetLiveModes(ctx context.Context, patch capri.ModePatch) (capri.RuntimeModes, error) {
+	return p.driver.ApplyRuntimeModes(ctx, p.id, patch)
 }
 
 func (p *peer) Compact(ctx context.Context, instructions string) (map[string]any, error) {
@@ -187,5 +225,5 @@ func (d *Driver) PreviewSources() []string {
 	if err != nil {
 		return nil
 	}
-	return []string{d.bin, path}
+	return []string{d.Executable(), path}
 }

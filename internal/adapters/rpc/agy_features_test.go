@@ -52,8 +52,8 @@ func TestAGYMCPListAndManage(t *testing.T) {
 	if !caps[capri.CatalogMcp] || !caps[capri.CatalogMcpManage] {
 		t.Fatalf("missing agy mcp capabilities: %v", caps)
 	}
-	if caps[capri.HistorySummaryOnly] {
-		t.Fatal("HistorySummaryOnly should be removed after full-text search integration")
+	if !caps[capri.LiveTaskCensus] || !caps[capri.SubagentReuse] {
+		t.Fatalf("missing agy live activity capabilities: %v", caps)
 	}
 	src := protocol.HistorySource{ID: "agy_test", NativeID: "same-id", Cwd: t.TempDir()}
 
@@ -291,9 +291,51 @@ func TestAGYAuthErrors(t *testing.T) {
 		if !strings.Contains(got.Error(), "agy login") || !errors.Is(got, err) {
 			t.Fatalf("unexpected agyError(%v) = %v", err, got)
 		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(got, &rpcErr) || rpcErr.Code != -32000 {
+			t.Fatalf("agyError(%v) should unwrap to *protocol.RPCError{-32000} to avoid HTTP 502, got %v", err, rpcErr)
+		}
 	}
 	other := errors.New("network timeout")
 	if agyError(other) != other {
 		t.Fatalf("non-auth error should pass through unchanged: %v", agyError(other))
+	}
+}
+
+func TestCodexRolloutWindowsPathAndDSHPwshShell(t *testing.T) {
+	// Reject traversal and empty paths even with Windows verbatim prefix.
+	for _, bad := range []string{"", "relative/rollout.jsonl", `\\?\C:\a\..\b\rollout.jsonl`, "/tmp/a/../b"} {
+		if _, ok := cleanCodexRolloutPath(bad); ok {
+			t.Errorf("cleanCodexRolloutPath(%q) unexpectedly accepted", bad)
+		}
+	}
+	// Verify Windows verbatim strip + clean check works on absolute host paths.
+	dir := t.TempDir()
+	rollout := filepath.Join(dir, "sessions", "rollout-2026-12-29T00-00-00-t1.jsonl")
+	if got, ok := cleanCodexRolloutPath(rollout); !ok || got != rollout {
+		t.Fatalf("cleanCodexRolloutPath(%q) = %q, %v", rollout, got, ok)
+	}
+	// DSH Windows pwsh direct shell command detection and exit-code extraction.
+	ev := dshEvent{
+		Type: "command/run",
+		Data: object{
+			"commandId": "capri-shell-1",
+			"name":      "pwsh",
+			"args":      "echo hi",
+			"source":    object{"kind": "user"},
+		},
+	}
+	if got := ev.shellCommand(); got != "echo hi" {
+		t.Fatalf("dshEvent.shellCommand() for pwsh = %q, want %q", got, "echo hi")
+	}
+	tool := &protocol.Tool{
+		Title:  "pwsh",
+		Status: "completed",
+		Extra:  object{"content": []any{object{"content": object{"text": "failed\n[exit code: 7]"}}}},
+	}
+	out := object{}
+	setDSHToolOutput(tool, out)
+	if tool.Status != "failed" || out["exitCode"] != 7 {
+		t.Fatalf("setDSHToolOutput(pwsh) = status %q out %v, want failed / exitCode 7", tool.Status, out)
 	}
 }

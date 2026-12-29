@@ -173,7 +173,9 @@ func (b *Bridge) handleSessionUpdate(params map[string]any) {
 				b.mu.Unlock()
 				if changed {
 					b.trackUsage(sid, used, 0)
-					b.Broadcast(tag(Event{kType: "usage", kUsed: used, kSize: nil}))
+					ev := session.UsageEvent(nil)
+					ev[kUsed], ev[kSize] = used, nil
+					b.Broadcast(tag(ev))
 				}
 			}
 		}
@@ -202,7 +204,7 @@ func (b *Bridge) handleSessionUpdate(params map[string]any) {
 	// 回合封口语义；usage 提取保留在此（官方载体带 size:nil；x.ai 载体
 	// 不带 —— 保持原状，不统一）。
 	if kind, _ := update[kSessionUpdate].(string); kind == "turn_completed" || kind == "response_completed" {
-		ev := Event{kType: "usage"}
+		ev := session.UsageEvent(nil)
 		if meta, ok := params[kMeta].(map[string]any); ok {
 			if used, ok := asInt(meta["totalTokens"]); ok && used > 0 {
 				ev[kUsed] = used
@@ -302,13 +304,14 @@ func (b *Bridge) applyCurrentModeUpdateLocked(sid string, update map[string]any)
 	if ms := update[kModeState]; ms != nil {
 		if s != nil {
 			s.modes = ms
+			return s.modesSnapshot()
 		}
 		return cloneAny(ms)
 	}
 	id := currentModeIDOf(update)
 	if id == "" {
 		if s != nil {
-			return cloneAny(s.modes)
+			return s.modesSnapshot()
 		}
 		return nil
 	}
@@ -319,9 +322,9 @@ func (b *Bridge) applyCurrentModeUpdateLocked(sid string, update map[string]any)
 			s.modes = mm
 		}
 		mm[kCurrentModeId] = id
-		return cloneAny(s.modes)
+		return s.modesSnapshot()
 	}
-	return map[string]any{kCurrentModeId: id}
+	return map[string]any{kCurrentModeId: id, "plan": id == "plan", "permission": canonicalGrokPermission(b.permMode)}
 }
 
 // ── session history (x.ai/session/updates) ───────────────────────

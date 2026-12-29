@@ -107,9 +107,8 @@ func TestSSEBroadcastAddsSeqInPlace(t *testing.T) {
 	}
 }
 
-// TestSSEStripsFullUpdate: handleSSE 推送前剥离 fullUpdate（与 hub
-// stripFullUpdate 对齐），但保留 hostId + seq 供双路去重。
-func TestSSEStripsFullUpdate(t *testing.T) {
+// TestSSEStampsHostID: handleSSE 推送时保留 hostId + seq 供双路去重，且不改动共享事件 map。
+func TestSSEStampsHostID(t *testing.T) {
 	s, b := newFakeAgentServer(t)
 	ts := httptest.NewServer(s.http.Handler)
 	defer ts.Close()
@@ -130,24 +129,16 @@ func TestSSEStripsFullUpdate(t *testing.T) {
 	// hello 帧
 	readSSEData(t, br)
 
-	// 广播带大体积 fullUpdate 的事件；SSE 线上不得出现该键。
 	b.Broadcast(acp.Event{
-		"type":       "session_update",
-		"sessionId":  "s1",
-		"fullUpdate": map[string]any{"huge": "payload", "nested": []any{1, 2, 3}},
-		"text":       "ok",
+		"type":      "session_update",
+		"sessionId": "s1",
+		"text":      "ok",
 	})
 
 	raw := readSSEData(t, br)
-	if strings.Contains(string(raw), "fullUpdate") {
-		t.Fatalf("SSE wire still contains fullUpdate: %s", raw)
-	}
 	var ev map[string]any
 	if err := json.Unmarshal(raw, &ev); err != nil {
 		t.Fatalf("bad event frame: %v", err)
-	}
-	if _, ok := ev["fullUpdate"]; ok {
-		t.Error("fullUpdate key present on SSE wire after strip")
 	}
 	if ev["type"] != "session_update" {
 		t.Errorf("type = %v, want session_update", ev["type"])

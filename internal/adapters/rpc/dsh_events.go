@@ -203,7 +203,8 @@ func (p *peer) dshDelivery(params object) {
 func (event dshEvent) user() bool { return stdio.Map(event.Data["source"])["kind"] == "user" }
 
 func (event dshEvent) shellCommand() string {
-	if event.Type == "command/run" && event.user() && event.Data["name"] == "bash" && strings.HasPrefix(stdio.Text(event.Data["commandId"]), "capri-shell-") {
+	name := event.Data["name"]
+	if event.Type == "command/run" && event.user() && (name == "bash" || name == "pwsh") && strings.HasPrefix(stdio.Text(event.Data["commandId"]), "capri-shell-") {
 		return stdio.Text(event.Data["args"])
 	}
 	return ""

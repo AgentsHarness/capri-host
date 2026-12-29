@@ -84,6 +84,7 @@ type SessionState struct {
 	// flight at once; only the last resolver may end the host's claim on
 	// the session. Not serialized.
 	busyCount      int
+	activePromptID string // First in-flight prompt until a native queue snapshot takes over.
 	lastTurnAt     int64
 	lastTurnFailed bool
 	lastPromptID   string

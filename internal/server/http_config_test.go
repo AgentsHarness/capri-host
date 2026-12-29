@@ -45,11 +45,6 @@ func TestHostConfigAgentEnvRoundTrip(t *testing.T) {
 
 func TestHostConfigHubQUICRoundTrip(t *testing.T) {
 	t.Setenv(config.HomeEnv, t.TempDir())
-	if err := config.UpdateFile(func(f *config.File) {
-		f.HubQUICDisable = true
-	}); err != nil {
-		t.Fatal(err)
-	}
 	s, _ := newFakeAgentServer(t)
 	rec := postJSON(t, s, "/api/host/config", `{"hub_quic":true}`)
 	if rec.Code != http.StatusOK {
@@ -59,8 +54,8 @@ func TestHostConfigHubQUICRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.HubQUIC || got.HubQUICDisable {
-		t.Fatalf("expected hub_quic=true and hub_quic_disable=false, got %+v", got)
+	if !got.HubQUIC {
+		t.Fatalf("expected hub_quic=true, got %+v", got)
 	}
 	req := httptest.NewRequest("GET", "http://127.0.0.1:8765/api/host/config", nil)
 	resp := httptest.NewRecorder()

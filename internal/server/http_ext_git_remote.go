@@ -14,14 +14,6 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-type GitRepoState struct {
-	MergeInProgress      bool     `json:"mergeInProgress"`
-	RebaseInProgress     bool     `json:"rebaseInProgress"`
-	CherryPickInProgress bool     `json:"cherryPickInProgress"`
-	Conflicts            []string `json:"conflicts"`
-	ConflictCount        int      `json:"conflictCount"`
-}
-
 func (g gitWorkspace) state(_ gitRequest) (gitResult, error) {
 	dir, err := g.text("rev-parse", "--absolute-git-dir")
 	if err != nil {
@@ -31,7 +23,7 @@ func (g gitWorkspace) state(_ gitRequest) (gitResult, error) {
 		_, err := os.Stat(filepath.Join(dir, name))
 		return err == nil
 	}
-	state := GitRepoState{
+	state := capri.GitRepoState{
 		MergeInProgress:      exists("MERGE_HEAD"),
 		RebaseInProgress:     exists("rebase-merge") || exists("rebase-apply"),
 		CherryPickInProgress: exists("CHERRY_PICK_HEAD"),

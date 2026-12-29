@@ -142,6 +142,9 @@ func (b *Bridge) settleTurnsLocked(now int64) bool {
 			continue
 		}
 		w.open = false
+		if s != nil && s.busyCount == 0 {
+			s.activePromptID = ""
+		}
 		if s != nil && b.syncBusyLocked(s) {
 			changed = true
 		}
@@ -217,10 +220,7 @@ func retryStateIsEvidence(update map[string]any) bool {
 func (b *Bridge) observeUpdateKind(sid, kind string, update map[string]any) {
 	switch kind {
 	case "turn_completed":
-		promptID, _ := update["prompt_id"].(string)
-		if promptID == "" {
-			promptID, _ = update["promptId"].(string)
-		}
+		promptID := fieldText(update, "promptId", "prompt_id")
 		b.mu.Lock()
 		if current := b.sessions[sid]; current != nil {
 			current.lastTurnAt = time.Now().UnixMilli()
@@ -302,12 +302,26 @@ func queueHasPendingEntries(q map[string]any) bool {
 	return false
 }
 
+// A native queue can advance before the previous prompt RPC has returned.
+func (b *Bridge) runningPromptIDLocked(sid string) string {
+	if id := fieldText(b.queueSnapshots[sid], "runningPromptId", "running_prompt_id"); id != "" {
+		return id
+	}
+	if s := b.sessions[sid]; s != nil {
+		return s.activePromptID
+	}
+	return ""
+}
+
 // clearRunningPromptLocked clears a finished or cancelled runningPromptId from
 // the cached x.ai/queue/changed snapshot. Grok omits the trailing empty
 // queue/changed notification when a turn is cancelled, which otherwise leaves
 // queueHoldsWork returning true after the session returns to idle.
 // Caller holds b.mu.
 func (b *Bridge) clearRunningPromptLocked(sid, promptID string) {
+	if s := b.sessions[sid]; s != nil && (s.activePromptID == promptID || promptID == "" && s.busyCount == 0) {
+		s.activePromptID = ""
+	}
 	if sid == "" || b.queueSnapshots == nil {
 		return
 	}
@@ -315,13 +329,7 @@ func (b *Bridge) clearRunningPromptLocked(sid, promptID string) {
 	if len(snap) == 0 {
 		return
 	}
-	runningID := ""
-	for _, k := range []string{"runningPromptId", "running_prompt_id"} {
-		if v, ok := snap[k].(string); ok && v != "" {
-			runningID = v
-			break
-		}
-	}
+	runningID := fieldText(snap, "runningPromptId", "running_prompt_id")
 	if runningID == "" {
 		return
 	}
@@ -467,17 +475,17 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// never ran") is symmetric: after a fix that retries automatically, the
 	// original may well have been accepted, and running it twice is worse
 	// than the dropped message.
-	claimedID := promptIDOf(opts)
+	promptID := promptIDOf(opts)
 	// issued flips once session/prompt actually goes to the agent. A call
 	// that dies before that (agent down, unknown session) never consumed
 	// the id: releasing it keeps the FE's retry meaningful.
 	issued := false
-	if claimedID != "" {
+	if promptID != "" {
 		b.mu.Lock()
-		dup := b.claimPromptIDLocked(claimedID)
+		dup := b.claimPromptIDLocked(promptID)
 		b.mu.Unlock()
 		if dup {
-			log.Printf("[Capri-host] duplicate promptId %s ignored (retry of an accepted turn)", claimedID)
+			log.Printf("[Capri-host] duplicate promptId %s ignored (retry of an accepted turn)", promptID)
 			return StopReasonDuplicate, nil, nil
 		}
 		defer func() {
@@ -485,7 +493,7 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 				return
 			}
 			b.mu.Lock()
-			b.releasePromptIDLocked(claimedID)
+			b.releasePromptIDLocked(promptID)
 			b.mu.Unlock()
 		}()
 	}
@@ -496,7 +504,7 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 		// 显式未知会话通常被 handlePrompt 的同步检查拦成 HTTP 404；
 		// 走到这里说明是竞态（受理后会话被删）或 bridge 直连调用——
 		// 补一条 live 事件，前端按带 sessionId 的回合级错误渲染。
-		b.broadcastPromptError(sessionID, &HTTPError{Code: 404, Msg: "会话不存在"})
+		b.broadcastPromptError(sessionID, promptID, &HTTPError{Code: 404, Msg: "会话不存在"})
 		return "", nil, &HTTPError{Code: 404, Msg: "会话不存在"}
 	}
 	// Idle-unload 只把 grok 侧 actor 卸掉，名册行还在（HasSession 仍
@@ -505,33 +513,33 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	if s.unloaded {
 		b.mu.Unlock()
 		if err := b.ensureResident(ctx, sessionID); err != nil {
-			b.broadcastPromptError(sessionID, err)
+			b.broadcastPromptError(sessionID, promptID, err)
 			return "", nil, err
 		}
 		b.mu.Lock()
 		s = b.sessions[sessionID]
 		if s == nil {
 			b.mu.Unlock()
-			b.broadcastPromptError(sessionID, &HTTPError{Code: 404, Msg: "会话不存在"})
+			b.broadcastPromptError(sessionID, promptID, &HTTPError{Code: 404, Msg: "会话不存在"})
 			return "", nil, &HTTPError{Code: 404, Msg: "会话不存在"}
 		}
 	}
 	if s.historyWrite {
 		b.mu.Unlock()
 		err := &HTTPError{Code: 409, Msg: "会话历史操作中"}
-		b.broadcastPromptError(sessionID, err)
+		b.broadcastPromptError(sessionID, promptID, err)
 		return "", nil, err
 	}
 	if s.switchingModel {
 		b.mu.Unlock()
 		err := &HTTPError{Code: 409, Msg: "正在切换模型"}
-		b.broadcastPromptError(sessionID, err)
+		b.broadcastPromptError(sessionID, promptID, err)
 		return "", nil, err
 	}
 	if s.compact != nil {
 		b.mu.Unlock()
 		err := &HTTPError{Code: 409, Msg: "会话正在压缩"}
-		b.broadcastPromptError(sessionID, err)
+		b.broadcastPromptError(sessionID, promptID, err)
 		return "", nil, err
 	}
 	// A busy session no longer 409s: the agent accepts mid-turn
@@ -547,6 +555,7 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// keeps the turn open until turn_completed).
 	first := s.busyCount == 0
 	if first {
+		s.activePromptID = promptID
 		s.lastAction = ""
 	}
 	if s.Title == "" && s.promptPreview == "" {
@@ -585,12 +594,16 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// stays false on transport failures (timeout / write error / process
 	// death), where the agent may still be working.
 	turnEnded := false
-	resolvedPromptID := ""
+	resolvedPromptID := promptID
 	defer func() {
 		if turnEnded {
 			b.mu.Lock()
-			if issued && stopReason != StopReasonDuplicate {
-				s.lastTurnAt, s.lastPromptID = time.Now().UnixMilli(), claimedID
+			running := b.runningPromptIDLocked(sessionID)
+			if running != "" && resolvedPromptID != "" && running != resolvedPromptID {
+				turnEnded = false // Only release this RPC's busy count.
+			}
+			if turnEnded && issued && stopReason != StopReasonDuplicate {
+				s.lastTurnAt, s.lastPromptID = time.Now().UnixMilli(), promptID
 				s.lastTurnFailed = err != nil || stopReason == "error"
 			}
 			if resolvedPromptID != "" {
@@ -686,7 +699,7 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 		}
 		// 错误要不要上事件流、怎么留痕，由 reportPromptFailure 判定：回合
 		// 还在正常输出时，prompt 预算耗尽不是回合失败。
-		b.reportPromptFailure(sessionID, err)
+		b.reportPromptFailure(sessionID, promptID, err)
 		if stalled.Load() {
 			b.Cancel(sessionID)
 			turnEnded = true
@@ -733,22 +746,21 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	// 响应 `_meta`（agent 下发的 prompt-result meta）原样透传：done 事件
 	// 带 `meta`、返回值给 HTTP 层；仅非空才带（absent key ≠ off）。
 	meta, _ = res[kMeta].(map[string]any)
-	if pid, _ := meta["promptId"].(string); pid != "" {
+	if pid := fieldText(meta, "promptId", "prompt_id"); pid != "" {
 		resolvedPromptID = pid
-	} else if rid, _ := meta["requestId"].(string); rid != "" {
-		resolvedPromptID = rid
-	}
-	if claimedID != "" && meta["promptId"] == nil {
+	} else if promptID != "" {
 		if meta == nil {
 			meta = make(map[string]any)
 		}
-		meta["promptId"] = claimedID
+		meta["promptId"] = promptID
+	} else {
+		resolvedPromptID = fieldText(meta, "requestId", "request_id")
 	}
-	ev := Event{kType: "done", "stopReason": sr, kSessionID: sessionID}
+	done := session.DoneEventPayload{SessionID: sessionID, StopReason: sr, PromptID: fieldText(meta, "promptId", "prompt_id")}
 	if len(meta) > 0 {
-		ev[kMetaOut] = meta
+		done.Meta = meta
 	}
-	b.Broadcast(ev)
+	b.Broadcast(done.Event())
 	return sr, meta, nil
 }
 
@@ -781,10 +793,10 @@ func (b *Bridge) turnStillStreaming(sessionID string) bool {
 // proves work is ongoing, the failure is a host-side budget event: it stays in
 // the log. Clients still see the truth through the session's busy state, which
 // the observed turn keeps until turn_completed.
-func (b *Bridge) reportPromptFailure(sessionID string, err error) bool {
+func (b *Bridge) reportPromptFailure(sessionID, promptID string, err error) bool {
 	var rpcErr *RPCError
 	if errors.As(err, &rpcErr) || errors.Is(err, context.Canceled) || errors.Is(err, ErrPromptStalled) {
-		b.broadcastPromptError(sessionID, err)
+		b.broadcastPromptError(sessionID, promptID, err)
 		return true
 	}
 	// 留痕底层错误：区分超时 / 写失败 / 进程退出，事后才能还原事故。
@@ -793,7 +805,7 @@ func (b *Bridge) reportPromptFailure(sessionID string, err error) bool {
 		log.Printf("[Capri-host] prompt error not surfaced (session=%s): agent turn still streaming, session stays active", sessionID)
 		return false
 	}
-	b.broadcastPromptError(sessionID, err)
+	b.broadcastPromptError(sessionID, promptID, err)
 	return true
 }
 
@@ -806,8 +818,8 @@ func (b *Bridge) reportPromptFailure(sessionID string, err error) bool {
 // 回合）vs 传输失败（超时/写失败 — agent 可能不可达）；老版本客户端忽略
 // 该字段，仅按带 sessionId 的回合错误处理。sessionId 为空（如恢复/新建
 // 会话失败，会话尚不存在）时省略该键，前端按 host 级错误渲染。
-func (b *Bridge) broadcastPromptError(sessionID string, err error) {
-	ev := protocol.FailedTurn("", err).LiveError()
+func (b *Bridge) broadcastPromptError(sessionID, promptID string, err error) {
+	ev := protocol.FailedTurn(promptID, err).LiveError()
 	var rpcErr *RPCError
 	if !errors.As(err, &rpcErr) && !errors.Is(err, protocol.ErrSessionInUse) {
 		ev["source"] = "transport"
@@ -835,6 +847,7 @@ func (b *Bridge) CancelWithMeta(sessionID string, meta map[string]any) {
 	s := b.sessions[sessionID]
 	compacting := s != nil && s.compact != nil
 	sid := ""
+	promptID := b.runningPromptIDLocked(sessionID)
 	if s != nil {
 		sid = s.SessionID
 	}
@@ -861,7 +874,7 @@ func (b *Bridge) CancelWithMeta(sessionID string, meta map[string]any) {
 		return true
 	})
 	if !compacting {
-		b.Broadcast(Event{kType: "cancelled", kSessionID: sid})
+		b.Broadcast(session.CancelledEventPayload{SessionID: sid, PromptID: promptID, CancelTrigger: fieldText(meta, "cancelTrigger", "cancel_trigger")}.Event())
 	}
 	b.clientReqMu.Unlock()
 	params := map[string]any{kSessionID: sid}

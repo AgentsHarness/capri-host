@@ -316,6 +316,7 @@ func (b *Bridge) markUnloadedLocked(sessionID string) {
 	s.backgroundTasks = nil
 	s.Busy = false
 	s.busyCount = 0
+	s.activePromptID = ""
 	s.AwaitingInput = false
 	b.closeTurnLocked(sessionID)
 	if b.queueSnapshots != nil {

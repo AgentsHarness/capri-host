@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters"
+	"github.com/AgentsHarness/capri-host/internal/adapters/catalog"
 	"github.com/AgentsHarness/capri-host/internal/buildinfo"
 	"github.com/AgentsHarness/capri-host/internal/config"
 	"github.com/AgentsHarness/capri-host/internal/eventbus"
 	"github.com/AgentsHarness/capri-host/internal/hub"
-	"github.com/AgentsHarness/capri-host/internal/protocol"
 	"github.com/AgentsHarness/capri-host/internal/runtime"
 	"github.com/AgentsHarness/capri-host/internal/server"
 	"github.com/AgentsHarness/capri-host/internal/update"
@@ -76,10 +76,15 @@ func main() {
 		}
 	}
 
+	if file, err := catalog.AutoDetect(context.Background()); err != nil {
+		log.Printf("[Capri-host] 保存探测路径失败: %v", err)
+	} else {
+		cfg = cfg.WithRuntimeCommands(file)
+	}
 	bus := eventbus.NewEventBus()
 	host := runtime.New(runtime.Config{
 		HostID: cfg.HostID, HostName: cfg.HostName, Dir: config.Dir(), Preferred: cfg.DefaultRuntime, Bus: bus,
-		Discover: func(id string) protocol.Driver { return adapters.Builtin(cfg, bus, id) },
+		Discover: adapters.Discover(cfg, bus), Enabled: cfg.RuntimeEnabled,
 	}, adapters.Builtins(cfg, bus)...)
 	srv := server.New(cfg, host)
 

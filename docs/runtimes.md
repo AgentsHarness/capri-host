@@ -17,21 +17,26 @@ CAPRI_PI_APPROVAL_EXTENSION="$PWD/pi-approval.ts" ./capri-host
 
 ## 配置与选择
 
-从托盘打开「设置」，或在这台 Host 的网页打开 `/settings`。通过 Hub 访问时，使用 `/settings?host=设备ID` 指定目标设备。在「Agent 运行时」选择默认运行时、填写命令名或绝对路径。路径留空时由 Host 自动查找。「探测」在 Host 上查找可执行文件，找到后只填入表单。Pi 历史目录可选，须填写已存在的绝对目录路径。已有浏览器偏好优先于 Host 默认值。
+从托盘打开「设置」，或在这台 Host 的网页打开 `/settings`。通过 Hub 访问时，使用 `/settings?host=设备ID` 指定目标设备。在「Agent 运行时」选择默认运行时、填写命令名或绝对路径。Host 启动时自动查找路径为空的 CLI，将找到的绝对路径写入 `config.json`。单独点击某行的「探测」会重新查找该 CLI，成功后立即保存新路径。Pi 历史目录可选，须填写已存在的绝对目录路径。已有浏览器偏好优先于 Host 默认值。
 
-Host 启动时自动探测已安装的 Agent。之后安装新 Agent，请在设置页的「Agent 运行时」中点击「刷新能力」。Host 会重新读取 macOS、Linux 登录 Shell 的 PATH 或 Windows 系统和用户的 Path。命令名会先按 PATH 查找，再尝试 `NVM_BIN`、Volta、asdf、`~/.nvm/versions/node/*/bin` 等目录。刷新只启用新发现的 Agent，已有会话继续使用原进程。
+点击「探测」时，macOS 和 Linux 在登录 Shell 中执行 `which`，Windows 用系统和用户的最新 Path 加上 Host 继承的 Path 执行 `where.exe`。Host 只接受可执行文件的绝对路径。若命令没有返回可用路径，Host 会继续搜索 PATH 和 `NVM_BIN`、Volta、asdf、`~/.nvm/versions/node/*/bin` 等常见目录。
 
-点击「保存」，从托盘菜单重启 Host，或手动重启命令行进程。页面会在重启后重新读取当前可用项、实际默认值和 Pi 工具审批能力，也可以点击「刷新能力」。若端口或钥匙已改，请从新地址打开设置并重新认证。页面会列出优先于文件的运行时环境变量。
+安装新 Agent 后，点击「刷新能力」重新读取 PATH 并补齐空路径。开关默认开启，点击后立即保存。关闭后仍可查看路径和可用状态，聊天页会隐藏该 Agent 和对应会话。重新开启后可继续使用原会话。正在执行任务时，请等任务结束后再关闭。
+
+手填路径或修改默认运行时后点击「保存」，新发现的 Agent 和默认运行时立即生效。替换路径后，下次启动该 Agent 进程时使用新路径。已有进程继续服务当前会话。页面会列出优先于文件的运行时环境变量。
+
+修改 Pi 历史目录、工具审批扩展，或清空已启用的 Agent 路径且自动查找失败时，需从托盘菜单重启 Host 或手动重启命令行进程。若端口或钥匙已改，请从新地址打开设置并重新认证。
 
 要逐次确认 Pi 模型工具调用，点击「填入随包扩展」，保存并重启。该扩展默认关闭。macOS 应用的文件位于 `Capri.app/Contents/Resources/pi-approval.ts`，Windows 托盘包位于 `Capri/bin/pi-approval.ts`，macOS 和 Linux 命令行 zip 中位于 `capri-host` 旁。单独下载的裸二进制需要另行提供扩展文件，源码位置为 `extensions/pi-approval.ts`。
 
-`GET /api/host/config` 和 `POST /api/host/config` 返回 `capabilityVersion: 13`、`running.instanceId`，以及存在覆盖时的 `runtimeEnv` 变量名。保存只提交改动字段，传空字符串可清除运行时覆盖。`GET /api/runtimes` 的 `instanceId` 随 Host 进程重启变化。`POST /api/host/detect-runtime` 的 `target` 支持 `agy`、`grok`、`pi`、`codex`、`dsh`、`opencode` 和 `pi_approval_extension`，成功返回 `ok` 和 `path`。这些设备设置仅供有权管理该设备的用户使用。
+`GET /api/host/config` 和 `POST /api/host/config` 返回 `capabilityVersion`、`running.instanceId`，以及存在覆盖时的 `runtimeEnv` 变量名。`runtimeHotReload: true` 表示 Host 支持即时应用命令路径和默认运行时，保存时按实际应用结果返回。`runtimeSwitches: true` 表示支持独立开关和自动保存探测结果。向配置接口单独提交 `{"detect_runtimes":true}` 可重新扫描并保存空缺路径。保存只提交改动字段，传空字符串可清除运行时覆盖。`GET /api/runtimes` 的 `instanceId` 随 Host 进程重启变化。`POST /api/host/detect-runtime` 的 `target` 支持 `agy`、`grok`、`pi`、`codex`、`dsh`、`opencode` 和 `pi_approval_extension`，成功返回 `ok` 和 `path`。这些设备设置仅供有权管理该设备的用户使用。
 
 可在 `CAPRI_HOME` 下的 `config.json` 中合并以下字段。默认目录是 `~/.capri-host`。修改后重启 Host。环境变量优先，省略未使用的字段。
 
 | 配置字段 | 环境变量 | 含义 |
 | --- | --- | --- |
 | `default_runtime` | `CAPRI_DEFAULT_RUNTIME` | `agy`、`grok`、`pi`、`dsh`、`codex` 或 `opencode`。已有浏览器偏好优先。Host 首选项为空或不可用时，按运行时 ID 升序选择第一个可用项 |
+| `runtime_enabled` | — | 按 ID 配置开关，例如 `{"codex":false}`。未指定的 Agent 默认开启 |
 | `pi_bin` | `PI_BIN` | 默认自动寻找 `pi`。托盘环境找不到时指定绝对路径 |
 | `grok_bin` | `GROK_BIN` | 自动探测 Grok Build，也可指定命令名或绝对路径 |
 | `pi_sessions_dir` | `CAPRI_PI_SESSIONS_DIR` | 可选。启动时发现这个绝对路径下的 Pi 原生 JSONL 历史，如 `~/.pi/agent/sessions` 展开后的路径 |

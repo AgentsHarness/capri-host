@@ -22,6 +22,17 @@ func Builtins(cfg config.Config, bus *eventbus.EventBus) []protocol.Driver {
 	return drivers
 }
 
+// Discover probes missing agents using the latest saved command overrides.
+func Discover(cfg config.Config, bus *eventbus.EventBus) func(string) protocol.Driver {
+	return func(id string) protocol.Driver {
+		file, err := config.LoadFile()
+		if err != nil {
+			return nil
+		}
+		return Builtin(cfg.WithRuntimeCommands(file), bus, id)
+	}
+}
+
 func Builtin(cfg config.Config, bus *eventbus.EventBus, id string) protocol.Driver {
 	switch id {
 	case "agy":
@@ -35,7 +46,8 @@ func Builtin(cfg config.Config, bus *eventbus.EventBus, id string) protocol.Driv
 	case "opencode":
 		return opencode.New(stdio.Find(cfg.OpenCodeBin), cfg.AgentEnv())
 	case "pi":
-		return pi.Driver{Bin: stdio.Find(cfg.PiBin), Env: cfg.AgentEnv(), SessionsDir: cfg.PiSessionsDir, ApprovalExtension: cfg.PiApprovalExtension}
+		return pi.Driver{Bin: stdio.Find(cfg.PiBin), LaunchPath: new(stdio.LaunchPath), Env: cfg.AgentEnv(),
+			SessionsDir: cfg.PiSessionsDir, ApprovalExtension: cfg.PiApprovalExtension}
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -418,10 +419,14 @@ func mustCwd() string {
 
 // normCwd 去掉 cwd 的尾部斜杠(根目录 "/" 除外),保证同一工作区的
 // "/a/b" 与 "/a/b/" 在 grok 侧落进同一个会话目录,不再分裂成两个
-// 编码目录(如 …/capri-host 与 …/capri-host%2F)。
+// 编码目录(如 …/capri-host 与 …/capri-host%2F)。Windows 上同时规范
+// 盘符大小写并去除 \\?\ 逐字前缀。
 func normCwd(cwd string) string {
 	if cwd == "" {
 		return cwd
+	}
+	if runtime.GOOS == "windows" || protocol.HasWindowsVerbatimPrefix(cwd) {
+		return protocol.NormalizeWindowsPath(cwd)
 	}
 	if t := strings.TrimRight(cwd, "/"); t != "" {
 		return t

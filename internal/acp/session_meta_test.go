@@ -69,7 +69,7 @@ func TestResumePermissionSnapshot(t *testing.T) {
 		result, err = b.ResumeSession(ctx, "s1", "/ws", map[string]any{"yoloMode": true, "autoMode": false})
 		return err
 	})
-	want := map[string]any{"currentModeId": "plan", "yoloMode": true, "autoMode": false}
+	want := map[string]any{"currentModeId": "plan", "plan": true, "permission": "always-approve", "yoloMode": true, "autoMode": false}
 	if !reflect.DeepEqual(result["modes"], want) || !reflect.DeepEqual(b.Snapshot().Modes, want) {
 		t.Fatalf("resume = %v, snapshot = %v, want %v", result["modes"], b.Snapshot().Modes, want)
 	}
@@ -89,6 +89,7 @@ func TestResumePermissionSnapshot(t *testing.T) {
 	}
 	b.recordPermissionMode("ask")
 	want["yoloMode"] = false
+	want["permission"] = "normal"
 	if got := focus(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("busy focus lost the live change: %v", got)
 	}
@@ -114,7 +115,7 @@ func TestResumePermissionAfterLiveChangeAndUnload(t *testing.T) {
 	b.recordPermissionMode("auto")
 	resolveNext(t, b, w, map[string]any{})
 	result := <-done
-	if result.err != nil || !reflect.DeepEqual(result.res, map[string]any{"yoloMode": false, "autoMode": true}) {
+	if result.err != nil || !reflect.DeepEqual(result.res, map[string]any{"plan": false, "permission": "auto", "yoloMode": false, "autoMode": true}) {
 		t.Fatalf("late resume overwrote live permission: %+v", result)
 	}
 	b.mu.Lock()

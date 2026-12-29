@@ -335,15 +335,32 @@ func (b *Bridge) AgentProcesses() map[int]string {
 	return agents
 }
 
+func (b *Bridge) SetExecutable(bin string) bool {
+	if bin == "" {
+		return false
+	}
+	b.mu.Lock()
+	b.cfg.Bin = bin
+	b.mu.Unlock()
+	return true
+}
+
+func (b *Bridge) Executable() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cfg.Bin
+}
+
 func (b *Bridge) ensureProcess() error {
 	b.mu.Lock()
 	if b.cmd != nil && b.cmd.Process != nil {
 		b.mu.Unlock()
 		return nil
 	}
+	bin := b.cfg.Bin
 	b.mu.Unlock()
 
-	cmd := exec.Command(b.cfg.Bin, "agent", "stdio")
+	cmd := exec.Command(bin, "agent", "stdio")
 	if env := b.agentProcessEnv(); len(env) > 0 {
 		// 追加在 os.Environ 之后：同名变量后者生效，这是「Agent 代理」
 		// 关闭时把继承来的代理变量覆盖成空的做法。
@@ -366,7 +383,7 @@ func (b *Bridge) ensureProcess() error {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("无法启动 %s: %w（请确认 grok CLI 已安装，或设置 GROK_BIN）", b.cfg.Bin, err)
+		return fmt.Errorf("无法启动 %s: %w（请确认 grok CLI 已安装，或设置 GROK_BIN）", bin, err)
 	}
 
 	rdCtx, cancelRd := context.WithCancel(context.Background())
@@ -386,7 +403,7 @@ func (b *Bridge) ensureProcess() error {
 	go b.readStderr(stderr)
 	go b.waitProcess(cmd)
 
-	log.Printf("[Capri-host] spawned %s agent stdio pid=%d", b.cfg.Bin, cmd.Process.Pid)
+	log.Printf("[Capri-host] spawned %s agent stdio pid=%d", bin, cmd.Process.Pid)
 	return nil
 }
 

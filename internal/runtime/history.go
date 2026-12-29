@@ -174,6 +174,9 @@ func (current *session) beginReplay() {
 		current.refreshNativeSize()
 		current.liveBase = current.record.StatsBytes
 	}
+	if current.record.NativeReplay && !current.record.Persisted && current.archiveData == nil {
+		current.archiveData = &archiveSnapshot{revision: current.archiveRevision}
+	}
 }
 
 func (current *session) endReplay() {
@@ -312,7 +315,7 @@ func (manager *Manager) SessionUpdates(ctx context.Context, id, cwd string, opti
 	if err != nil {
 		return capri.UpdatesPage{}, err
 	}
-	if state := owner.state(); state != nil && cwd != "" && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
+	if state := owner.state(); state != nil && cwd != "" && state.Cwd != "" && !protocol.SameWorkspace(cwd, state.Cwd) {
 		return capri.UpdatesPage{}, missing
 	}
 	return owner.records.SessionUpdates(ctx, id, cwd, options...)

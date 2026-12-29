@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // A manual RPC can emit a completion without a start, or only reply. Keep
@@ -130,7 +131,8 @@ func (b *Bridge) CompactSession(ctx context.Context, id, instructions string) (m
 			s.usageUsed = *job.used
 		}
 		b.usageLastUsed[id] = s.usageUsed
-		usage := Event{kType: "usage", kSessionID: id, kUsed: job.used}
+		usage := session.UsageEvent(nil)
+		usage[kSessionID], usage[kUsed] = id, job.used
 		if s.usageSize > 0 {
 			usage[kSize] = s.usageSize
 		}

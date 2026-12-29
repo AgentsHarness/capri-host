@@ -45,7 +45,7 @@ func agyWorkspaceKey(cwd string, extra []string) string {
 }
 
 func (d *Driver) agyWorkspace(cwd string) *Driver {
-	return &Driver{Kind: d.Kind, Bin: d.Bin, Env: slices.Clone(d.Env), startDir: filepath.Clean(cwd), agyCommands: newAGYCommands()}
+	return &Driver{Kind: d.Kind, Bin: d.Executable(), Env: slices.Clone(d.Env), startDir: filepath.Clean(cwd), agyCommands: newAGYCommands()}
 }
 
 func (d *Driver) agyWorkspacePool(cwd string, extra []string) *Driver {
@@ -56,7 +56,7 @@ func (d *Driver) agyWorkspacePool(cwd string, extra []string) *Driver {
 		d.agyPool = make(map[string]*Driver)
 	}
 	// Watchers read the process environment for their whole lifetime.
-	if sub := d.agyPool[key]; sub != nil && (sub.Bin == d.Bin && slices.Equal(sub.Env, d.Env) || !sub.unused()) {
+	if sub := d.agyPool[key]; sub != nil && (sub.Bin == d.Executable() && slices.Equal(sub.Env, d.Env) || !sub.unused()) {
 		return sub
 	}
 	sub := d.agyWorkspace(cwd)
@@ -101,6 +101,20 @@ func agyAuthRequired(err error) bool {
 		strings.Contains(msg, "authentication required")
 }
 
+type agyAuthError struct {
+	msg string
+	err error
+}
+
+func (e *agyAuthError) Error() string { return e.msg }
+
+// Unwrap exposes both a JSON-RPC error (so writeAgentError returns HTTP 200
+// {ok:false} instead of HTTP 502 that CDNs replace with HTML error pages) and
+// the original underlying error for errors.Is / errors.As callers.
+func (e *agyAuthError) Unwrap() []error {
+	return []error{&protocol.RPCError{Code: -32000, Msg: e.msg}, e.err}
+}
+
 func agyError(err error) error {
 	if err == nil {
 		return nil
@@ -113,7 +127,10 @@ func agyError(err error) error {
 		return protocol.ErrNotFound
 	}
 	if agyAuthRequired(err) {
-		return fmt.Errorf("Antigravity CLI 未登录，请先在 Host 终端手动运行 agy login 登录后重试（%w）", err)
+		return &agyAuthError{
+			msg: fmt.Sprintf("Antigravity CLI 未登录，请先在 Host 终端手动运行 agy login 登录后重试（%s）", err.Error()),
+			err: err,
+		}
 	}
 	return err
 }
@@ -344,7 +361,8 @@ func (d *Driver) DiscoverModels(ctx context.Context) (capri.ModelCatalog, error)
 	if d.Kind != "agy" {
 		return capri.ModelCatalog{}, nil
 	}
-	if d.Bin == "" {
+	bin := d.Executable()
+	if bin == "" {
 		return capri.ModelCatalog{}, protocol.ErrUnsupported
 	}
 	dir := d.startDir
@@ -355,8 +373,8 @@ func (d *Driver) DiscoverModels(ctx context.Context) (capri.ModelCatalog, error)
 		}
 		dir = home
 	}
-	env := stdio.WithBinPath(d.Bin, d.Env)
-	output, err := stdio.RunCommand(ctx, d.Bin, env, dir, "models")
+	env := stdio.WithBinPath(bin, d.Env)
+	output, err := stdio.RunCommand(ctx, bin, env, dir, "models")
 	if err != nil {
 		return capri.ModelCatalog{}, agyError(err)
 	}

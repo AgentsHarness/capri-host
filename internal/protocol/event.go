@@ -88,6 +88,7 @@ func FailedTurn(turnID string, err error) Event {
 func (e Event) LiveError() capri.Event {
 	out := capri.Event{"type": "error", "message": e.Text, "source": "agent"}
 	if e.TurnID != "" {
+		out["promptId"] = e.TurnID
 		out["meta"] = map[string]any{"promptId": e.TurnID}
 	}
 	if e.ErrorCode != "" {

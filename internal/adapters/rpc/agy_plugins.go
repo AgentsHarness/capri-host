@@ -124,7 +124,8 @@ func (d *Driver) agyPluginsList(ctx context.Context, src protocol.HistorySource,
 func (d *Driver) queryAGYCLIPlugins(ctx context.Context, runDir string, cfgOverrides map[string]bool) ([]agyDiscoveredPlugin, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	out, err := stdio.RunCommand(callCtx, d.Bin, stdio.WithBinPath(d.Bin, d.Env), runDir, "plugin", "list", "--json")
+	bin := d.Executable()
+	out, err := stdio.RunCommand(callCtx, bin, stdio.WithBinPath(bin, d.Env), runDir, "plugin", "list", "--json")
 	if err != nil {
 		return nil, agyError(err)
 	}
@@ -625,7 +626,8 @@ func (d *Driver) agyPluginsManage(ctx context.Context, _ protocol.HistorySource,
 	if len(raw) == 0 || json.Unmarshal(raw, &body) != nil {
 		return nil, protocol.ErrInvalid
 	}
-	if d.Bin == "" {
+	bin := d.Executable()
+	if bin == "" {
 		return nil, protocol.ErrUnsupported
 	}
 	if actionName(body) != "toggle" {
@@ -649,7 +651,7 @@ func (d *Driver) agyPluginsManage(ctx context.Context, _ protocol.HistorySource,
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if _, err := stdio.RunCommand(callCtx, d.Bin, stdio.WithBinPath(d.Bin, d.Env), home, "plugin", sub, name); err != nil {
+	if _, err := stdio.RunCommand(callCtx, bin, stdio.WithBinPath(bin, d.Env), home, "plugin", sub, name); err != nil {
 		return nil, agyError(err)
 	}
 	return object{"name": name, "enabled": enabled, "ok": true}, nil

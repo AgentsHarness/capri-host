@@ -18,13 +18,15 @@ import (
 type stubLibraryBridge struct {
 	coreAPI
 	archived      []capri.NativeSessionHit
+	searchHits    []capri.NativeSessionHit
+	bootstrapping bool
 	changeErr     error
 	workspaceErr  error
 	workspaceData any
 }
 
-func (b *stubLibraryBridge) StreamHistory(context.Context, capri.NativeSearchRequest, func([]capri.NativeSessionHit)) ([]capri.NativeSessionHit, error) {
-	return nil, nil
+func (b *stubLibraryBridge) StreamHistory(context.Context, capri.NativeSearchRequest, func([]capri.NativeSessionHit)) ([]capri.NativeSessionHit, bool, error) {
+	return b.searchHits, b.bootstrapping, nil
 }
 
 func (b *stubLibraryBridge) ArchivedSessions(context.Context, string) ([]capri.NativeSessionHit, error) {
@@ -176,5 +178,26 @@ func TestWriteAgentErrorClassifications(t *testing.T) {
 				t.Fatalf("unexpected body: %v", body)
 			}
 		})
+	}
+}
+
+func TestNativeSearchReturnsBootstrappingFlag(t *testing.T) {
+	dir := t.TempDir()
+	host := runtime.New(runtime.Config{Dir: dir}, minimalDriver{})
+	defer host.Shutdown()
+	bridge := &stubLibraryBridge{
+		coreAPI:       host,
+		searchHits:    []capri.NativeSessionHit{},
+		bootstrapping: true,
+	}
+	s := New(config.Config{}, bridge)
+
+	rec := postJSON(t, s, capri.NativeSearchPath, `{"runtimeId":"grok","query":"hello"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if body["ok"] != true || body["bootstrapping"] != true {
+		t.Fatalf("unexpected bootstrapping response: %v", body)
 	}
 }

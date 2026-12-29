@@ -294,12 +294,13 @@ func (d *Driver) endpoint(ctx context.Context, autoStart bool) (serverEndpoint, 
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	if _, err := stdio.RunCommand(startCtx, d.Bin, stdio.WithBinPath(d.Bin, d.Env), home, "service", "start"); err != nil {
+	bin := d.Executable()
+	if _, err := stdio.RunCommand(startCtx, bin, stdio.WithBinPath(bin, d.Env), home, "service", "start"); err != nil {
 		return serverEndpoint{}, fmt.Errorf("启动 OpenCode 服务失败: %w", err)
 	}
 	extraStateDir := ""
 	if _, ok := d.readServiceJSON(""); !ok {
-		if out, err := stdio.RunCommand(startCtx, d.Bin, stdio.WithBinPath(d.Bin, d.Env), home, "debug", "paths"); err == nil {
+		if out, err := stdio.RunCommand(startCtx, bin, stdio.WithBinPath(bin, d.Env), home, "debug", "paths"); err == nil {
 			for line := range strings.Lines(stdio.Text(out)) {
 				fields := strings.Fields(line)
 				if len(fields) >= 2 && fields[0] == "state" && filepath.IsAbs(fields[1]) {

@@ -175,6 +175,11 @@ func (b *Bridge) RenameSession(ctx context.Context, sid, title string) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	b.mu.Lock()
+	if s := b.sessions[sid]; s != nil {
+		s.Title = title
+	}
+	b.mu.Unlock()
 	b.Broadcast(Event{
 		kType:           "session_info",
 		kSessionID:      sid,

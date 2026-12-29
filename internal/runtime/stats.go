@@ -224,7 +224,7 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	busy := current.active != nil || !current.compactAt.IsZero()
 	reader, _ := current.peer.(protocol.LiveStats)
 	current.mu.Unlock()
-	if closed || cwd != "" && filepath.Clean(cwd) != record.Cwd {
+	if closed || cwd != "" && !protocol.SameWorkspace(cwd, record.Cwd) {
 		return protocol.Metrics{}, record, missing
 	}
 	source := record
@@ -277,13 +277,13 @@ func (current *session) metrics(ctx context.Context, cwd string, from, to int64,
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	if current.closed || current.generation != generation {
+	if current.closed || (current.generation != generation && generation != 0) {
 		return m, record, missing
 	}
 	// Native append and live delivery are independent during a turn. Only
 	// publish a delta boundary when no call crossed the read and the source
 	// is synchronized. A terminal refresh establishes the next baseline.
-	if err == nil && usageSeq == current.usageSeq && (statsReader == nil && reader == nil || !busy && current.active == nil && current.compactAt.IsZero()) {
+	if err == nil && current.generation == generation && usageSeq == current.usageSeq && (statsReader == nil && reader == nil || !busy && current.active == nil && current.compactAt.IsZero()) {
 		m.Stats.UsageSeq = &usageSeq
 	}
 	m.Incomplete = m.Incomplete || err != nil
@@ -315,6 +315,7 @@ type sessionUsage interface {
 }
 
 func (manager *Manager) SessionStats(ctx context.Context, cwd, id string) (*capri.Stats, error) {
+	manager.discoverArchiveID(ctx, id)
 	owner, err := manager.owner(id, true)
 	if err != nil {
 		return nil, err
@@ -323,7 +324,7 @@ func (manager *Manager) SessionStats(ctx context.Context, cwd, id string) (*capr
 	if !ok || !owner.driver.Info().Capabilities[capri.SessionStats] {
 		return nil, unsupported
 	}
-	if state := owner.state(); state != nil && cwd != "" && state.Cwd != "" && filepath.Clean(cwd) != filepath.Clean(state.Cwd) {
+	if state := owner.state(); state != nil && cwd != "" && state.Cwd != "" && !protocol.SameWorkspace(cwd, state.Cwd) {
 		return nil, missing
 	}
 	return reader.SessionStats(ctx, cwd, id)
@@ -352,7 +353,11 @@ func (current *session) SessionDetails(ctx context.Context, id string) (any, err
 	if err != nil {
 		return nil, err
 	}
-	d := capri.Details{SessionID: id, RuntimeID: record.Runtime, Cwd: record.Cwd, Model: m.Model, ReasoningEffort: m.Effort, APIBackend: m.API, Turns: m.Stats.Turns}
+	d := capri.Details{
+		SessionID: id, RuntimeID: record.Runtime, Cwd: record.Cwd, Model: m.Model,
+		ModelDisplayName: current.manager.resolveModelDisplayName(current.driver, m.Model),
+		ReasoningEffort:  m.Effort, APIBackend: m.API, Turns: m.Stats.Turns,
+	}
 	if record.NativeID != id {
 		d.ConversationID = record.NativeID
 	}
@@ -411,7 +416,7 @@ func (current *session) applyCatalogWindow(model string, catalog capri.ModelCata
 			window.Used = c.Used
 		}
 		current.record.Context = window
-		current.publish(capri.Event{"type": "usage", "used": window.Used, "size": window.Size})
+		current.publish(capri.UsageEvent(window))
 		return
 	}
 }

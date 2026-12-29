@@ -475,7 +475,7 @@ func TestPromptBudgetTimeoutOnLiveTurnIsNotSurfaced(t *testing.T) {
 	feedUpdate(t, b, "s1", "agent_message_chunk")
 	countEvents(sub, "sessions_changed") // 张开回合的那一次翻转，不计入本测试
 
-	if b.reportPromptFailure("s1", errors.New("session/prompt 超时")) {
+	if b.reportPromptFailure("s1", "", errors.New("session/prompt 超时")) {
 		t.Error("prompt-budget timeout on a streaming turn was surfaced as a turn error")
 	}
 	if ev, ok := firstEvent(sub, kError); ok {
@@ -496,7 +496,7 @@ func TestSilentTransportFailureStillSurfaced(t *testing.T) {
 	sub, unsub := b.Subscribe()
 	defer unsub()
 
-	if !b.reportPromptFailure("s1", errors.New("session/prompt 超时")) {
+	if !b.reportPromptFailure("s1", "", errors.New("session/prompt 超时")) {
 		t.Error("timeout with no agent activity at all was suppressed — want reported")
 	}
 	ev, ok := firstEvent(sub, kError)
@@ -514,7 +514,7 @@ func TestSilentTransportFailureStillSurfaced(t *testing.T) {
 	b.mu.Lock()
 	b.turns["s2"] = &observedTurn{open: true, seenAt: time.Now().Add(-turnLivenessWindow - time.Minute).UnixMilli()}
 	b.mu.Unlock()
-	if !b.reportPromptFailure("s2", errors.New("session/prompt 超时")) {
+	if !b.reportPromptFailure("s2", "", errors.New("session/prompt 超时")) {
 		t.Error("timeout after a long silent turn was suppressed — want reported")
 	}
 }
@@ -523,7 +523,7 @@ func TestPromptOwnershipRejection(t *testing.T) {
 	b, _ := metaReadyBridge(t)
 	sub, unsub := b.Subscribe()
 	defer unsub()
-	b.reportPromptFailure("s1", &RPCError{Kind: "session_in_use", Code: -32603, Msg: "Internal error"})
+	b.reportPromptFailure("s1", "", &RPCError{Kind: "session_in_use", Code: -32603, Msg: "Internal error"})
 	ev, ok := firstEvent(sub, kError)
 	if !ok || ev[kSessionID] != "s1" || ev["code"] != "session_in_use" || ev["source"] != "agent" {
 		t.Fatal(ev)

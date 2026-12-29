@@ -85,7 +85,11 @@ func (g gitWorkspace) mutate(op string, b gitRequest) (gitResult, error) {
 		case "stage":
 			args = []string{"add", "--"}
 		case "unstage":
-			args = []string{"reset", "-q", "--"}
+			if _, err := g.revision("HEAD"); err != nil {
+				args = []string{"rm", "-q", "-f", "--cached", "--ignore-unmatch", "--"}
+			} else {
+				args = []string{"reset", "-q", "--"}
+			}
 		case "discard":
 			if len(b.Paths) != 1 {
 				return nil, protocol.ErrInvalid

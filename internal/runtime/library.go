@@ -32,25 +32,67 @@ func (m *Manager) storeArchive(kind, grant string) (protocol.StoreArchive, error
 	return archive, nil
 }
 
+func (m *Manager) storeSearch(kind, grant string) (protocol.StoreSearch, error) {
+	driver := m.registry.Load().drivers[kind]
+	search, ok := driver.(protocol.StoreSearch)
+	if !ok || !m.runtimeInfo(driver).Capabilities[grant] {
+		return nil, protocol.ErrUnsupported
+	}
+	return search, nil
+}
+
+func (m *Manager) SessionPlan(_ context.Context, sessionID, cwd string) (string, error) {
+	if sessionID == "" || cwd == "" {
+		return "", protocol.ErrInvalid
+	}
+	owner, err := m.owner(sessionID, true)
+	if err != nil {
+		return "", err
+	}
+	if !m.runtimeInfo(owner.driver).Capabilities[capri.SessionPlan] {
+		return "", protocol.ErrUnsupported
+	}
+	reader, ok := owner.driver.(protocol.PlanReader)
+	if !ok {
+		return "", protocol.ErrUnsupported
+	}
+	content, ok := reader.SessionPlan(sessionID, cwd)
+	if !ok {
+		return "", nil
+	}
+	return content, nil
+}
+
 func nativeHit(kind string, s protocol.DiscoveredSession) capri.NativeSessionHit {
 	return capri.NativeSessionHit{SessionID: s.ID, RuntimeID: kind, Cwd: s.Cwd, Summary: s.Title, UpdatedAt: time.UnixMilli(s.Updated).UTC().Format(time.RFC3339Nano)}
 }
 
 func (m *Manager) SearchHistory(ctx context.Context, req capri.NativeSearchRequest) ([]capri.NativeSessionHit, error) {
-	return m.StreamHistory(ctx, req, nil)
+	hits, _, err := m.StreamHistory(ctx, req, nil)
+	return hits, err
 }
 
-func (m *Manager) StreamHistory(ctx context.Context, req capri.NativeSearchRequest, partial func([]capri.NativeSessionHit)) ([]capri.NativeSessionHit, error) {
+func (m *Manager) StreamHistory(ctx context.Context, req capri.NativeSearchRequest, partial func([]capri.NativeSessionHit)) ([]capri.NativeSessionHit, bool, error) {
 	req.Query = strings.TrimSpace(req.Query)
 	if req.Query == "" || len(req.Query) > 65536 || req.Limit < 0 || req.Limit > 100 {
-		return nil, protocol.ErrInvalid
+		return nil, false, protocol.ErrInvalid
 	}
 	if req.Limit == 0 {
 		req.Limit = 20
 	}
+	if search, err := m.storeSearch(req.RuntimeID, capri.NativeHistorySearch); err == nil {
+		hits, bootstrapping, err := search.SearchHistory(ctx, req.Query, req.Limit)
+		if err != nil {
+			return nil, false, err
+		}
+		if hits == nil {
+			hits = []capri.NativeSessionHit{}
+		}
+		return hits, bootstrapping, nil
+	}
 	library, err := m.library(req.RuntimeID, capri.NativeHistorySearch)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	m.refreshArchives(ctx)
 	var publish func([]protocol.HistoryMatch)
@@ -63,9 +105,9 @@ func (m *Manager) StreamHistory(ctx context.Context, req capri.NativeSearchReque
 	}
 	matches, err := library.SearchHistory(ctx, req.Query, req.Limit, publish)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return m.visibleHits(req, matches), nil
+	return m.visibleHits(req, matches), false, nil
 }
 
 func (m *Manager) visibleHits(req capri.NativeSearchRequest, matches []protocol.HistoryMatch) []capri.NativeSessionHit {
@@ -141,9 +183,19 @@ func (m *Manager) ArchivedSessions(ctx context.Context, kind string) ([]capri.Na
 	if err != nil {
 		return nil, err
 	}
+	m.mu.RLock()
+	activeNative := make(map[string]bool)
+	for _, current := range m.sessions {
+		current.mu.Lock()
+		if !current.closed && current.record.Runtime == kind && current.record.NativeID != "" {
+			activeNative[current.record.NativeID] = true
+		}
+		current.mu.Unlock()
+	}
+	m.mu.RUnlock()
 	rows := []capri.NativeSessionHit{}
 	for _, s := range sources {
-		if s.NativeID != "" && s.ID == library.ArchiveID(s.NativeID) && m.reserved(s.ID) && filepath.IsAbs(s.Cwd) {
+		if s.NativeID != "" && !activeNative[s.NativeID] && s.ID == library.ArchiveID(s.NativeID) && m.reserved(s.ID) && filepath.IsAbs(s.Cwd) {
 			rows = append(rows, nativeHit(kind, s))
 		}
 	}

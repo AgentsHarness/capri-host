@@ -37,7 +37,7 @@
 | **DeepSeek Harness** | 自动查找 `dsh`，可用 `CAPRI_DSH_BIN` 指定 | 切换模型及推理强度、查看后台任务和子 Agent |
 | **OpenCode V2** | 自动查找 `opencode`，可用 `CAPRI_OPENCODE_BIN` 指定 | 离线查看本机历史、切换工作模式、处理权限请求 |
 
-安装新的 Agent 后，点击「设置 → Agent 运行时 → 刷新能力」，Host 会重新读取 PATH 并启用新发现的 Agent。要固定某个版本，可在运行时设置中填写可执行文件的绝对路径，保存并重启。Host 会自行添加 `acp`、`app-server` 或 `--profile acp` 参数。
+Host 启动时或点击「设置 → Agent 运行时 → 刷新能力」时，自动查找并保存空缺的 CLI 路径。单项「探测」成功后立即保存，手填路径后点击「保存」。每个 Agent 可单独开关，关闭后保留路径和历史会话。替换路径后下次启动 Agent 进程时生效。Host 会自行添加 `acp`、`app-server` 或 `--profile acp` 参数。
 
 ### 2. 下载并启动 Host
 

@@ -220,7 +220,8 @@ func workspaceGitDiff(ctx context.Context, root *os.Root, body workspaceRequest)
 		} else if len(content) == 0 {
 			res.Note = "空文件"
 		} else {
-			patch = append([]byte("+"), bytes.ReplaceAll(bytes.TrimSuffix(content, []byte("\n")), []byte("\n"), []byte("\n+"))...)
+			normalized := bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n"))
+			patch = append([]byte("+"), bytes.ReplaceAll(bytes.TrimSuffix(normalized, []byte("\n")), []byte("\n"), []byte("\n+"))...)
 		}
 	} else {
 		args := []string{"diff", "--relative", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=all"}

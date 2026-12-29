@@ -53,6 +53,9 @@ func RunCommand(ctx context.Context, bin string, env []string, cwd string, args 
 		if msg := strings.TrimSpace(stderr.data.String()); msg != "" {
 			return nil, fmt.Errorf("%w: %.2000s", err, RedactText(msg))
 		}
+		if msg := strings.TrimSpace(stdout.data.String()); msg != "" {
+			return nil, fmt.Errorf("%w: %.2000s", err, RedactText(msg))
+		}
 		return nil, err
 	}
 	if stdout.truncated {

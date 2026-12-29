@@ -20,7 +20,7 @@ func TestBuiltinRuntimeSettings(t *testing.T) {
 	t.Setenv(config.HomeEnv, t.TempDir())
 	for _, driver := range Builtins(config.Config{}, eventbus.NewEventBus()) {
 		id := driver.Info().ID
-		if _, known := catalog.Detect(id); !known {
+		if _, known := catalog.Detect(t.Context(), id); !known {
 			t.Errorf("missing binary detection for %q", id)
 		}
 		var file config.File

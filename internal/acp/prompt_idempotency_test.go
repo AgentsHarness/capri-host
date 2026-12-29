@@ -43,6 +43,8 @@ func TestPromptIdDuplicateReportsSentinel(t *testing.T) {
 	b, w := metaReadyBridge(t)
 	ctx := context.Background()
 	opts := PromptOpts{MessageID: "m-1"}
+	events, cancel := b.Subscribe()
+	defer cancel()
 
 	done := make(chan error, 1)
 	go func() {
@@ -54,6 +56,9 @@ func TestPromptIdDuplicateReportsSentinel(t *testing.T) {
 		t.Fatalf("first prompt: %v", err)
 	}
 
+	if ev := nextEvent(t, events, "done"); ev["promptId"] != opts.MessageID {
+		t.Fatalf("missing fallback prompt identity: %v", ev)
+	}
 	before := w.frameCount()
 	sr, _, err := b.PromptWithOpts(ctx, "s1", []ContentBlock{{"type": "text", "text": "hi"}}, opts)
 	if err != nil {

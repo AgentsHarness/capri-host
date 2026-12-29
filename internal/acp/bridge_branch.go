@@ -274,8 +274,53 @@ func (b *Bridge) forkNative(ctx context.Context, source protocol.HistorySource, 
 			res["warning"] = fmt.Sprintf("子会话 %s 已创建，压缩后的上下文恢复未完成，请从名册核对：%v", id, err)
 		}
 	}
+	b.seedForkedSession(source.ID, id, cwd)
 	b.broadcastRosterChange()
 	return res, nil
+}
+
+func (b *Bridge) seedForkedSession(parentID, childID, cwd string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	src := b.sessions[parentID]
+	if src == nil {
+		return
+	}
+	child := b.sessions[childID]
+	if child == nil {
+		perm := src.permissionMode
+		if perm == "" {
+			perm = src.restorePermission
+		}
+		if perm == "" {
+			perm = b.permMode
+		}
+		b.sessions[childID] = &SessionState{
+			SessionID:         childID,
+			Cwd:               cwd,
+			Title:             src.Title,
+			CreatedAt:         time.Now().UnixMilli(),
+			unloaded:          true,
+			models:            cloneAny(src.models),
+			modes:             src.modesSnapshot(),
+			configOpts:        cloneAny(src.configOpts),
+			permissionMode:    perm,
+			restorePermission: perm,
+		}
+		return
+	}
+	if child.models == nil {
+		child.models = cloneAny(src.models)
+	}
+	if child.modes == nil {
+		child.modes = src.modesSnapshot()
+	}
+	if child.configOpts == nil {
+		child.configOpts = cloneAny(src.configOpts)
+	}
+	if child.permissionMode == "" {
+		child.permissionMode = src.permissionMode
+	}
 }
 
 func (b *Bridge) ResumeWorktree(ctx context.Context, req capri.WorktreeResumeRequest) (map[string]any, error) {
@@ -331,6 +376,7 @@ func (b *Bridge) ResumeWorktree(ctx context.Context, req capri.WorktreeResumeReq
 		destination == original || root == original || err != nil || !filepath.IsLocal(rel) || parent != source.ID {
 		res["warning"] = "工作树已派生，目录或父会话未能核实，请核对工作树和名册"
 	}
+	b.seedForkedSession(source.ID, id, cwd)
 	b.broadcastRosterChange()
 	return res, nil
 }

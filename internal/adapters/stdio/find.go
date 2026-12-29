@@ -10,20 +10,68 @@ import (
 	"runtime"
 	"slices"
 	"sync/atomic"
+	"time"
 )
+
+// LaunchPath overrides a driver's startup binary for subsequent processes.
+// A driver copied by value shares the same selection with its session handlers.
+type LaunchPath struct {
+	override atomic.Pointer[string]
+}
+
+func (p *LaunchPath) SetExecutable(path string) bool {
+	if p == nil || path == "" {
+		return false
+	}
+	p.override.Store(&path)
+	return true
+}
+
+func (p *LaunchPath) PathOr(initial string) string {
+	if p != nil {
+		if path := p.override.Load(); path != nil {
+			return *path
+		}
+	}
+	return initial
+}
 
 var refreshedPath atomic.Pointer[string]
 
 func RefreshPath(ctx context.Context) {
-	if path := systemPath(ctx); path != "" {
+	Probe(ctx, "")
+}
+
+// Probe refreshes PATH and asks the platform to resolve a built-in command.
+// An empty name only refreshes PATH for bulk discovery.
+func Probe(ctx context.Context, name string) string {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	path, bin := systemLookup(ctx, name)
+	if path != "" {
 		refreshedPath.Store(&path)
 	}
+	return bin
+}
+
+func executablePath(candidate string) string {
+	if !filepath.IsAbs(candidate) {
+		return ""
+	}
+	return Find(candidate)
 }
 
 func searchPath() string {
+	if extra := refreshedPath.Load(); extra != nil {
+		return mergedPath(*extra)
+	}
+	return os.Getenv("PATH")
+}
+
+func mergedPath(extra string) string {
 	path := os.Getenv("PATH")
-	if extra := refreshedPath.Load(); extra != nil && *extra != path {
-		return *extra + string(os.PathListSeparator) + path
+	if extra != "" && extra != path {
+		return extra + string(os.PathListSeparator) + path
 	}
 	return path
 }

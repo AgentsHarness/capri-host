@@ -55,12 +55,17 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 			manager.RefreshRuntimes()
 		}
 		snapshot := s.deviceSnapshot()
+		var installed map[string]bool
+		if manager, ok := s.bridge.(protocol.RuntimeConfigurer); ok {
+			installed = manager.RuntimeInstalled()
+		}
 		writeJSON(w, http.StatusOK, struct {
 			capri.RuntimeCatalog
-			HostID     string `json:"hostId"`
-			Ready      bool   `json:"ready"`
-			InstanceID string `json:"instanceId"`
-		}{RuntimeCatalog: snapshot.RuntimeCatalog, HostID: snapshot.HostID, Ready: snapshot.Ready, InstanceID: hostInstanceID})
+			Installed  map[string]bool `json:"installed,omitempty"`
+			HostID     string          `json:"hostId"`
+			Ready      bool            `json:"ready"`
+			InstanceID string          `json:"instanceId"`
+		}{Installed: installed, RuntimeCatalog: snapshot.RuntimeCatalog, HostID: snapshot.HostID, Ready: snapshot.Ready, InstanceID: hostInstanceID})
 	})
 	// Hub link: read the pairing/connection state, and pair at runtime with
 	// a code read off the hub. See http_hub.go.
@@ -92,6 +97,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+capri.ListPath, s.handleListSessions)
 	mux.HandleFunc("POST "+capri.StatePath, s.handleSessionState)
 	mux.HandleFunc("POST "+capri.UpdatesPath, s.handleSessionUpdates)
+	mux.HandleFunc("POST "+capri.SessionPlanPath, s.handleSessionPlan)
 	mux.HandleFunc("POST "+capri.SubagentCancelPath, s.handleSubagentCancel)
 	mux.HandleFunc("POST "+capri.SubagentMessagePath, s.handleSubagentMessage)
 	mux.HandleFunc("POST "+capri.TaskKillPath, s.handleTaskKill)

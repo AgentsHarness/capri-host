@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
@@ -203,6 +204,7 @@ func localHomeRelative(p string) (string, bool) {
 
 // cleanWindowsLocalPath 归一化 Windows 路径（纯字符串处理，可跨平台测试）。
 func cleanWindowsLocalPath(p, home string) string {
+	p = protocol.StripWindowsVerbatim(p)
 	p = strings.ReplaceAll(p, `\`, "/")
 	// MSYS/Git-Bash 盘符写法：/d/aiwork → d:/aiwork（首段恰好一个字母）。
 	// /Users/x 这种首段更长的路径不在此列，走下面的"补盘符"分支。

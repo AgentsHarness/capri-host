@@ -90,6 +90,8 @@ type agyStep struct {
 
 func (a agyTranscript) Statistics(ctx context.Context, src protocol.HistorySource, from, to int64) (protocol.Metrics, error) {
 	m := protocol.NewMetrics(from, to)
+	// AGY transcripts include reasoning tokens in output_tokens without a separate breakdown.
+	m.ReasoningOmitted = true
 	info, err := os.Lstat(src.File)
 	if err != nil {
 		return m, err

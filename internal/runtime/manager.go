@@ -24,34 +24,37 @@ import (
 type Config struct {
 	HostID, HostName string
 	Dir, Preferred   string
+	Enabled          map[string]bool
 	Bus              *eventbus.EventBus
 	Discover         func(string) protocol.Driver
 }
 
 type Manager struct {
-	bus            *eventbus.EventBus
-	dir            string
-	registry       atomic.Pointer[driverRegistry]
-	refreshMu      sync.Mutex
-	previewMu      sync.Mutex
-	previewFlights map[string]*previewFlight
-	discover       func(string) protocol.Driver
-	preferred      string
-	driverCtx      context.Context
-	mu             sync.RWMutex
-	identity       capri.HostSnapshot
-	closed         bool
-	stopDrivers    context.CancelFunc
-	driverTasks    sync.WaitGroup
-	sessions       map[string]*session
-	archiveMu      sync.Mutex
-	libraryMu      sync.RWMutex
-	archiveScan    chan struct{}
-	archiveAccess  time.Time
-	archiveChecked time.Time
-	activityReads  sync.Map // activityKey -> *activityRead
-	residents      sync.Map // *session -> public ID, while opening or attached
-	idleChanged    chan struct{}
+	bus              *eventbus.EventBus
+	dir              string
+	registry         atomic.Pointer[driverRegistry]
+	refreshMu        sync.Mutex
+	previewMu        sync.Mutex
+	previewFlights   map[string]*previewFlight
+	discover         func(string) protocol.Driver
+	preferred        string
+	driverCtx        context.Context
+	mu               sync.RWMutex
+	identity         capri.HostSnapshot
+	closed           bool
+	stopDrivers      context.CancelFunc
+	driverTasks      sync.WaitGroup
+	started          map[string]bool
+	watchingArchives bool
+	sessions         map[string]*session
+	archiveMu        sync.Mutex
+	libraryMu        sync.RWMutex
+	archiveScan      chan struct{}
+	archiveAccess    time.Time
+	archiveChecked   time.Time
+	activityReads    sync.Map // activityKey -> *activityRead
+	residents        sync.Map // *session -> public ID, while opening or attached
+	idleChanged      chan struct{}
 }
 
 // The preferred runtime wins. Otherwise use the first available catalog ID.
@@ -65,7 +68,7 @@ func New(cfg Config, drivers ...protocol.Driver) *Manager {
 		identity: capri.HostSnapshot{ReadySnapshot: capri.ReadySnapshot{HostID: cfg.HostID, HostName: cfg.HostName}, HomeDir: home, PermissionMode: "ask"},
 		sessions: make(map[string]*session), idleChanged: make(chan struct{}, 1),
 		discover: cfg.Discover, preferred: cfg.Preferred}
-	registry := newRegistry(cfg.Preferred, drivers)
+	registry := newRegistry(cfg.Preferred, drivers, cfg.Enabled)
 	manager.registry.Store(registry)
 	manager.sessions = manager.initialSessions(registry, registry.drivers)
 	return manager
@@ -91,11 +94,16 @@ func (manager *Manager) hostStatus() capri.HostSnapshot {
 	return manager.identity
 }
 
-func (manager *Manager) all() []*session {
+func (manager *Manager) all() []*session { return manager.sessionsFor(nil) }
+
+func (manager *Manager) sessionsFor(registry *driverRegistry) []*session {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
 	out := make([]*session, 0, len(manager.sessions))
 	for _, current := range manager.sessions {
+		if registry != nil && registry.drivers[current.kind] == nil {
+			continue
+		}
 		out = append(out, current)
 	}
 	return out
@@ -126,11 +134,10 @@ func (manager *Manager) AgentProcesses() map[int]string {
 	for current := range manager.liveSessions {
 		current.mu.Lock()
 		peer, ok := current.peer.(protocol.ProcessPeer)
-		kind := current.record.Runtime
 		current.mu.Unlock()
 		if ok {
 			if pid := peer.AgentPID(); pid > 0 {
-				agents[pid] = manager.registry.Load().drivers[kind].Info().Name
+				agents[pid] = current.driver.Info().Name
 			}
 		}
 	}
@@ -187,7 +194,7 @@ func (manager *Manager) Snapshot() capri.Status {
 	status.Roster, status.PendingRequests = roster, pending
 	status.DefaultRuntimeID = registry.defaultID
 	if registry.defaultID == "" {
-		status.BootError = "未找到可用的 Agent，请配置运行时路径"
+		status.BootError = "暂无可用的 Agent，请在设置中启用或配置运行时"
 	}
 	for current := range manager.liveSessions {
 		row, pending, resident := current.snapshot()
@@ -200,8 +207,12 @@ func (manager *Manager) Snapshot() capri.Status {
 		status.Busy = status.Busy || row.Busy
 		status.Roster = append(status.Roster, row.Snapshot())
 	}
-	status.Runtimes = make([]capri.RuntimeInfo, 0, len(registry.drivers))
-	for _, driver := range registry.drivers {
+	status.Runtimes = make([]capri.RuntimeInfo, 0, len(registry.all))
+	for id, driver := range registry.all {
+		if registry.drivers[id] == nil {
+			status.Runtimes = append(status.Runtimes, capri.RuntimeInfo{ID: id, Name: driver.Info().Name, CapabilityVersion: capri.CapabilityVersion, Capabilities: map[string]bool{}})
+			continue
+		}
 		info := manager.runtimeInfo(driver)
 		info.RunningSessions = counts[info.ID]
 		status.Runtimes = append(status.Runtimes, info)
@@ -246,6 +257,7 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 		capabilities[capri.SessionArchive] = true
 	}
 	_, library := driver.(protocol.SessionLibrary)
+	_, storeSearch := driver.(protocol.StoreSearch)
 	_, storeArchive := driver.(protocol.StoreArchive)
 	if capabilities[capri.NativeDirectDelete] {
 		_, capabilities[capri.NativeDirectDelete] = driver.(protocol.NativeDeleter)
@@ -254,7 +266,10 @@ func (manager *Manager) runtimeInfo(driver protocol.Driver) capri.RuntimeInfo {
 		}
 	}
 	if capabilities[capri.NativeHistorySearch] {
-		capabilities[capri.NativeHistorySearch] = info.Available && library
+		capabilities[capri.NativeHistorySearch] = info.Available && (library || storeSearch)
+	}
+	if capabilities[capri.SessionPlan] {
+		_, capabilities[capri.SessionPlan] = driver.(protocol.PlanReader)
 	}
 	for _, key := range []string{capri.NativeArchive, capri.NativeDelete} {
 		if capabilities[key] {
@@ -327,15 +342,18 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 		if !manager.runtimeInfo(driver).Capabilities[capri.SessionModes] {
 			return "", result, unsupported
 		}
-		if _, store := driver.(protocol.SessionStore); store {
-			return "", result, unsupported
-		}
 	}
 	if err := checkSeeds(driver, cfg.MCPServers, cfg.Meta); err != nil {
 		return "", result, err
 	}
 	if store, ok := driver.(protocol.SessionStore); ok {
-		peer, opened, err := store.Open(ctx, protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}, protocol.Sink{})
+		openOpts := protocol.OpenOptions{Cwd: cfg.Cwd, AdditionalDirectories: cfg.AdditionalDirectories, MCPServers: cfg.MCPServers, Meta: cfg.Meta}
+		if cfg.RuntimeMode != nil {
+			openOpts.Permission = cfg.RuntimeMode.Permission
+			openOpts.Plan = cfg.RuntimeMode.Plan
+			openOpts.AgentPreset = cfg.RuntimeMode.AgentPreset
+		}
+		peer, opened, err := store.Open(ctx, openOpts, protocol.Sink{})
 		if err == nil {
 			owner, resolveErr := manager.resolve(opened.NativeID)
 			if opened.NativeID == "" || resolveErr != nil || owner.driver.Info().ID != kind {
@@ -380,7 +398,7 @@ func (manager *Manager) CreateWithModel(ctx context.Context, cfg capri.SessionCo
 	if preset == "" && cfg.RuntimeMode != nil {
 		preset = cfg.RuntimeMode.AgentPreset
 	}
-	current := manager.newSession(record)
+	current := manager.sessionFor(registry, record)
 	current.op.Lock()
 	defer current.endOp()
 	if err := current.openWith(ctx, openIntent{agentPreset: preset}); err != nil {
@@ -515,7 +533,7 @@ func (manager *Manager) list(cwd string) []capri.SessionState {
 }
 
 func (manager *Manager) listWithCensus(cwd string, counts map[string]censusView) []capri.SessionState {
-	sessions := manager.all()
+	sessions := manager.sessionsFor(manager.registry.Load())
 	var rows []capri.SessionState
 	if cwd == "" {
 		rows = make([]capri.SessionState, 0, len(sessions))
@@ -581,7 +599,7 @@ func (current *session) ResumeSession(ctx context.Context, id, cwd string, meta 
 func (current *session) LoadSession(ctx context.Context, id, cwd string, _ ...map[string]any) (map[string]any, error) {
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	if current.closed || cwd != "" && filepath.Clean(cwd) != current.record.Cwd {
+	if current.closed || cwd != "" && !protocol.SameWorkspace(cwd, current.record.Cwd) {
 		return nil, protocol.ErrNotFound
 	}
 	if current.indexPending {
@@ -667,6 +685,7 @@ func (manager *Manager) StartDrivers(ctx context.Context) {
 		return
 	}
 	manager.driverCtx, manager.stopDrivers = context.WithCancel(ctx)
+	manager.started = make(map[string]bool)
 	registry := manager.registry.Load()
 	manager.startDriversLocked(registry.drivers, len(registry.archives) > 0)
 }
@@ -676,13 +695,15 @@ func (manager *Manager) startDriversLocked(drivers map[string]protocol.Driver, s
 	if ctx == nil || ctx.Err() != nil {
 		return
 	}
-	if startArchives {
+	if startArchives && !manager.watchingArchives {
+		manager.watchingArchives = true
 		manager.driverTasks.Go(func() { manager.watchArchives(ctx) })
 	}
 	for kind, driver := range drivers {
-		if !driver.Info().Available {
+		if manager.started[kind] || !driver.Info().Available {
 			continue
 		}
+		manager.started[kind] = true
 		if active, ok := driver.(protocol.ActiveArchive); ok {
 			if changes := active.ArchiveChanges(); changes != nil {
 				manager.driverTasks.Go(func() { manager.watchArchiveChanges(ctx, kind, active, changes) })
@@ -721,11 +742,16 @@ func (manager *Manager) Shutdown() {
 			current.stop()
 		})
 	}
-	for _, archive := range manager.registry.Load().archives {
-		group.Go(archive.CloseArchive)
-	}
-	for _, store := range manager.registry.Load().stores {
-		store.Shutdown()
+	for _, driver := range manager.registry.Load().all {
+		if !driver.Info().Available {
+			continue
+		}
+		if archive, ok := driver.(protocol.SessionArchive); ok {
+			group.Go(archive.CloseArchive)
+		}
+		if store, ok := driver.(protocol.SessionStore); ok {
+			store.Shutdown()
+		}
 	}
 	group.Wait()
 }

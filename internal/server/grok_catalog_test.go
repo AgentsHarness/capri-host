@@ -88,7 +88,7 @@ func TestGrokColdStartAndNativeLists(t *testing.T) {
 	if !strings.Contains(string(history), "history") {
 		t.Fatalf("local history: %s", history)
 	}
-	post(capri.GrokModeSetPath, `{"modeId":"auto"}`)
+	post(capri.RuntimeModesPath, `{"runtimeId":"grok"}`)
 	if snap := d.Snapshot(); snap.AgentStartedAt != 0 || snap.BootError != "" || len(d.AgentProcesses()) != 0 {
 		t.Fatal("startup, history or preference sync spawned an agent")
 	}
@@ -112,6 +112,38 @@ func grokCatalogServer(t *testing.T) (*Server, *grok.Driver, string, string) {
 	host := runtime.New(runtime.Config{Dir: home, Bus: bus, Preferred: "grok"}, d, &sharedCatalogDriver{id: "other"})
 	t.Cleanup(host.Shutdown)
 	return New(cfg, host), d, home, recorded
+}
+
+func TestGrokSearchFromHandshakeToNativeIndex(t *testing.T) {
+	t.Setenv("CAPRI_FIXTURE_CATALOG_RESPONSES", `{"_x.ai/session/search":{"bootstrapping":true,"results":[
+		{"sessionId":"search-hit","cwd":"/tmp","summary":"Indexed conversation","snippet":"Matched search text","updatedAt":"2026-01-01T00:00:00Z"}
+	]}}`)
+	s, _, _, recorded := grokCatalogServer(t)
+	hello := readSSEHello(t, s)
+	var advertised bool
+	for _, item := range hello["runtimes"].([]any) {
+		info := item.(map[string]any)
+		if info["id"] == "grok" {
+			advertised = info["capabilities"].(map[string]any)[capri.NativeHistorySearch] == true
+		}
+	}
+	if !advertised {
+		t.Fatal("Grok search missing from hello", hello["runtimes"])
+	}
+	rec := postJSON(t, s, capri.NativeSearchPath, `{"runtimeId":"grok","query":"search text","limit":7}`)
+	var response capri.NativeSearchResponse
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &response) != nil || !response.OK || !response.Bootstrapping || len(response.Result) != 1 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	hit := response.Result[0]
+	if hit.RuntimeID != "grok" || hit.SessionID != "search-hit" || hit.Snippet != "Matched search text" {
+		t.Fatal(hit)
+	}
+	req := findRequest(t, readRecordedRequests(t, recorded), "_x.ai/session/search")
+	params := req["params"].(map[string]any)
+	if params["query"] != "search text" || params["limit"] != 7.0 || params["includeContent"] != true {
+		t.Fatal(params)
+	}
 }
 
 func TestGrokDirectDeleteViaArchiveRoute(t *testing.T) {
@@ -138,7 +170,7 @@ func TestGrokDirectDeleteChecksVisibleOwner(t *testing.T) {
 	writeGrokSummary(t, home, "/elsewhere", "duplicate")
 	change := func(sid, cwd, action string, success bool) {
 		t.Helper()
-		body, _ := json.Marshal(capri.ArchiveChange{RuntimeID: "grok", Target: capri.Target{SessionID: sid, Cwd: cwd}, Action: action})
+		body, _ := json.Marshal(capri.ArchiveChange{RuntimeID: "grok", SessionID: sid, Cwd: cwd, Action: action})
 		rec := postJSON(t, s, capri.ChangeArchivePath, string(body))
 		if (rec.Code == 200) != success {
 			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())

@@ -209,25 +209,22 @@ func TestMemoryForgetEndpoint(t *testing.T) {
 	}
 }
 
-// ── POST /api/extensions/grok/mode/toggle-plan ──────────────────────────────────────
+// ── POST /api/session/set-mode (plan toggle via standard sessionModes) ───────
 
 func TestTogglePlanModeEndpoint(t *testing.T) {
 	s, _ := newFakeAgentServer(t)
+	sid := createActiveSession(t, s)
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, capri.GrokModeTogglePlanPath, `{"sessionId":"sess-1"}`)
+	rec := postJSON(t, s, capri.SetRuntimeModePath, `{"runtimeId":"grok","sessionId":"`+sid+`","plan":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	m := decodeBody(t, rec)
-	if m["ok"] != true {
-		t.Fatalf("resp = %s, want ok:true", rec.Body.String())
-	}
-	// The method is sent as a fire-and-forget notification — no planMode
-	// reply exists; the frontend applies its local desired state.
-	if m["planMode"] != nil {
-		t.Fatalf("resp = %s, want no planMode (notification, no reply)", rec.Body.String())
+	result, _ := m["result"].(map[string]any)
+	if m["ok"] != true || result["plan"] != true || result["planDuringTurn"] != true {
+		t.Fatalf("resp = %s, want ok:true with plan:true", rec.Body.String())
 	}
 
 	var gotModesUpdate bool
@@ -239,14 +236,16 @@ func TestTogglePlanModeEndpoint(t *testing.T) {
 				gotModesUpdate = true
 			}
 		case <-deadline:
-			t.Fatalf("timed out waiting for modes_update after toggle-plan-mode")
+			t.Fatalf("timed out waiting for modes_update after set-mode plan")
 		}
 	}
 
-	// No sessionId and no active session → 404.
-	rec2 := postJSON(t, s, capri.GrokModeTogglePlanPath, `{}`)
-	if rec2.Code != http.StatusNotFound {
+	// Missing sessionId → 400; unknown sessionId → 404.
+	if rec2 := postJSON(t, s, capri.SetRuntimeModePath, `{"runtimeId":"grok","plan":true}`); rec2.Code != http.StatusBadRequest {
 		t.Fatalf("no-session status = %d, body=%s", rec2.Code, rec2.Body.String())
+	}
+	if rec3 := postJSON(t, s, capri.SetRuntimeModePath, `{"runtimeId":"grok","sessionId":"missing","plan":true}`); rec3.Code != http.StatusNotFound {
+		t.Fatalf("missing-session status = %d, body=%s", rec3.Code, rec3.Body.String())
 	}
 }
 
@@ -322,7 +321,7 @@ func TestSetModePermissionModeNotification(t *testing.T) {
 	notifPath := filepath.Join(t.TempDir(), "notifs.jsonl")
 	t.Setenv(ACPHostFakeAgentRecordNotifs, notifPath)
 	s, _ := newFakeAgentServer(t)
-	createActiveSession(t, s)
+	sid := createActiveSession(t, s)
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
@@ -337,18 +336,20 @@ func TestSetModePermissionModeNotification(t *testing.T) {
 		{modeID: "always-approve", yolo: true, auto: false, permission: "always-approve"},
 	}
 	for _, tc := range cases {
-		rec := postJSON(t, s, capri.GrokModeSetPath,
-			`{"modeId":`+strconv.Quote(tc.modeID)+`}`)
+		rec := postJSON(t, s, capri.SetRuntimeModePath,
+			`{"runtimeId":"grok","sessionId":`+strconv.Quote(sid)+`,"permission":`+strconv.Quote(tc.modeID)+`}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("set-mode %s status = %d, body=%s", tc.modeID, rec.Code, rec.Body.String())
 		}
-		if m := decodeBody(t, rec); m["ok"] != true {
-			t.Fatalf("set-mode %s resp = %s, want ok:true", tc.modeID, rec.Body.String())
+		m := decodeBody(t, rec)
+		result, _ := m["result"].(map[string]any)
+		if m["ok"] != true || result["permission"] != tc.modeID {
+			t.Fatalf("set-mode %s resp = %s, want ok:true with permission %s", tc.modeID, rec.Body.String(), tc.modeID)
 		}
 	}
 
 	for _, legacy := range []string{"yolo", "always_approve"} {
-		rec := postJSON(t, s, capri.GrokModeSetPath, `{"modeId":`+strconv.Quote(legacy)+`}`)
+		rec := postJSON(t, s, capri.SetRuntimeModePath, `{"runtimeId":"grok","sessionId":`+strconv.Quote(sid)+`,"permission":`+strconv.Quote(legacy)+`}`)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("unexpected status for obsolete mode %s: %d", legacy, rec.Code)
 		}
@@ -400,7 +401,7 @@ func TestSetModePlanStillSessionSetMode(t *testing.T) {
 	ch, unsub := s.bridge.Subscribe()
 	defer unsub()
 
-	rec := postJSON(t, s, capri.GrokModeSetPath, `{"modeId":"plan","sessionId":"`+sid+`"}`)
+	rec := postJSON(t, s, capri.SetRuntimeModePath, `{"runtimeId":"grok","sessionId":"`+sid+`","plan":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -415,8 +416,8 @@ func TestSetModePlanStillSessionSetMode(t *testing.T) {
 			t.Fatalf("type = %v, want modes_update", ev["type"])
 		}
 		modes, _ := ev["modes"].(map[string]any)
-		if modes["currentModeId"] != "plan" {
-			t.Fatalf("currentModeId = %v, want plan", modes["currentModeId"])
+		if modes["currentModeId"] != "plan" || modes["plan"] != true {
+			t.Fatalf("modes = %v, want currentModeId=plan and plan=true", modes)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for modes_update broadcast")

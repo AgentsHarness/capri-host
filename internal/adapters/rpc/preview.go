@@ -131,14 +131,14 @@ func (driver *Driver) CompleteModelPreview() bool { return driver.Kind == "codex
 
 func (driver *Driver) PreviewSources() []string {
 	if driver.Kind == "agy" {
-		return []string{driver.Bin}
+		return []string{driver.Executable()}
 	}
 	home, err := driver.archiveHome()
 	if err != nil {
 		return nil
 	}
 	if driver.Kind == "dsh" {
-		return append([]string{driver.Bin, filepath.Join(home, ".agent-presets")}, dshPatchPaths(home)...)
+		return append([]string{driver.Executable(), filepath.Join(home, ".agent-presets")}, dshPatchPaths(home)...)
 	}
-	return []string{driver.Bin, filepath.Join(home, "config.toml")}
+	return []string{driver.Executable(), filepath.Join(home, "config.toml")}
 }

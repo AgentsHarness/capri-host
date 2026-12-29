@@ -15,7 +15,7 @@ import (
 )
 
 type sessionLibrary interface {
-	StreamHistory(context.Context, capri.NativeSearchRequest, func([]capri.NativeSessionHit)) ([]capri.NativeSessionHit, error)
+	StreamHistory(context.Context, capri.NativeSearchRequest, func([]capri.NativeSessionHit)) ([]capri.NativeSessionHit, bool, error)
 	ArchivedSessions(context.Context, string) ([]capri.NativeSessionHit, error)
 	ChangeArchive(context.Context, capri.ArchiveChange) (capri.NativeSessionHit, error)
 }
@@ -30,6 +30,7 @@ func (s *Server) registerLibraryRoutes(mux *http.ServeMux) {
 			ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 			defer cancel()
 			var result any
+			var bootstrapping bool
 			var err error
 			if path == capri.ChangeArchivePath {
 				var change capri.ArchiveChange
@@ -51,7 +52,7 @@ func (s *Server) registerLibraryRoutes(mux *http.ServeMux) {
 						streamHistory(ctx, library, req, w, flusher)
 						return
 					}
-					result, err = library.StreamHistory(ctx, req, nil)
+					result, bootstrapping, err = library.StreamHistory(ctx, req, nil)
 				} else {
 					var hits []capri.NativeSessionHit
 					hits, err = library.ArchivedSessions(ctx, req.RuntimeID)
@@ -67,7 +68,11 @@ func (s *Server) registerLibraryRoutes(mux *http.ServeMux) {
 				writeAgentError(w, path, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result})
+			resp := map[string]any{"ok": true, "result": result}
+			if bootstrapping {
+				resp["bootstrapping"] = true
+			}
+			writeJSON(w, http.StatusOK, resp)
 		})
 	}
 }
@@ -178,12 +183,16 @@ func streamHistory(ctx context.Context, library sessionLibrary, req capri.Native
 			cancel()
 		}
 	}
-	result, err := library.StreamHistory(ctx, req, func(hits []capri.NativeSessionHit) {
+	result, bootstrapping, err := library.StreamHistory(ctx, req, func(hits []capri.NativeSessionHit) {
 		write(map[string]any{"ok": true, "partial": true, "result": hits})
 	})
 	if err != nil {
 		write(map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	write(map[string]any{"ok": true, "result": result})
+	final := map[string]any{"ok": true, "result": result}
+	if bootstrapping {
+		final["bootstrapping"] = true
+	}
+	write(final)
 }

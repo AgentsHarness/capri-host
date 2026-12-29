@@ -9,10 +9,13 @@ import (
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/catalog"
 	"github.com/AgentsHarness/capri-host/internal/config"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 type hostConfigResponse struct {
+	RuntimeSwitches   bool        `json:"runtimeSwitches,omitempty"`
+	RuntimeHotReload  bool        `json:"runtimeHotReload,omitempty"`
 	CapabilityVersion int         `json:"capabilityVersion"`
 	RuntimeEnv        []string    `json:"runtimeEnv,omitempty"`
 	OK                bool        `json:"ok"`
@@ -28,6 +31,7 @@ type hostConfigResponse struct {
 }
 
 type hostConfigUpdate struct {
+	DetectRuntimes bool `json:"detect_runtimes"`
 	catalog.RuntimePatch
 	runtimeConfigUpdate
 	Bind               *string            `json:"bind"`
@@ -58,12 +62,15 @@ func (s *Server) handleGetHostConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeHostConfig(w, cfgFile)
+	_, live := s.bridge.(protocol.RuntimeConfigurer)
+	s.writeHostConfig(w, cfgFile, live)
 }
 
-func (s *Server) writeHostConfig(w http.ResponseWriter, cfgFile config.File) {
+func (s *Server) writeHostConfig(w http.ResponseWriter, cfgFile config.File, live bool) {
 	var resp hostConfigResponse
 	resp.OK = true
+	resp.RuntimeHotReload = live
+	_, resp.RuntimeSwitches = s.bridge.(protocol.RuntimeConfigurer)
 	resp.CapabilityVersion = capri.CapabilityVersion
 	resp.Running.InstanceID = hostInstanceID
 	for _, key := range []string{"CAPRI_DEFAULT_RUNTIME", "GROK_BIN", "PI_BIN", "CAPRI_PI_SESSIONS_DIR", "CAPRI_PI_APPROVAL_EXTENSION", "CAPRI_AGY_BIN", "CAPRI_CODEX_BIN", "CAPRI_DSH_BIN", "CAPRI_OPENCODE_BIN"} {
@@ -97,6 +104,36 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	manager, live := s.bridge.(protocol.RuntimeConfigurer)
+	runtimeEdit := body.RuntimePatch != (catalog.RuntimePatch{})
+	if live && (runtimeEdit || body.DetectRuntimes) {
+		s.runtimeMu.Lock()
+		defer s.runtimeMu.Unlock()
+	}
+	if body.DetectRuntimes {
+		if body != (hostConfigUpdate{DetectRuntimes: true}) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "刷新运行时请单独提交"})
+			return
+		}
+		file, err := catalog.AutoDetect(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存探测路径失败: " + err.Error()})
+			return
+		}
+		if refresher, ok := s.bridge.(protocol.RuntimeRefresher); ok {
+			refresher.RefreshRuntimes()
+		}
+		s.writeHostConfig(w, file, live)
+		return
+	}
+	if live && body.RuntimeEnabled != nil {
+		for id, enabled := range *body.RuntimeEnabled {
+			if !enabled && manager.RuntimeBusy(id) {
+				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": id + " 正在执行任务，请等任务结束后再关闭"})
+				return
+			}
+		}
+	}
 	var renameName string
 	var validationErr error
 	var saved config.File
@@ -147,9 +184,6 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.HubQUIC != nil {
 			f.HubQUIC = *body.HubQUIC
-			if *body.HubQUIC {
-				f.HubQUICDisable = false
-			}
 		}
 		if body.StartHostOnLaunch != nil {
 			f.StartHostOnLaunch = body.StartHostOnLaunch
@@ -185,6 +219,11 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if live && runtimeEdit {
+		effective := s.cfg.WithRuntimeCommands(saved)
+		live = manager.ConfigureRuntimes(effective.DefaultRuntime, body.Paths(effective), saved.RuntimeEnabled)
+	}
+
 	if renameName != "" {
 		if ctl := s.hubController(); ctl != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), hostRenameTimeout)
@@ -193,5 +232,5 @@ func (s *Server) handlePostHostConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.writeHostConfig(w, saved)
+	s.writeHostConfig(w, saved, live)
 }

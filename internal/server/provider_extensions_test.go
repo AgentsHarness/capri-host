@@ -62,7 +62,7 @@ func TestProviderExtensionsWithoutACP(t *testing.T) {
 		}
 	}
 	mux := s.routeMux()
-	for _, path := range []string{capri.GrokPlanPath, capri.GrokMemoryListPath, capri.ExtensionPrefix + "example/prompt"} {
+	for _, path := range []string{capri.GrokBtwPath, capri.GrokMemoryListPath, capri.ExtensionPrefix + "example/prompt"} {
 		if _, pattern := mux.Handler(httptest.NewRequest("POST", path, nil)); pattern != "" {
 			t.Fatal("unexpected route", pattern)
 		}
@@ -145,9 +145,9 @@ func (d *invalidProvider) ProviderExtensions() []protocol.ProviderAction {
 
 func TestProviderExtensionRegistration(t *testing.T) {
 	for name, mutate := range map[string]func(*protocol.ProviderAction){
-		"other path":       func(a *protocol.ProviderAction) { a.Path = capri.GrokPlanPath },
-		"other capability": func(a *protocol.ProviderAction) { a.Capability = capri.GrokPlan },
-		"other read grant": func(a *protocol.ProviderAction) { a.ReadAlternatives = []string{capri.GrokPlan} },
+		"other path":       func(a *protocol.ProviderAction) { a.Path = capri.GrokBtwPath },
+		"other capability": func(a *protocol.ProviderAction) { a.Capability = capri.GrokBtw },
+		"other read grant": func(a *protocol.ProviderAction) { a.ReadAlternatives = []string{capri.GrokBtw} },
 		"path traversal":   func(a *protocol.ProviderAction) { a.Path += "/../other" },
 		"duplicate session binding": func(a *protocol.ProviderAction) {
 			a.Get = false

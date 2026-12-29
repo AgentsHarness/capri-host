@@ -64,6 +64,7 @@ func (m Metrics) Usage() capri.Usage {
 			ReasoningTokens: s.ReasoningTokens, Turns: s.Turns, CacheHitRate: s.CacheHitRate},
 		APIDurationMs:     s.LLMDurationMs,
 		UsageIsIncomplete: m.Incomplete || s.UsageIsIncomplete,
+		ReasoningOmitted:  m.ReasoningOmitted,
 		CostIsPartial:     s.CostUSD == nil && len(m.MissingCost) > 0 && len(m.CostByModel) > 0,
 		CostEstimated:     s.CostEstimated,
 	}

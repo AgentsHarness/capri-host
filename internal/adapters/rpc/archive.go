@@ -73,7 +73,7 @@ func (driver *Driver) discovered(id, cwd, name, preview string, created, updated
 		title = protocol.PromptPreview(strings.Join(strings.Fields(preview), " "), 120)
 	}
 	return protocol.DiscoveredSession{
-		HistorySource: protocol.HistorySource{ID: driver.ArchiveID(id), NativeID: id, Cwd: filepath.Clean(cwd)},
+		HistorySource: protocol.HistorySource{ID: driver.ArchiveID(id), NativeID: id, Cwd: protocol.NormalizePath(cwd)},
 		Title:         title, Created: created, Updated: max(created, updated),
 	}
 }

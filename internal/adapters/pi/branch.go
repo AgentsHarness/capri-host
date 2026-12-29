@@ -81,7 +81,7 @@ func (driver Driver) Branch(ctx context.Context, source protocol.HistorySource, 
 	}
 	args := []string{"--mode", "rpc", "--session", snapshot, "--session-dir", dir,
 		"--offline", "--no-tools", "--no-extensions", "--no-context-files", "--no-mcp", "--no-approve"}
-	client, err := stdio.Spawn(driver.Bin, source.Cwd, driver.Env, args, func(*stdio.Client, object) {})
+	client, err := stdio.Spawn(driver.Executable(), source.Cwd, driver.Env, args, func(*stdio.Client, object) {})
 	if err != nil {
 		return out, err
 	}

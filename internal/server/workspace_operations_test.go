@@ -110,10 +110,24 @@ func TestWorkspaceOperationsWithoutNativeBackend(t *testing.T) {
 		t.Fatal(got)
 	}
 	paths := gitResult{"paths": []string{name}}
-	call("workspace/git/stage", paths)
+	// Two-file unborn unstage must only remove the targeted path from the index.
+	second := "second.txt"
+	workspaceFile(t, cwd, second, "line1\r\nline2\r\n")
+	if got := call("workspace/git/diff", gitResult{"path": second}); !strings.Contains(got["files"].([]any)[0].(gitResult)["patch"].(string), "+line1\n+line2") ||
+		strings.Contains(got["files"].([]any)[0].(gitResult)["patch"].(string), "\r") {
+		t.Fatalf("untracked CRLF diff should strip \\r: %v", got)
+	}
+	call("workspace/git/stage", gitResult{"paths": []string{name, second}})
+	call("workspace/git/unstage", gitResult{"paths": []string{second}})
+	if got := strings.TrimSpace(git(cwd, "-c", "core.quotepath=false", "ls-files")); got != name {
+		t.Fatalf("unborn single-file unstage removed sibling file: ls-files = %q, want %q", got, name)
+	}
 	call("workspace/git/unstage", paths)
 	if git(cwd, "ls-files") != "" {
 		t.Fatal("unborn unstage")
+	}
+	if err := os.Remove(filepath.Join(cwd, second)); err != nil {
+		t.Fatal(err)
 	}
 	call("workspace/git/stage", paths)
 	call("workspace/git/commit", gitResult{"message": "base\n\nbody one\nbody two"})

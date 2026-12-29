@@ -21,7 +21,6 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 	return []protocol.ProviderAction{
 		{Path: capri.GrokTerminalPath, Capability: capri.GrokTerminal, SessionRequired: true, Run: d.terminal(false)},
 		{Path: capri.GrokTerminalManagePath, Capability: capri.GrokTerminalManage, SessionRequired: true, WorkspaceWrite: true, Run: d.attached(d.terminal(true))},
-		{Path: capri.GrokSessionSearchPath, Capability: capri.GrokHistorySearch, Run: d.handleSessionSearch},
 		{Path: capri.GrokBtwPath, Capability: capri.GrokBtw, SessionRequired: true, Run: d.handleBtw},
 		{Path: capri.GrokFSReadFilePath, Capability: capri.GrokFs, Run: d.fsReadWithOptions("x.ai/fs/read_file")},
 		{Path: capri.GrokModelsSetDefaultPath, Capability: capri.GrokModelsManage, Run: d.handleSetDefaultModel},
@@ -34,10 +33,7 @@ func (d *Driver) ProviderExtensions() []protocol.ProviderAction {
 		{Path: capri.GrokPersonasPath, Capability: capri.GrokPersonasManage, ActiveSession: active, Run: d.handlePersonasCreate},
 		{Path: capri.GrokPersonasDeletePath, Capability: capri.GrokPersonasManage, ActiveSession: active, Run: d.handlePersonasDelete},
 		{Path: capri.GrokRestartPath, Capability: capri.GrokRestart, Run: d.handleAgentRestart},
-		{Path: capri.GrokPlanPath, Capability: capri.GrokPlan, SessionRequired: true, Run: d.handleSessionPlan},
-		{Path: capri.GrokModeSetPath, Capability: capri.GrokMode, ActiveSession: active, Run: d.handleSetMode},
 		{Path: capri.GrokSchedulerDeletePath, Capability: capri.GrokScheduler, SessionRequired: true, Run: d.handleSchedulerDelete},
-		{Path: capri.GrokModeTogglePlanPath, Capability: capri.GrokMode, ActiveSession: active, Run: d.handleTogglePlanMode},
 		{Path: capri.GrokModeResetPath, Capability: capri.GrokMode, ActiveSession: active, Run: d.handlePermissionsReset},
 		{Path: capri.GrokSettingsPath, Capability: capri.GrokSettings, Get: true, ActiveSession: workspace, Run: d.handleSettings},
 		{Path: capri.GrokSettingsPath, Capability: capri.GrokSettingsManage, Run: d.handleSettingsUpdate},

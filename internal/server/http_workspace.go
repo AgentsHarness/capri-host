@@ -104,7 +104,7 @@ func (s *Server) checkSessionCwd(body workspaceRequest) error {
 		return protocol.ErrInvalid
 	}
 	state := s.bridge.SessionStateOf(body.SessionID)
-	if state == nil || state.Cwd == "" || filepath.Clean(state.Cwd) != filepath.Clean(body.Cwd) {
+	if state == nil || state.Cwd == "" || !protocol.SameWorkspace(state.Cwd, body.Cwd) {
 		return protocol.ErrNotFound
 	}
 	return nil

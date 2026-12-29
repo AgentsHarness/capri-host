@@ -11,10 +11,10 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/adapters/catalog"
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/config"
+	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
-// A config POST only updates the file. Clients wait for another process to
-// report its own runtime capabilities before showing a restart as complete.
+// Clients compare process IDs for settings that require a Host restart.
 var hostInstanceID = rand.Text()
 
 type runtimeConfigUpdate struct {
@@ -88,7 +88,12 @@ func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
 	var known bool
 	switch {
 	case request.Configured:
-		path, known = catalog.Configured(request.Target, s.cfg)
+		if manager, live := s.bridge.(protocol.RuntimeConfigurer); live {
+			known = catalog.Known(request.Target)
+			path = stdio.Find(manager.RuntimeExecutable(request.Target))
+		} else {
+			path, known = catalog.Configured(request.Target, s.cfg)
+		}
 	case request.Target == "pi_approval_extension":
 		known = true
 		if exe, err := os.Executable(); err == nil {
@@ -99,10 +104,7 @@ func (s *Server) handleDetectRuntime(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		if request.Target == "agy" || request.Target == "codex" || request.Target == "dsh" || request.Target == "opencode" || request.Target == "pi" || request.Target == "grok" {
-			stdio.RefreshPath(r.Context())
-		}
-		path, known = catalog.Detect(request.Target)
+		path, known = catalog.Detect(r.Context(), request.Target)
 	}
 	if !known {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的探测目标"})

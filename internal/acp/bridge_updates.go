@@ -1,14 +1,24 @@
 package acp
 
 import (
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/AgentsHarness/capri-hub/wire/events"
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
+func withSessionUpdateTag(params map[string]any, kind string) map[string]any {
+	out := make(map[string]any, len(params)+1)
+	for k, v := range params {
+		out[k] = v
+	}
+	out[kSessionUpdate] = kind
+	return out
+}
+
 // Track live task deltas until the next complete background_tasks snapshot.
-// Older Grok versions can emit only the individual start / finish events.
 func (b *Bridge) observeTask(sid, kind string, fields map[string]any) {
 	snapshot, _ := pick([]map[string]any{fields}, "task_snapshot", "taskSnapshot").(map[string]any)
 	id, _ := pick([]map[string]any{snapshot, fields}, "task_id", "taskId").(string)
@@ -27,6 +37,17 @@ func (b *Bridge) observeTask(sid, kind string, fields map[string]any) {
 		s.liveTasks = make(map[string]bool)
 	}
 	s.liveTasks[id] = true
+}
+
+func updatePromptID(update, params map[string]any) string {
+	inner, _ := update[kMeta].(map[string]any)
+	outer, _ := params[kMeta].(map[string]any)
+	for _, fields := range []map[string]any{update, inner, outer} {
+		if id := fieldText(fields, "promptId", "prompt_id"); id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
 // dispatchSessionUpdateKind routes one sessionUpdate `update` to its typed
@@ -53,6 +74,25 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 	}
 	kind, _ := update[kSessionUpdate].(string)
 	replay := paramsIsReplay(params)
+	if kind == "turn_completed" {
+		id := updatePromptID(update, params)
+		if id != "" && fieldText(update, "prompt_id", "promptId") == "" {
+			update = maps.Clone(update)
+			update["prompt_id"] = id
+		}
+		if !replay && id != "" {
+			b.mu.Lock()
+			running := b.runningPromptIDLocked(sid)
+			b.mu.Unlock()
+			if running != "" && running != id {
+				// A delayed completion must not retire the new turn's requests,
+				// clear its open tools or mark the session idle.
+				completed := session.TurnCompletedEventPayload{PromptID: id, Update: update, Meta: params[kMeta]}
+				b.Broadcast(tag(completed.Event()))
+				return true
+			}
+		}
+	}
 	if kind == "subagent_spawned" || kind == "subagent_finished" {
 		update = b.subagentTargetUpdate(sid, kind, update, !replay && sessionIdExplicit(params) == sid)
 	}
@@ -98,7 +138,7 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 	switch kind {
 	case "agent_message_chunk":
 		if text := contentText(update[kContent]); text != "" {
-			ev := attachStreamMeta(Event{kType: "chunk", kText: text}, params)
+			ev := attachStreamMeta(session.ChunkEvent(text), params)
 			if mid, ok := update["messageId"]; ok {
 				ev["messageId"] = mid
 			}
@@ -140,21 +180,22 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		}
 		return true
 	case "user_message_chunk":
+		id := updatePromptID(update, params)
+		if !replay && id != "" {
+			b.mu.Lock()
+			if s := b.sessions[sid]; s != nil && s.activePromptID == "" {
+				s.activePromptID = id
+			}
+			b.mu.Unlock()
+		}
 		// 用户输入打断生成段：静默复位速率估算器（不发任何事件，
 		// 客户端显示值在下一段 live 更新前保留）。
 		b.genRate.reset(sid)
 		if text := contentText(update[kContent]); text != "" {
 			ev := attachStreamMeta(Event{kType: "user_chunk", kText: text}, params)
-			for _, carrier := range []any{update, update[kMeta], kindMeta} {
-				fields, _ := carrier.(map[string]any)
-				id, _ := fields["promptId"].(string)
-				if id == "" {
-					id, _ = fields["prompt_id"].(string)
-				}
-				if id != "" {
-					ev[kMetaOut] = map[string]any{"promptId": id}
-					break
-				}
+			if id != "" {
+				ev["promptId"] = id
+				ev[kMetaOut] = map[string]any{"promptId": id}
 			}
 			// Forward the chunk + content-block meta (wire shape:
 			// update._meta = ContentChunk.meta → hideFromScrollback;
@@ -184,7 +225,7 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		return true
 	case "agent_thought_chunk":
 		text := contentText(update[kContent])
-		ev := attachStreamMeta(Event{kType: "thought", kText: text}, params)
+		ev := attachStreamMeta(session.ThoughtEvent(text), params)
 		if meta, ok := update[kMeta].(map[string]any); ok {
 			ev[kMetaOut] = meta
 		}
@@ -211,26 +252,23 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		b.genRate.reset(sid)
 		b.liveToolResolve(sid, "tool_call", update, params, replay)
 		b.Broadcast(tag(Event{kType: "gen_rate", kActive: false}))
-		b.Broadcast(tag(Event{kType: "tool_call", kToolCall: update}))
+		b.Broadcast(tag(session.ToolCallEvent(update)))
 		return true
 	case "tool_call_update":
 		b.liveToolResolve(sid, "tool_call_update", update, params, replay)
 		if !replay {
 			compactToolUpdate(update)
 		}
-		b.Broadcast(tag(Event{kType: "tool_call_update", kToolCallUpdate: update}))
+		b.Broadcast(tag(session.ToolCallUpdateEvent(update)))
 		return true
 	case "plan":
 		b.Broadcast(tag(Event{kType: "plan", kEntries: update[kEntries]}))
 		return true
 	case "usage_update":
 		b.trackUsage(sid, toInt64(update[kUsed]), toInt64(update[kSize]))
-		b.Broadcast(tag(Event{
-			kType: "usage",
-			kUsed: update[kUsed],
-			kSize: update[kSize],
-			kCost: update[kCost],
-		}))
+		ev := session.UsageEvent(nil)
+		ev[kUsed], ev[kSize], ev[kCost] = update[kUsed], update[kSize], update[kCost]
+		b.Broadcast(tag(ev))
 		return true
 	case "current_mode_update":
 		// ACP CurrentModeUpdate is {currentModeId} (enter_plan_mode /
@@ -364,6 +402,12 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		// FE 改用 typed 消费。
 		b.handleModelSwitchKind(sid, update, tag)
 		return true
+	case "pending_interaction", "interaction_resolved", "relay_sync_status",
+		"memory_flush_started", "memory_flush_completed",
+		"memory_dream_completed", "memory_session_saved":
+		// Host-internal or background housekeeping updates already processed above
+		// (retireInteraction / observeUpdateKind); no browser UI consumes them.
+		return true
 	case "turn_completed", "response_completed":
 		// Both boundaries end a generation segment; only turn_completed
 		// ends the tool loop and the frontend turn.
@@ -376,11 +420,8 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		// typed 事件是 FE 回合封口语义（update 原样含 stop_reason /
 		// prompt_id / usage 等字段）；usage 提取保留在两个载体
 		// （handleSessionUpdate / handleXaiNotification）。
-		ev := Event{kType: kind, kUpdate: update}
-		if kindMeta != nil {
-			ev[kMetaOut] = kindMeta
-		}
-		b.Broadcast(tag(ev))
+		completed := session.TurnCompletedEventPayload{PromptID: updatePromptID(update, params), Update: update, Meta: kindMeta}
+		b.Broadcast(tag(completed.Event()))
 		return true
 	default:
 		// Only explicitly registered SessionUpdates may become typed events.
@@ -496,19 +537,6 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 		}
 		return ev
 	}
-	// withExplicitSid 是 withSid 的严格变体：只在 params 里**显式**带了非空
-	// sessionId 时才盖章，不回退到活动会话。给"null 表示尚无会话"的轨道用
-	// （见 x.ai/session/setup）：sessionIdFrom 的活动会话回退会把它们错标到
-	// 上一个会话。
-	withExplicitSid := func(ev Event) Event {
-		if explicit := sessionIdExplicit(params); explicit != "" {
-			ev[kSessionID] = explicit
-		}
-		if replay {
-			ev[kReplayInternal] = true
-		}
-		return ev
-	}
 	switch method {
 	case "x.ai/session_notification", "x.ai/session/update":
 		// Kind 分发（含 session_info 的 title/updatedAt roster 跟踪）在
@@ -530,7 +558,7 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 		// 载体带 —— 保持原状，不统一）。
 		if up, ok := params[kUpdate].(map[string]any); ok {
 			if kind, _ := up[kSessionUpdate].(string); kind == "response_completed" || kind == "turn_completed" {
-				ev := Event{kType: "usage"}
+				ev := session.UsageEvent(nil)
 				if meta, ok := params[kMeta].(map[string]any); ok {
 					if used, ok := asInt(meta["totalTokens"]); ok && used > 0 {
 						ev[kUsed] = used
@@ -550,9 +578,9 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 		if !replay {
 			b.observeTask(sid, kind, params)
 		}
-		b.Broadcast(withSid(Event{kType: kind, kParams: params}))
+		b.Broadcast(withSid(Event{kType: kind, kUpdate: withSessionUpdateTag(params, kind)}))
 	case "x.ai/monitor_event":
-		b.Broadcast(withSid(Event{kType: "monitor_event", kParams: params}))
+		b.Broadcast(withSid(Event{kType: "monitor_event", kUpdate: withSessionUpdateTag(params, "monitor_event")}))
 	case "x.ai/git_head_changed":
 		// Stash the head into the roster so /api/session-info can serve it.
 		b.mu.Lock()
@@ -599,9 +627,7 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 	case "x.ai/announcements/update":
 		b.Broadcast(Event{kType: "announcements_update", kParams: params})
 	case "x.ai/scheduled_task_fired":
-		b.Broadcast(withSid(Event{kType: "scheduled_task_fired", kParams: params}))
-	case "x.ai/scheduled_task_inject_prompt":
-		b.Broadcast(withSid(Event{kType: "scheduled_task_inject_prompt", kParams: params}))
+		b.Broadcast(withSid(Event{kType: "scheduled_task_fired", kUpdate: withSessionUpdateTag(params, "scheduled_task_fired")}))
 	case "x.ai/scheduled_task_created":
 		// 归一化逻辑抽到 broadcastScheduledTaskCreated（与 sessionUpdate
 		// kind 分发共享）：task/rawTask/rawParams/meta 保全，见该 helper。
@@ -609,19 +635,37 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 	case "x.ai/scheduled_task_deleted":
 		b.broadcastScheduledTaskDeleted(sid, params, withSid)
 	case "x.ai/session/prompt_complete":
-		if !replay && sid != "" {
-			if pid, _ := pick([]map[string]any{params}, "promptId", "prompt_id").(string); pid != "" {
-				b.mu.Lock()
-				b.clearRunningPromptLocked(sid, pid)
-				b.mu.Unlock()
-			}
+		pid := updatePromptID(params, nil)
+		if !replay && sid != "" && pid != "" {
+			b.mu.Lock()
+			b.clearRunningPromptLocked(sid, pid)
+			b.mu.Unlock()
 		}
-		b.Broadcast(withSid(Event{kType: "prompt_complete", kParams: params}))
-	case "x.ai/session/updates/chunk":
-		// 分块拉取会话更新（extensions/session_updates.rs:290-330
-		// send_streamed_chunks）：{sessionId, index, updates: [原始
-		// updates.jsonl 行], done}，可选 routing meta。原样透传。
-		b.Broadcast(withSid(Event{kType: "session_updates_chunk", kParams: params}))
+		update := map[string]any{kSessionUpdate: "turn_completed"}
+		if pid != "" {
+			update["prompt_id"] = pid
+		}
+		if sr, _ := pick([]map[string]any{params}, "stopReason", "stop_reason").(string); sr != "" {
+			update["stop_reason"] = sr
+		}
+		if ar, _ := pick([]map[string]any{params}, "agentResult", "agent_result").(string); ar != "" {
+			update["agent_result"] = ar
+		}
+		completed := session.TurnCompletedEventPayload{PromptID: pid, Update: update}
+		if len(params) > 0 {
+			completed.Meta = params
+		}
+		b.Broadcast(withSid(completed.Event()))
+	case "x.ai/mcp/elicit_complete":
+		id := fieldText(params, "elicitationId")
+		if id == "" {
+			return
+		}
+		ev := Event{kType: "mcp_elicit_complete", "elicitationId": id}
+		if server := fieldText(params, "serverName"); server != "" {
+			ev["serverName"] = server
+		}
+		b.Broadcast(withSid(ev))
 	case "x.ai/queue/changed":
 		// prompt 队列变更（session/prompt_queue.rs QUEUE_CHANGED_METHOD）。
 		// 队列状态不落盘、load 不回放 —— 缓存最近一次快照，供
@@ -653,42 +697,26 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 			b.mu.Unlock()
 		}
 		b.Broadcast(withSid(Event{kType: "queue_changed", kParams: params}))
-	case "x.ai/config_changed":
-		// 配置变更（MCP 初始化取消 / agent/app.rs leader 广播）。
-		b.Broadcast(withSid(Event{kType: "config_changed", kParams: params}))
-	case "x.ai/settings/update":
-		// 设置热更新推送（agent/mvp_agent/mod.rs:2042）。
-		b.Broadcast(withSid(Event{kType: "settings_update", kParams: params}))
-	case "x.ai/fs_notify":
-		// 文件系统变更（session/fs_watch.rs:342）：{sessionId,
-		// event:{kind, paths}}。
-		b.Broadcast(withSid(Event{kType: "fs_notify", kParams: params}))
-	case "x.ai/fs/index":
-		// 全量文件索引（session/fs_watch.rs:428）。
-		b.Broadcast(withSid(Event{kType: "fs_index", kParams: params}))
-	case "x.ai/fs/index/delta":
-		// 增量文件索引（session/fs_watch.rs:368）。
-		b.Broadcast(withSid(Event{kType: "fs_index_delta", kParams: params}))
-	case "x.ai/search/fuzzy/status":
-		// 模糊搜索进度（extensions/search.rs:158）。
-		b.Broadcast(withSid(Event{kType: "search_fuzzy_status", kParams: params}))
-	case "x.ai/search/content/status":
-		// 内容搜索进度（extensions/search.rs:222）。
-		b.Broadcast(withSid(Event{kType: "search_content_status", kParams: params}))
-	case "x.ai/git/worktree/status":
-		// worktree 创建进度（extensions/worktree.rs:37）。
-		b.Broadcast(withSid(Event{kType: "git_worktree_status", kParams: params}))
+	case "x.ai/config_changed", "x.ai/settings/update",
+		"x.ai/fs_notify", "x.ai/fs/index", "x.ai/fs/index/delta",
+		"x.ai/search/content/status", "x.ai/search/fuzzy/status",
+		"x.ai/git/worktree/status",
+		"x.ai/leader/version_mismatch", "x.ai/leader_reconnected",
+		"x.ai/scheduled_task_inject_prompt", "x.ai/session/updates/chunk",
+		"x.ai/session/setup":
+		// Panel-local, driver-only, or setup-progress notifications with no browser consumer;
+		// drop here so they never consume SSE/WS bandwidth or fall into ext_notification.
+		return
 	case "x.ai/mcp/init_progress":
 		// MCP 初始化进度（extensions/mcp.rs INIT_PROGRESS）。
 		b.Broadcast(withSid(Event{kType: "mcp_init_progress", kParams: params}))
 	case "x.ai/terminal/pty/notification":
-		// The PTY rail has no sessionId. Don't attribute a shell's output
-		// to whichever session is in focus, or put it on the shared feed.
+		// The PTY rail has no sessionId. Only route terminal-scoped frames into
+		// the host terminal stream; drop unscoped PTY notifications.
 		if fieldText(params, "terminalId") != "" {
 			b.terminalNotification(params)
-		} else {
-			b.Broadcast(withExplicitSid(Event{kType: "pty_notification", kParams: params}))
 		}
+		return
 	case "x.ai/session/interjection":
 		// 回合中插话（session/acp_session_impl/interjection.rs:171）：
 		// {sessionId, text, interjectionId?}。
@@ -697,24 +725,6 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 		// 回合结束后的建议 chips（TUI app/acp_handler/follow_ups.rs 渲染；
 		// params 含 response_id / follow_ups 列表，原样透传）。
 		b.Broadcast(withSid(Event{kType: "follow_ups", kParams: params}))
-	case "x.ai/leader/version_mismatch":
-		// leader 与 client 版本不一致横幅（TUI xai-grok-pager/src/acp/
-		// version_mismatch.rs 渲染；wire params 为 {clientVersion,
-		// leaderVersion, message}——message 被 TUI 忽略，原样透传）。
-		b.Broadcast(withSid(Event{kType: "leader_version_mismatch", kParams: params}))
-	case "x.ai/leader_reconnected":
-		// leader 重连信号（xai-grok-pager-bin/src/main.rs:1354 等，
-		// params 可为空）。
-		b.Broadcast(withSid(Event{kType: "leader_reconnected", kParams: params}))
-	case "x.ai/session/setup":
-		// 新建会话的阻塞步骤进度（grok session_setup.rs：session/new 期间
-		// 每个阶段一条，{method:"session/new", phase, sessionId?}）。会话 id
-		// 铸造**之前**的阶段（Auth / ResolveWorkspace / FolderTrust /
-		// LocalWorkspace）sessionId 是显式 null——必须用 withExplicitSid，否则
-		// 这些阶段会被错标到新建之前那个活动会话上。TUI 客户端同口径
-		// （xai-grok-pager acp_handler/mod.rs 要求 sessionId 非空才处理）。
-		// 载体保持 generic：host 未建模阶段 UI，typed 事件留给 FE 有渲染需求时。
-		b.Broadcast(withExplicitSid(Event{kType: "ext_notification", kMethod: method, kParams: params}))
 	default:
 		b.Broadcast(withSid(Event{kType: "ext_notification", kMethod: method, kParams: params}))
 	}

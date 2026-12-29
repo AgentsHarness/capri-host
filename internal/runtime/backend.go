@@ -23,6 +23,9 @@ func (manager *Manager) lookup(id string) (*session, bool) {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
 	current, found := manager.sessions[id]
+	if found && manager.registry.Load().drivers[current.kind] == nil {
+		return nil, false
+	}
 	return current, found
 }
 
@@ -34,7 +37,7 @@ func (manager *Manager) reserved(id string) bool {
 		return false
 	}
 	prefix, suffix := id[:i], id[i+1:]
-	driver := manager.registry.Load().drivers[prefix]
+	driver := manager.registry.Load().all[prefix]
 	if driver == nil {
 		return false
 	}

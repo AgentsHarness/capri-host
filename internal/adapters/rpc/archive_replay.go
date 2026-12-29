@@ -160,7 +160,7 @@ func (r *archiveReplay) dshEvents(events []any) {
 			shell = input != ""
 			if shell {
 				r.shellInput(stamp, input)
-				tool := protocol.Tool{ID: id, Title: "bash", Status: "in_progress", Extra: object{},
+				tool := protocol.Tool{ID: id, Title: cmp.Or(stdio.Text(e["name"]), "bash"), Status: "in_progress", Extra: object{},
 					RawInput: object{"command": input, "description": "执行用户输入的命令"}}
 				describeDSHTool(&tool)
 				r.add(stamp, tool.Update(protocol.ToolCall))

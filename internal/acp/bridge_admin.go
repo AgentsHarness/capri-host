@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/AgentsHarness/capri-host/internal/protocol"
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // ── admin extension methods (memory / plan / permissions / MCP) ─
@@ -143,29 +144,23 @@ func (b *Bridge) MemoryForget(ctx context.Context, sessionID, path, expectedCont
 	}, 30*time.Second)
 }
 
-// TogglePlanMode switches the session's plan mode on/off using the standard
-// ACP session/set_mode RPC ("plan" ↔ "default"). Computing the target mode
-// before sending the RPC prevents racing an agent current_mode_update echo and
-// ensures Grok actually persists and toggles plan_mode state.
-func (b *Bridge) TogglePlanMode(ctx context.Context, sessionID string) (map[string]any, error) {
+// SetSessionPlan explicitly sets a session's plan mode via ACP session/set_mode
+// ("plan" / "default") and broadcasts the updated modes snapshot.
+func (b *Bridge) SetSessionPlan(ctx context.Context, sessionID string, wantPlan bool) error {
 	sessionID, err := b.acquireSession(ctx, sessionID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer b.unpinProcess()
-	b.mu.Lock()
-	newMode := "plan"
-	if act := b.sessions[sessionID]; act != nil {
-		if mm, ok := act.modes.(map[string]any); ok && currentModeIDOf(mm) == "plan" {
-			newMode = "default"
-		}
+	newMode := "default"
+	if wantPlan {
+		newMode = "plan"
 	}
-	b.mu.Unlock()
 	if _, err := b.request(ctx, "session/set_mode", map[string]any{
 		kSessionID: sessionID,
 		"modeId":   newMode,
 	}, 30*time.Second); err != nil {
-		return nil, err
+		return err
 	}
 	b.mu.Lock()
 	var modes any
@@ -177,9 +172,9 @@ func (b *Bridge) TogglePlanMode(ctx context.Context, sessionID string) (map[stri
 		}
 		delete(mm, "current_mode_id")
 		mm[kCurrentModeId] = newMode
-		modes = cloneAny(act.modes)
+		modes = act.modesSnapshot()
 	} else {
-		modes = map[string]any{kCurrentModeId: newMode}
+		modes = map[string]any{kCurrentModeId: newMode, "plan": wantPlan, "permission": canonicalGrokPermission(b.permMode)}
 	}
 	b.mu.Unlock()
 	b.Broadcast(Event{
@@ -187,7 +182,95 @@ func (b *Bridge) TogglePlanMode(ctx context.Context, sessionID string) (map[stri
 		"modes":    modes,
 		kSessionID: sessionID,
 	})
+	return nil
+}
+
+// TogglePlanMode switches the session's plan mode on/off using the standard
+// ACP session/set_mode RPC ("plan" ↔ "default"). Computing the target mode
+// before sending the RPC prevents racing an agent current_mode_update echo and
+// ensures Grok actually persists and toggles plan_mode state.
+func (b *Bridge) TogglePlanMode(ctx context.Context, sessionID string) (map[string]any, error) {
+	sessionID, err := b.acquireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer b.unpinProcess()
+	b.mu.Lock()
+	wantPlan := true
+	if act := b.sessions[sessionID]; act != nil {
+		if mm, ok := act.modes.(map[string]any); ok && currentModeIDOf(mm) == "plan" {
+			wantPlan = false
+		}
+	}
+	b.mu.Unlock()
+	if err := b.SetSessionPlan(ctx, sessionID, wantPlan); err != nil {
+		return nil, err
+	}
 	return map[string]any{"ok": true}, nil
+}
+
+// ValidateGrokPermission reports whether perm is an accepted canonical
+// permission value for Grok's standard sessionModes contract.
+func ValidateGrokPermission(perm string) bool {
+	switch perm {
+	case "", "normal", "auto", "always-approve":
+		return true
+	default:
+		return false
+	}
+}
+
+// ApplyRuntimeModes applies a standard ModePatch (permission and/or plan) to
+// a Grok session and returns the updated RuntimeModes snapshot.
+func (b *Bridge) ApplyRuntimeModes(ctx context.Context, sessionID string, patch session.ModePatch) (session.RuntimeModes, error) {
+	var empty session.RuntimeModes
+	if patch.AgentPreset != "" {
+		return empty, protocol.ErrUnsupported
+	}
+	if !ValidateGrokPermission(patch.Permission) {
+		return empty, protocol.ErrInvalid
+	}
+	if patch.Permission != "" {
+		if _, err := b.SetPermissionMode(ctx, patch.Permission); err != nil {
+			return empty, err
+		}
+	}
+	if patch.Plan != nil {
+		if err := b.SetSessionPlan(ctx, sessionID, *patch.Plan); err != nil {
+			return empty, err
+		}
+	}
+	return b.RuntimeModesSnapshot(sessionID), nil
+}
+
+// RuntimeModes serves standard /api/runtime-modes and /api/session/set-mode
+// requests when the HTTP server runs directly against a Bridge.
+func (b *Bridge) RuntimeModes(ctx context.Context, req session.RuntimeModesRequest, patch *session.ModePatch) (session.RuntimeModes, error) {
+	var empty session.RuntimeModes
+	if req.RuntimeID != "" && req.RuntimeID != "grok" {
+		return empty, protocol.ErrNotFound
+	}
+	if patch == nil {
+		if req.SessionID != "" {
+			b.mu.Lock()
+			_, exists := b.sessions[req.SessionID]
+			b.mu.Unlock()
+			if !exists {
+				return empty, protocol.ErrNotFound
+			}
+		}
+		return b.RuntimeModesSnapshot(req.SessionID), nil
+	}
+	if req.SessionID == "" || (patch.Permission == "" && patch.Plan == nil && patch.AgentPreset == "") {
+		return empty, protocol.ErrInvalid
+	}
+	b.mu.Lock()
+	_, exists := b.sessions[req.SessionID]
+	b.mu.Unlock()
+	if !exists {
+		return empty, protocol.ErrNotFound
+	}
+	return b.ApplyRuntimeModes(ctx, req.SessionID, *patch)
 }
 
 // PermissionsReset sends x.ai/permissions/reset: {sessionId} — clears the

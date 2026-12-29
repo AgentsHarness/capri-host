@@ -243,3 +243,48 @@ func TestCodexRolloutFileChanges(t *testing.T) {
 		t.Fatal(body)
 	}
 }
+
+func TestNormalizedToolContracts(t *testing.T) {
+	var got protocol.Event
+	agyPeer := peer{driver: &Driver{Kind: "agy"}, sink: protocol.Sink{Emit: func(e protocol.Event) { got = e }}}
+
+	// AGY update_steps -> toolFormat: plan.steps.v1
+	agyPeer.acpTool(object{"sessionUpdate": "tool_call", "toolCallId": "s1", "name": "update_steps", "title": "Run update_steps", "status": "completed"})
+	if got.Tool.Extra["toolFormat"] != "plan.steps.v1" {
+		t.Fatalf("update_steps toolFormat = %v, want plan.steps.v1", got.Tool.Extra["toolFormat"])
+	}
+
+	// AGY read_file binary image notice -> mediaMime
+	agyPeer.acpTool(object{
+		"sessionUpdate": "tool_call", "toolCallId": "r1", "kind": "read", "name": "read_file", "status": "completed",
+		"content": toolText("Showing binary file of type image/png (MediaResolution=high)"),
+	})
+	if got.Tool.Extra["mediaMime"] != "image/png" {
+		t.Fatalf("read_file mediaMime = %v, want image/png", got.Tool.Extra["mediaMime"])
+	}
+	// Multi-line text must not produce mediaMime.
+	agyPeer.acpTool(object{
+		"sessionUpdate": "tool_call", "toolCallId": "r2", "kind": "read", "name": "read_file", "status": "completed",
+		"content": toolText("Showing binary file of type image/png (MediaResolution=high)\nextra"),
+	})
+	if _, has := got.Tool.Extra["mediaMime"]; has {
+		t.Fatalf("unexpected mediaMime on multi-line notice: %v", got.Tool.Extra["mediaMime"])
+	}
+
+	// DSH ask_user_question -> toolFormat: question.answers.v1
+	dshPeer := peer{driver: &Driver{Kind: "dsh"}, sink: protocol.Sink{Emit: func(e protocol.Event) { got = e }}}
+	dshPeer.acpTool(object{"sessionUpdate": "tool_call", "toolCallId": "q1", "kind": "other", "title": "ask_user_question", "status": "completed"})
+	if got.Tool.Extra["toolFormat"] != "question.answers.v1" {
+		t.Fatalf("ask_user_question toolFormat = %v, want question.answers.v1", got.Tool.Extra["toolFormat"])
+	}
+
+	// Codex commandExecution -> taskFold: true; empty fileChange -> toolFormat: patch.v1
+	cmd := codexToolCall(object{"type": "commandExecution", "id": "c1", "command": "ls"})
+	if cmd == nil || cmd.Extra["taskFold"] != true || cmd.Extra["toolFormat"] != "command.v1" {
+		t.Fatalf("codex commandExecution extra = %+v", cmd)
+	}
+	edit := codexToolCall(object{"type": "fileChange", "id": "e1"})
+	if edit == nil || edit.Extra["toolFormat"] != "patch.v1" {
+		t.Fatalf("codex fileChange extra = %+v", edit)
+	}
+}

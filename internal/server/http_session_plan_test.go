@@ -10,7 +10,7 @@ import (
 	capri "github.com/AgentsHarness/capri-hub/wire/session"
 )
 
-// TestSessionPlanEndpoint — POST /api/extensions/grok/plan 读会话的 plan.md（FE
+// TestSessionPlanEndpoint — POST /api/session/plan 读会话的 plan.md（FE
 // /view-plan 的权威正文来源）：没有 plan 文件时是 200 + 空串（FE 显示空态，
 // 不是错误），有则原样返回；形状可疑的 sessionId（路径穿越）不读盘。
 func TestSessionPlanEndpoint(t *testing.T) {
@@ -20,7 +20,7 @@ func TestSessionPlanEndpoint(t *testing.T) {
 	const sid = "01a00000-0000-7000-8000-000000000001"
 
 	content := func(body string) (bool, string, int) {
-		rec := postJSON(t, s, capri.GrokPlanPath, body)
+		rec := postJSON(t, s, capri.SessionPlanPath, body)
 		var out struct {
 			OK      bool   `json:"ok"`
 			Content string `json:"content"`

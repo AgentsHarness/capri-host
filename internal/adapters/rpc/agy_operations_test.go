@@ -191,7 +191,7 @@ func TestAGYLocalTitleAndVerifiedDelete(t *testing.T) {
 	if _, err := host.RenameSession(ctx, id, "My project"); err != nil {
 		t.Fatal(err)
 	}
-	req := capri.ArchiveChange{RuntimeID: "agy", Target: capri.Target{SessionID: id, Cwd: cwd}, Action: capri.DeleteVisibleSession}
+	req := capri.ArchiveChange{RuntimeID: "agy", SessionID: id, Cwd: cwd, Action: capri.DeleteVisibleSession}
 	if _, err := host.ChangeArchive(ctx, req); err == nil {
 		t.Fatal("CLI kept the native record")
 	}

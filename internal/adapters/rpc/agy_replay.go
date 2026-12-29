@@ -420,6 +420,9 @@ func agyLocalToolUpdate(cwd string, status int, metaBytes, errBytes, payload []b
 		if resText != "" {
 			update["rawOutput"] = resText
 			update["content"] = toolText(resText)
+			if mime := extractAGYImageNoticeMime(resText); mime != "" {
+				update["mediaMime"] = mime
+			}
 		}
 
 	case name == "run_command" || typeURL == "type.googleapis.com/exa.cortex.core.tools.RunCommand":
@@ -474,6 +477,12 @@ func agyLocalToolUpdate(cwd string, status int, metaBytes, errBytes, payload []b
 	default:
 		update["kind"] = "other"
 		update["title"] = "Run " + name
+		switch name {
+		case "update_steps":
+			update["toolFormat"] = "plan.steps.v1"
+		case "ask_question":
+			update["toolFormat"] = "question.draft.v1"
+		}
 		if resText != "" && name != "update_steps" && name != "update_focus" {
 			update["content"] = toolText(resText)
 			update["rawOutput"] = resText

@@ -1,9 +1,12 @@
 package acp
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/AgentsHarness/capri-hub/wire/session"
 )
 
 // bridge_notification_test.go — 通知 / sessionUpdate 语义化：
@@ -15,29 +18,17 @@ import (
 
 // ── Part 1: x.ai 通知 typed 化 ──────────────────────────────────────
 
-// 16 个 x.ai 通知方法到达 typed SSE 事件（取代 ext_notification 兜底），
+// 保留的 x.ai 通知方法到达 typed SSE 事件（取代 ext_notification 兜底），
 // params 原样透传；无第二个事件（typed 事件即唯一事件）。
 func TestXaiNotificationTypedEvents(t *testing.T) {
 	cases := []struct {
 		method string
 		want   string
 	}{
-		{"x.ai/session/updates/chunk", "session_updates_chunk"},
 		{"x.ai/queue/changed", "queue_changed"},
-		{"x.ai/config_changed", "config_changed"},
-		{"x.ai/settings/update", "settings_update"},
-		{"x.ai/fs_notify", "fs_notify"},
-		{"x.ai/fs/index", "fs_index"},
-		{"x.ai/fs/index/delta", "fs_index_delta"},
-		{"x.ai/search/fuzzy/status", "search_fuzzy_status"},
-		{"x.ai/search/content/status", "search_content_status"},
-		{"x.ai/git/worktree/status", "git_worktree_status"},
 		{"x.ai/mcp/init_progress", "mcp_init_progress"},
-		{"x.ai/terminal/pty/notification", "pty_notification"},
 		{"x.ai/session/interjection", "session_interjection"},
 		{"x.ai/follow_ups", "follow_ups"},
-		{"x.ai/leader/version_mismatch", "leader_version_mismatch"},
-		{"x.ai/leader_reconnected", "leader_reconnected"},
 	}
 	for _, c := range cases {
 		t.Run(c.method, func(t *testing.T) {
@@ -69,6 +60,161 @@ func TestXaiNotificationTypedEvents(t *testing.T) {
 	}
 }
 
+func TestCoreSessionUpdatePayloads(t *testing.T) {
+	b, _ := readyBridge()
+	ch, cancel := b.Subscribe()
+	defer cancel()
+	read := func(kind string, update, meta map[string]any, target any) {
+		t.Helper()
+		b.handleSessionUpdate(map[string]any{"sessionId": "s1", "update": update, "_meta": meta})
+		data, err := json.Marshal(nextEvent(t, ch, kind))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, target); err != nil {
+			t.Fatalf("%s: %v", data, err)
+		}
+	}
+	var chunk session.ChunkEventPayload
+	read("chunk", map[string]any{
+		"sessionUpdate": "agent_message_chunk", "_meta": map[string]any{"hideFromScrollback": true},
+		"content": map[string]any{"type": "text", "text": "raw", "_meta": map[string]any{"displayText": "shown", "displayAsCron": true}},
+	}, map[string]any{"agentTimestampMs": 110, "streamStartMs": 100}, &chunk)
+	if chunk.SessionID != "s1" || chunk.Text != "raw" || chunk.DisplayText != "shown" || !chunk.DisplayAsCron || !chunk.HideFromScrollback || chunk.ElapsedMs != 10 {
+		t.Fatal(chunk)
+	}
+	var thought session.ThoughtEventPayload
+	read("thought", map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "thinking"}},
+		map[string]any{"thoughtId": "item", "thoughtStartMs": 12}, &thought)
+	if thought.Text != "thinking" || thought.ThoughtID != "item" || thought.ThoughtStartMs != 12 {
+		t.Fatal(thought)
+	}
+	var tool session.ToolCallEventPayload
+	var delta session.ToolCallUpdateEventPayload
+	read("tool_call", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t", "native": "specific"}, nil, &tool)
+	read("tool_call_update", map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}, nil, &delta)
+	if tool.ToolCall["native"] != "specific" || delta.ToolCallUpdate["toolCallId"] != "t" || delta.ToolCallUpdate["status"] != "completed" {
+		t.Fatal(tool, delta)
+	}
+	var usage session.UsageEventPayload
+	read("usage", map[string]any{"sessionUpdate": "usage_update", "used": 5, "size": 100}, nil, &usage)
+	if usage.Used == nil || *usage.Used != 5 || usage.Size != 100 {
+		t.Fatal(usage)
+	}
+	var completed session.TurnCompletedEventPayload
+	read("turn_completed", map[string]any{"sessionUpdate": "turn_completed"}, map[string]any{"promptId": "p"}, &completed)
+	if completed.PromptID != "p" || completed.Update["prompt_id"] != "p" || completed.SessionID != "s1" {
+		t.Fatal(completed)
+	}
+}
+
+func TestLateCompletionCannotSettleNextPrompt(t *testing.T) {
+	b, _ := readyBridge()
+	feedUpdateFields(t, b, "s1", "user_message_chunk", map[string]any{"promptId": "next"})
+	feedUpdateFields(t, b, "s1", "turn_completed", map[string]any{"prompt_id": "old"})
+	if !b.SessionStateOf("s1").Busy {
+		t.Fatal("old completion closed the next turn")
+	}
+	feedUpdateFields(t, b, "s1", "turn_completed", map[string]any{"prompt_id": "next"})
+	if b.SessionStateOf("s1").Busy {
+		t.Fatal("matching completion did not settle the next turn")
+	}
+}
+
+func TestCancelledTargetsRunningPrompt(t *testing.T) {
+	b, _ := readyBridge()
+	b.sessions["s1"].activePromptID = "first"
+	ch, cancel := b.Subscribe()
+	defer cancel()
+	b.CancelWithMeta("s1", map[string]any{"cancelTrigger": "send_now"})
+	if ev := <-ch; ev["type"] != "cancelled" || ev["promptId"] != "first" || ev["cancelTrigger"] != "send_now" {
+		t.Fatal(ev)
+	}
+	b.handleXaiNotification("x.ai/queue/changed", map[string]any{"sessionId": "s1", "running_prompt_id": "next"})
+	if ev := <-ch; ev["type"] != "queue_changed" {
+		t.Fatal(ev)
+	}
+	b.Cancel("s1")
+	if ev := <-ch; ev["type"] != "cancelled" || ev["promptId"] != "next" {
+		t.Fatal(ev)
+	}
+}
+
+func TestXaiNormalizedControlNotifications(t *testing.T) {
+	t.Run("prompt_complete normalizes to turn_completed", func(t *testing.T) {
+		b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
+		ch, unsub := b.Subscribe()
+		defer unsub()
+		params := map[string]any{
+			"sessionId":     "s1",
+			"promptId":      "p-1",
+			"stopReason":    "cancelled",
+			"agentResult":   "stopped",
+			"cancelTrigger": "send_now",
+		}
+		b.handleXaiNotification("x.ai/session/prompt_complete", params)
+		ev := <-ch
+		if ev["type"] != "turn_completed" || ev["sessionId"] != "s1" || ev["promptId"] != "p-1" {
+			t.Fatalf("event = %v, want turn_completed for s1", ev)
+		}
+		upd, _ := ev["update"].(map[string]any)
+		if upd["prompt_id"] != "p-1" || upd["stop_reason"] != "cancelled" || upd["agent_result"] != "stopped" {
+			t.Errorf("update = %v, want normalized turn_completed fields", upd)
+		}
+		if !reflect.DeepEqual(ev["meta"], params) {
+			t.Errorf("meta = %v, want original params %v", ev["meta"], params)
+		}
+	})
+
+	t.Run("mcp elicit_complete normalizes to typed event", func(t *testing.T) {
+		b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
+		ch, unsub := b.Subscribe()
+		defer unsub()
+		b.handleXaiNotification("x.ai/mcp/elicit_complete", map[string]any{
+			"sessionId":     "s1",
+			"elicitationId": "el-42",
+			"serverName":    "linear",
+		})
+		ev := <-ch
+		if ev["type"] != "mcp_elicit_complete" || ev["sessionId"] != "s1" || ev["elicitationId"] != "el-42" || ev["serverName"] != "linear" {
+			t.Fatalf("event = %v, want typed mcp_elicit_complete", ev)
+		}
+	})
+}
+
+// 无浏览器消费的内部/面板/驱动专用通知直接静默丢弃，不得广播也不得落入 ext_notification。
+func TestDroppedXaiNotificationsDoNotBroadcast(t *testing.T) {
+	dropped := []string{
+		"x.ai/config_changed",
+		"x.ai/settings/update",
+		"x.ai/fs_notify",
+		"x.ai/fs/index",
+		"x.ai/fs/index/delta",
+		"x.ai/search/content/status",
+		"x.ai/search/fuzzy/status",
+		"x.ai/git/worktree/status",
+		"x.ai/terminal/pty/notification",
+		"x.ai/leader/version_mismatch",
+		"x.ai/leader_reconnected",
+		"x.ai/scheduled_task_inject_prompt",
+		"x.ai/session/updates/chunk",
+		"x.ai/session/setup",
+	}
+	for _, method := range dropped {
+		t.Run(method, func(t *testing.T) {
+			b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
+			ch, unsub := b.Subscribe()
+			defer unsub()
+			b.handleXaiNotification(method, map[string]any{"sessionId": "s1", "payload": "x"})
+			select {
+			case ev := <-ch:
+				t.Fatalf("unexpected event for dropped notification %s: %v", method, ev)
+			case <-time.After(40 * time.Millisecond):
+			}
+		})
+	}
+}
+
 // 真正未知的 x.ai 方法仍走 ext_notification 兜底（default 分支保留）。
 func TestUnknownXaiNotificationStillExtNotification(t *testing.T) {
 	b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
@@ -83,60 +229,6 @@ func TestUnknownXaiNotificationStillExtNotification(t *testing.T) {
 	if ev["sessionId"] != "s1" {
 		t.Errorf("sessionId = %v, want s1", ev["sessionId"])
 	}
-}
-
-// x.ai/session/setup（session/new 的阶段进度）是唯一一个 sessionId 可能为
-// **显式 null** 的轨道：会话 id 铸造前的阶段不该被错标到新建之前那个活动会话
-// 上。有 id 时照常盖章。
-func TestSessionSetupNotificationSessionTagging(t *testing.T) {
-	mk := func() (*Bridge, chan Event, func()) {
-		b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
-		b.mu.Lock()
-		b.sessions["old"] = &SessionState{SessionID: "old", Cwd: "/ws"}
-		b.activeSessionID = "old"
-		b.mu.Unlock()
-		ch, unsub := b.Subscribe()
-		return b, ch, unsub
-	}
-
-	t.Run("explicit null stays untagged", func(t *testing.T) {
-		b, ch, unsub := mk()
-		defer unsub()
-		params := map[string]any{"method": "session/new", "phase": "auth", "sessionId": nil}
-		b.handleXaiNotification("x.ai/session/setup", params)
-		ev := <-ch
-		if ev["type"] != "ext_notification" || ev["method"] != "x.ai/session/setup" {
-			t.Fatalf("event = %v, want the generic passthrough", ev)
-		}
-		if _, ok := ev["sessionId"]; ok {
-			t.Errorf("sessionId = %v, want absent (must not inherit the previous active session)", ev["sessionId"])
-		}
-		if !reflect.DeepEqual(ev["params"], params) {
-			t.Errorf("params = %v, want verbatim %v", ev["params"], params)
-		}
-	})
-
-	t.Run("minted id is tagged", func(t *testing.T) {
-		b, ch, unsub := mk()
-		defer unsub()
-		b.handleXaiNotification("x.ai/session/setup", map[string]any{
-			"method": "session/new", "phase": "finalize_response", "sessionId": "new-1",
-		})
-		ev := <-ch
-		if ev["sessionId"] != "new-1" {
-			t.Errorf("sessionId = %v, want new-1", ev["sessionId"])
-		}
-	})
-
-	t.Run("absent id does not fall back either", func(t *testing.T) {
-		b, ch, unsub := mk()
-		defer unsub()
-		b.handleXaiNotification("x.ai/session/setup", map[string]any{"method": "session/new", "phase": "auth"})
-		ev := <-ch
-		if _, ok := ev["sessionId"]; ok {
-			t.Errorf("sessionId = %v, want absent", ev["sessionId"])
-		}
-	})
 }
 
 // ── Part 2: sessionUpdate kind 语义化（x.ai 载体） ──────────────────
@@ -193,15 +285,13 @@ func TestXaiSessionNotificationKindDispatch(t *testing.T) {
 	}
 }
 
-// x.ai standalone 通知通道（x.ai/task_backgrounded / x.ai/task_completed /
-// x.ai/monitor_event 方法）形状保持 {type, params, sessionId}——与 kind
-// typed 事件的 {type, update, sessionId} 不同载体、不同形状（见
-// TestTaskKindsUseUpdateShape）。
-func TestXaiStandaloneTaskKindsParamsShape(t *testing.T) {
+// x.ai standalone 任务与调度通道与 session/update 统一使用 {type, update, sessionId} 形状。
+func TestXaiStandaloneTaskKindsUnifiedUpdateShape(t *testing.T) {
 	for _, c := range []struct{ method, want string }{
 		{"x.ai/task_backgrounded", "task_backgrounded"},
 		{"x.ai/task_completed", "task_completed"},
 		{"x.ai/monitor_event", "monitor_event"},
+		{"x.ai/scheduled_task_fired", "scheduled_task_fired"},
 	} {
 		t.Run(c.method, func(t *testing.T) {
 			b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
@@ -213,8 +303,12 @@ func TestXaiStandaloneTaskKindsParamsShape(t *testing.T) {
 			if ev["type"] != c.want {
 				t.Fatalf("event type = %v, want %s", ev["type"], c.want)
 			}
-			if !reflect.DeepEqual(ev["params"], params) {
-				t.Errorf("params = %v, want verbatim %v", ev["params"], params)
+			wantUpdate := map[string]any{"sessionUpdate": c.want, "sessionId": "s1", "task_id": "t-1"}
+			if !reflect.DeepEqual(ev["update"], wantUpdate) {
+				t.Errorf("update = %v, want %v", ev["update"], wantUpdate)
+			}
+			if _, hasParams := ev["params"]; hasParams {
+				t.Errorf("unexpected params field on unified update event: %v", ev)
 			}
 			if ev["sessionId"] != "s1" {
 				t.Errorf("sessionId = %v, want s1", ev["sessionId"])

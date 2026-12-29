@@ -5,12 +5,41 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
+
+var agyReadImageNoticeRE = regexp.MustCompile(`(?i)^Showing binary file of type (image/(?:png|jpeg|webp|gif|bmp|svg\+xml))(?:\s*\([^)\r\n]*\))?\s*$`)
+
+func extractAGYImageNoticeMime(text string) string {
+	m := agyReadImageNoticeRE.FindStringSubmatch(strings.TrimSpace(text))
+	if len(m) < 2 {
+		return ""
+	}
+	return strings.ToLower(m[1])
+}
+
+func firstContentText(content any) string {
+	for _, raw := range stdio.List(content) {
+		block := stdio.Map(raw)
+		if block == nil {
+			continue
+		}
+		if inner := stdio.Map(block["content"]); inner != nil {
+			if text := stdio.Text(inner["text"]); text != "" {
+				return text
+			}
+		}
+		if text := stdio.Text(block["text"]); text != "" {
+			return text
+		}
+	}
+	return ""
+}
 
 // ACP updates and approval requests may carry just the call ID. Keep only
 // active metadata, scoped to this peer and never shared with a resumed turn.
@@ -95,6 +124,8 @@ func describeDSHTool(tool *protocol.Tool) {
 		tool.Kind = "execute"
 	case "write", "edit", "read":
 		tool.Kind = tool.Title
+	case "ask_user_question", "AskUserQuestion":
+		tool.Extra["toolFormat"] = "question.answers.v1"
 	}
 	switch tool.Kind {
 	case "write", "edit", "read":
@@ -118,10 +149,26 @@ func (connection *peer) acpTool(update object) {
 	}
 	if connection.driver != nil && connection.driver.Kind == "agy" {
 		tool.Extra["runtimeId"] = "agy"
+		name := cmp.Or(stdio.Text(tool.Extra["name"]), strings.TrimPrefix(tool.Title, "Run "))
+		switch name {
+		case "update_steps":
+			tool.Extra["toolFormat"] = "plan.steps.v1"
+		case "ask_question":
+			tool.Extra["toolFormat"] = "question.draft.v1"
+		}
 		if agyNormalizeEditDiffBlocks(tool.Extra, out) {
 			if content, ok := tool.Extra["content"].([]any); ok {
 				tool.Content = content
 				delete(tool.Extra, "content")
+			}
+		} else if (tool.Kind == "edit" || name == "edit_file" || name == "write_file") &&
+			(tool.Status == "pending" || tool.Status == "in_progress") {
+			tool.Extra["toolFormat"] = "patch.v1"
+		}
+		if tool.Kind == "read" || name == "read_file" {
+			noticeText := cmp.Or(firstContentText(tool.Content), firstContentText(tool.Extra["content"]), stdio.Text(update["rawOutput"]))
+			if mime := extractAGYImageNoticeMime(noticeText); mime != "" {
+				tool.Extra["mediaMime"] = mime
 			}
 		}
 		if len(out) > 0 {
@@ -145,7 +192,7 @@ func (connection *peer) acpTool(update object) {
 }
 
 func setDSHToolOutput(tool *protocol.Tool, out object) {
-	if tool.Status == "completed" && tool.Title == "bash" {
+	if tool.Status == "completed" && (tool.Title == "bash" || tool.Title == "pwsh") {
 		dshExit(tool, out)
 	}
 	if len(out) > 0 {
@@ -207,6 +254,7 @@ func codexToolCall(item object) *protocol.Tool {
 	switch name {
 	case "commandExecution":
 		tool.Extra["toolFormat"] = "command.v1"
+		tool.Extra["taskFold"] = true
 		input := object{"command": item["command"], "cwd": item["cwd"]}
 		description := cmp.Or(
 			strings.TrimSpace(stdio.Text(item["description"])),
@@ -216,6 +264,8 @@ func codexToolCall(item object) *protocol.Tool {
 			input["description"] = description
 		}
 		tool.RawInput = input
+	case "fileChange":
+		tool.Extra["toolFormat"] = "patch.v1"
 	case "collabAgentToolCall":
 		tool.RawInput = fields(item, "tool", "prompt", "model", "reasoningEffort")
 	case "imageView":

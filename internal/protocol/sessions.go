@@ -118,7 +118,21 @@ type RuntimeRefresher interface {
 	RefreshRuntimes()
 }
 
+// RuntimeConfigurer updates launch paths and the preferred runtime. It returns
+// false if a live driver has no replacement executable after clearing a path.
+type RuntimeConfigurer interface {
+	ConfigureRuntimes(preferred string, paths map[string]string, enabled map[string]bool) bool
+	RuntimeInstalled() map[string]bool
+	RuntimeBusy(id string) bool
+	RuntimeExecutable(id string) string
+}
+
 // QueueStatusReader exposes host-managed queue state for a session.
 type QueueStatusReader interface {
 	QueueStatus(string) map[string]any
+}
+
+// PlanReader exposes a session's native plan document (e.g. plan.md).
+type PlanReader interface {
+	SessionPlan(sessionID, cwd string) (string, bool)
 }

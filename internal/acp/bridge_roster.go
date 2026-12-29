@@ -189,12 +189,59 @@ func initialModels(info map[string]any) any {
 	return nil
 }
 
+func canonicalGrokPermission(raw string) string {
+	switch raw {
+	case "auto":
+		return "auto"
+	case "always-approve":
+		return "always-approve"
+	default:
+		return "normal"
+	}
+}
+
+func grokModeOptions() []session.ModeOption {
+	return []session.ModeOption{
+		{Value: "normal", Name: "Normal", Description: "标准模式，敏感操作按需审批", DuringTurn: true},
+		{Value: "auto", Name: "帮我审批", Description: "自动模式，自动执行常用安全工具", DuringTurn: true},
+		{Value: "always-approve", Name: "Always-Approve", Description: "始终允许，完全自主执行所有操作", Unrestricted: true, DuringTurn: true},
+	}
+}
+
+// Called under b.mu. Permission can be shared, but Plan always belongs to
+// the individual actor. A sleeping actor must confirm its state on attach.
+func (b *Bridge) sessionModeLocked(s *SessionState) *session.ModePatch {
+	if s == nil || s.unloaded {
+		return nil
+	}
+	perm := s.permissionMode
+	if perm == "" {
+		perm = b.permMode
+	}
+	modes, _ := s.modes.(map[string]any)
+	plan := currentModeIDOf(modes) == "plan"
+	return &session.ModePatch{Permission: canonicalGrokPermission(perm), Plan: &plan}
+}
+
+func (b *Bridge) RuntimeModesSnapshot(sessionID string) session.RuntimeModes {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := session.RuntimeModes{Permission: canonicalGrokPermission(b.permMode), Options: grokModeOptions()}
+	if mode := b.sessionModeLocked(b.sessions[sessionID]); mode != nil {
+		out.Permission, out.Plan, out.PlanDuringTurn = mode.Permission, mode.Plan, true
+	}
+	return out
+}
+
 // Permission and Plan are independent. Add the known permission flags to a
 // copy, preserving native mode IDs and any explicit agent permission fields.
 func (s *SessionState) modesSnapshot() any {
 	modes := cloneAny(s.modes)
-	if s.permissionMode == "" || s.unloaded {
+	if s.unloaded {
 		return modes
+	}
+	if modes == nil && s.permissionMode == "" {
+		return nil
 	}
 	if modes == nil {
 		modes = map[string]any{}
@@ -203,13 +250,21 @@ func (s *SessionState) modesSnapshot() any {
 	if !ok {
 		return modes
 	}
-	for _, key := range []string{"permissionMode", "permission_mode", "yoloMode", "yolo_mode", "autoMode", "auto_mode"} {
-		if _, present := m[key]; present {
-			return modes
+	m["plan"] = currentModeIDOf(m) == "plan"
+	if s.permissionMode != "" {
+		m["permission"] = canonicalGrokPermission(s.permissionMode)
+		hasPermFlag := false
+		for _, key := range []string{"permissionMode", "permission_mode", "yoloMode", "yolo_mode", "autoMode", "auto_mode"} {
+			if _, present := m[key]; present {
+				hasPermFlag = true
+				break
+			}
+		}
+		if !hasPermFlag {
+			m["yoloMode"] = s.permissionMode == "always-approve"
+			m["autoMode"] = s.permissionMode == "auto"
 		}
 	}
-	m["yoloMode"] = s.permissionMode == "always-approve"
-	m["autoMode"] = s.permissionMode == "auto"
 	return m
 }
 
@@ -274,7 +329,9 @@ func (b *Bridge) Snapshot() Status {
 	roster := make([]session.SessionSnapshot, 0, len(b.sessions))
 	busy := false
 	for _, s := range b.sessions {
-		roster = append(roster, s.public().Snapshot())
+		row := s.public()
+		row.RuntimeMode = b.sessionModeLocked(s)
+		roster = append(roster, row.Snapshot())
 		if s.Busy {
 			busy = true
 		}

@@ -70,7 +70,7 @@ func (d *Driver) discoveredSession(s ocSessionInfo) (protocol.DiscoveredSession,
 		HistorySource: protocol.HistorySource{
 			ID:       d.ArchiveID(s.ID),
 			NativeID: s.ID,
-			Cwd:      filepath.Clean(s.Location.Directory),
+			Cwd:      protocol.NormalizePath(s.Location.Directory),
 		},
 		Title:   cmp.Or(strings.TrimSpace(s.Title), "New session"),
 		Created: s.Time.Created,
@@ -598,9 +598,12 @@ func (d *Driver) Rename(ctx context.Context, raw protocol.Peer, title string) (s
 	if clean == "" {
 		return "", protocol.ErrInvalid
 	}
-	var updated ocSessionInfo
+	var updated struct {
+		Title string        `json:"title"`
+		Data  ocSessionInfo `json:"data"`
+	}
 	if err := d.doJSON(ctx, true, http.MethodPatch, "/api/session/"+url.PathEscape(p.id), object{"title": clean}, &updated); err != nil {
 		return "", mapAPIError(err)
 	}
-	return cmp.Or(strings.TrimSpace(updated.Title), clean), nil
+	return cmp.Or(strings.TrimSpace(updated.Data.Title), strings.TrimSpace(updated.Title), clean), nil
 }

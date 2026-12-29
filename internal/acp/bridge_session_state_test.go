@@ -8,6 +8,34 @@ import (
 	"github.com/AgentsHarness/capri-host/internal/protocol"
 )
 
+func TestRosterModesBelongToTheirOwnSession(t *testing.T) {
+	b := NewBridge(GrokConfig{})
+	b.activeSessionID = "a"
+	b.sessions["a"] = &SessionState{SessionID: "a", permissionMode: "auto", modes: map[string]any{"currentModeId": "plan"}}
+	b.sessions["b"] = &SessionState{SessionID: "b", permissionMode: "ask"}
+	b.sessions["cold"] = &SessionState{SessionID: "cold", unloaded: true}
+	snap := b.Snapshot()
+	if len(snap.Roster) != 3 {
+		t.Fatal(snap.Roster)
+	}
+	for _, row := range snap.Roster {
+		mode := row.RuntimeMode
+		if !reflect.DeepEqual(mode, b.SessionStateOf(row.SessionID).RuntimeMode) {
+			t.Fatalf("state mismatch for %s", row.SessionID)
+		}
+		if row.SessionID == "cold" {
+			if mode != nil {
+				t.Fatal("evicted actor reported a live mode")
+			}
+			continue
+		}
+		want := map[string]string{"a": "auto", "b": "normal"}
+		if mode == nil || mode.Permission != want[row.SessionID] || mode.Plan == nil || *mode.Plan != (row.SessionID == "a") {
+			t.Fatalf("incorrect mode for %s: %+v", row.SessionID, mode)
+		}
+	}
+}
+
 // ── L5: sessionId 显式 id 优先于活动会话回落 ─────────────────────────
 
 // 显式 sessionId（camelCase / snake_case）优先于活动会话回落；官方
@@ -83,9 +111,9 @@ func TestNotificationSessionIdExplicitPreference(t *testing.T) {
 		if ev["sessionId"] != "bg-b" {
 			t.Fatalf("sessionId = %v, want bg-b — 外层 envelope 的显式 id 必须存活", ev["sessionId"])
 		}
-		params, _ := ev["params"].(map[string]any)
-		if params["sessionId"] != "bg-b" {
-			t.Errorf("转发 params sessionId = %v, want bg-b", params["sessionId"])
+		upd, _ := ev["update"].(map[string]any)
+		if upd["sessionId"] != "bg-b" {
+			t.Errorf("转发 update sessionId = %v, want bg-b", upd["sessionId"])
 		}
 	})
 }

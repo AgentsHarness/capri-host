@@ -54,7 +54,8 @@ func agyWorkspacePath(uri string) (string, bool) {
 	if runtime.GOOS == "windows" {
 		cwd = strings.TrimPrefix(cwd, "/")
 	}
-	return filepath.Clean(cwd), filepath.IsAbs(cwd)
+	cwd = protocol.NormalizePath(cwd)
+	return cwd, filepath.IsAbs(cwd)
 }
 
 func (d *Driver) searchAGYHistory(ctx context.Context, query string, limit int) ([]protocol.HistoryMatch, error) {
@@ -365,7 +366,7 @@ func (d *Driver) DeleteNative(ctx context.Context, source protocol.HistorySource
 	if !ok || !protocol.SameWorkspace(cwd, source.Cwd) {
 		return protocol.ErrConflict
 	}
-	if _, err := stdio.RunCommand(ctx, d.Bin, d.Env, filepath.Dir(path), "conversations", "clean", "-y", source.NativeID); err != nil {
+	if _, err := stdio.RunCommand(ctx, d.Executable(), d.Env, filepath.Dir(path), "conversations", "clean", "-y", source.NativeID); err != nil {
 		return err
 	}
 	_, err = lookup()

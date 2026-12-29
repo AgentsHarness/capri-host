@@ -11,7 +11,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 客户端作者 | `github.com/AgentsHarness/capri-hub/wire/session` | [HTTP 路由](../internal/server/routes.go) · [SSE](../internal/server/http.go) |
 | 中继实现者 | `wire/PROTOCOL-V2.md` 的 v3 帧与 `wire/events/events.json` 的事件属性 | [Host 中继](../internal/hub/PROTOCOL.md) · [事件总线](../internal/eventbus/bus.go) |
 
-`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 13，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts`、`session.payloads.generated.ts`、`session.catalogs.generated.ts` 和 `session.magpie.generated.ts`。第一份包含设备、会话、目录、扩展及工作区路径和能力依赖，其余三份根据 Go 的 JSON 标签、嵌入字段、`//capri:module` 与 `//capri:enum` 常量组生成请求、响应及枚举。`go run ./gen -check` 核对生成文件。状态快照按显式结构生成。`wire/events/events.json` 定义原生更新透传、Hub 关键投递、回合终态及前端渲染策略。在 `wire/events` 运行 `go run ./gen -check` 核对 `events.generated.ts`。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
+`acp-hub/wire/session` 定义会话路径、JSON 字段、能力版本与依赖。当前会话协议的 `capabilityVersion` 为 14，设备工作区和中继帧各自独立版本化。该目录的 `go run ./gen` 同步生成前端 `src/api/types/session.generated.ts`、`session.payloads.generated.ts`、`session.details.generated.ts`、`session.hub.generated.ts`、`session.catalogs.generated.ts`、`session.library.generated.ts`、`session.git.generated.ts`、`session.events.generated.ts`、`session.extensions.generated.ts` 和 `session.magpie.generated.ts`。第一份包含设备、会话、目录、扩展及工作区路径和能力依赖，其余几份根据 Go 的 JSON 标签、嵌入字段、`//capri:module` 与 `//capri:enum` 常量组生成请求、响应、详情、Hub 控制面、Git、核心事件载荷、扩展 DTO 及枚举。`go run ./gen -check` 核对生成文件。状态快照按显式结构生成。`wire/events/events.json` 定义 87 种实时事件的原生更新透传、Hub 关键投递、3 个规范回合终态（`done`、`cancelled`、`turn_completed`）及前端渲染策略（Host 内部/NOOP 通知不再广播，任务/监控/定时事件统一为 `{type, update}` 信封）。在 `wire/events` 运行 `go run ./gen -check` 核对 `events.generated.ts`。客户端应容忍未知响应字段、事件和能力键。驱动 SPI 位于 Go 的 `internal` 目录中，随 Host 编译。
 
 ## 从一个最小会话开始
 
@@ -24,11 +24,13 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 
 ## HTTP 契约
 
-请求和响应使用 JSON。客户端使用当前连接的身份凭据。`GET /api/status` 返回 `Status`，`GET /api/runtimes` 返回 `runtimes` 和 `defaultRuntimeId`。两者和直连 `hello` 均在顶层提供 `capabilityVersion`，即使运行时目录为空也可核对版本。客户端要求顶层和每个运行时条目的版本均达到 13。
+请求和响应使用 JSON。客户端使用当前连接的身份凭据。`GET /api/status` 返回 `Status`，`GET /api/runtimes` 返回 `runtimes` 和 `defaultRuntimeId`。两者和直连 `hello` 均在顶层提供 `capabilityVersion`，即使运行时目录为空也可核对版本。客户端要求顶层和每个运行时条目的版本均达到 14。
 
 `status`、`hello` 和 `runtimes` 共享 `RuntimeCatalog`。`status.busy` 汇总设备上的全部会话，`hello.busy` 取同一份 `roster` 里被宣告会话的值。通过 Hub 连接时，浏览器按相同规则恢复。`roster` 和 `session-state` 均返回 `SessionSnapshot`，其中 `state` 为 `idle`、`active` 或 `awaiting`。启动错误统一使用 `bootError`。
 
 `ready`、`hello` 和 `status` 共用 `ReadySnapshot`。驱动把初始模型目录放在 `models`，会话自身的选择优先。`agentDisplay` 提供版本与解析模型的显示偏好。`authMeta` 和 `sessionMeta` 只随所有者的 HTTP 状态返回。访客使用 `GuestStatus`，按授权会话投影只读目录和待答摘要，当前会话与设备活动会话一致时才附带模型、模式和配置。
+
+顶层 `modes` 只属于同一帧的 `sessionId`。重连时优先读取当前会话名册行的 `runtimeMode`，缺失时可按会话 ID 查询 `session-state`。`plan` 与 `permission` 独立。访客目录保留 `liveTaskCensus`、`taskOutputLiveOnly`、`subagentReuse`，用于判定任务列表完整性、输出可用时机和子代理的后续回合。
 
 下表列出核心 POST 接口，路径均以 `/api/` 开头。成功响应含 `ok:true`。
 
@@ -44,7 +46,8 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `session-close` | `sessionId` | `result`。关闭释放连接。删除统一经由 `session/archive`（`action:"deleteDirect"` 或 `action:"delete"`） |
 | `prompt` | `sessionId`、非空 `blocks`、可选 `messageId`、`meta` | 受理确认。文本块为 `type/text`，图片块为 `type/data/mimeType`，`data` 为 Base64 |
 | `cancel` | `sessionId` | 取消请求已提交。以回合终态为准 |
-| `session/search`、`session/archived` | `runtimeId`，搜索时传 `query`、可选 `limit` | 运行时全文命中或归档条目。支持流式传输的连接可通过 `Accept: text/event-stream` 获取中间结果 |
+| `session/search`、`session/archived` | `runtimeId`，搜索时传 `query`、可选 `limit` | 运行时全文命中（全运行时统一经此入口，含可选 `bootstrapping` 索引中标记）或归档条目。支持流式传输的连接可通过 `Accept: text/event-stream` 获取中间结果 |
+| `session/plan` | `sessionId`、`cwd` | 需 `sessionPlan` 能力，返回 `{ok, content}`，所有者与获授权访客共用此标准路径 |
 | `session/archive` | `runtimeId`、`sessionId`、`cwd` 和 `action` | `archive` 归档，`restore` 恢复。`nativeDelete` 授权 `delete` 永久删除已归档会话，`nativeDirectDelete` 独立授权 `deleteDirect` 永久删除可见会话（Grok、Pi、AGY、OpenCode 统一使用此入口）。Grok 会核对归属、归档状态与工作目录，离线记录须能从本机目录唯一定位 |
 | `session/catalog/*` | `runtimeId`、可选 `sessionId` 与 `cwd`（受 `catalogRuntimeScoped` 约束） | 统一通用目录与管理：`mcp/{list,manage}`、`plugins/{list,manage}`、`skills/{list,manage}`、`hooks/{list,manage}`、`agents/{list,manage}`、`workflows/list`、`changes`、`permissions/{list,manage}`、`inbox/{list,manage}`、`settings/read` |
 | `session/activity` | `sessionId`，可附 `runtimeId`、`cwd` 核对目标 | `result` 包含任务、子代理、存活探测和条件性的游离提示。见[活动协议与验证记录](activity.md) |
@@ -61,6 +64,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | `client-response` | 所有交互回传 `sessionId`、`requestId`、`receivedAt`、`interactionKind`，另带 `result` 或 `error` 之一 | `ok:true` 表示原连接写入成功 |
 | `runtime-models` | `runtimeId`、可选 `sessionId` | `models`，包含 `currentModelId`、`reasoningEffort`、`availableModels` |
 | `set-model` | `sessionId`、`modelId`、可选 `runtimeId`、`reasoningEffort`、`contextWindow` | `models` 为生效目录，可选 `warning` 表示部分设置未生效 |
+| `runtime-modes`、`session/set-mode` | `runtimeId`、可选/必选 `sessionId`，写入传 `permission`、`plan`、`agentPreset` | 需 `sessionModes` 能力（含 Grok 在内的全运行时统一使用），返回 `permission`、`options`、可选 `plan`、`planDuringTurn` 与 `agentPresets` |
 | `session-updates` | `sessionId`、`cwd`、分页参数 | `totalCount`、`hasMore`、`updates`、可选轮次目录和投影信息 |
 | `session-info` | `sessionId` | `session`，含工作目录、Host、状态和模型 |
 | `session/info` | `sessionId` | `result`，含当前模型、API、轮数和窗口 |
@@ -109,7 +113,7 @@ Capri 用一套会话接口连接浏览器、Host 和多种 Agent。客户端以
 | 技能 | 运行时公开且允许用户调用，停用项只提示 | Pi 使用 `/skill:名称`，Grok 使用公告拼写，冲突时使用提供者的限定名 |
 | 会话目标 | `host.goal` 允许查询，`host.goal.manage` 另允许修改 | 按会话所属驱动调用 `/api/host/goal/{status,set,pause,resume,clear}` |
 | 通用目录与扩展面板 | 逐项检查 `catalog.*` 及管理权限（支持 `catalogRuntimeScoped` 无会话读取） | `/mcps`、`/plugins`、`/skills`、`/hooks`、`/agents`、`/workflows` 统一走 `/api/session/catalog/*`；具备 `catalog.workflows.manage` 时 `/workflow` 走工作流启动与运行控制 |
-| 运行时特有操作 | 逐项检查 `{runtimeId}.*` 及管理权限 | 如 Grok 的 `/memory`、`/recap`、`/btw`、`/personas`、`/view-plan`、`/loop`、`/imagine`，DSH 的 `/team`、`/loop`、`/btw`，Codex 的 `/memory` |
+| 运行时特有操作 | 逐项检查 `{runtimeId}.*` 及管理权限 | 如 Grok 的 `/memory`、`/recap`、`/btw`、`/personas`、`/loop`、`/imagine`，DSH 的 `/team`、`/loop`、`/btw`，Codex 的 `/memory`；`/view-plan` 归入标准 `sessionPlan` 能力 |
 
 `POST /api/session/commands` 缺少 `sessionId` 返回 400，未知会话或 `runtimeId`、`cwd` 不匹配返回 404，读期间目标改变返回 409，缺能力返回 422。Host 使用名册中的实际归属和工作目录。`result` 每项包含 `name`，可带 `description`、`source`、稳定 `id`、`aliases`、`argHint`、`invocation`、`qualifiedName`、`scope` 和 `enabled`。名称和别名是单个词，`invocation` 是含 `/` 的单个调用词，缺省为 `/` 加 `name`。脚本、文件路径、内部配置及自定义执行目标留在提供者侧。
 
@@ -216,7 +220,7 @@ HTTP 同步等待执行结果，成功返回 `{"ok":true,"result":{…}}`。HTTP
 - 工作流运行记录以 `runId` 标识。空成员列表可省略 `members`，客户端按空数组展示。
 - 仅无法归入标准目录的供应商特有操作保留在 `/api/extensions/{runtimeId}/{action}`，路径常量定义在 `wire/session/provider.go` 和各驱动的 `*_management.go` 中。Host 只接受已注册的操作。记忆和回顾等会话操作必须传 `sessionId`，设备级配置可以省略；传入会话时 Host 核对实际归属。
 - `wire/session/extensions.go` 定义各项能力与依赖。各驱动独立声明 `host.goal` 和 `host.goal.manage`，通过 `/api/host/goal/*` 读写，均需传 `sessionId`。见[能力归属与调用清单](private-extensions.md)。
-- 跨运行时的 Host 状态统一使用 `POST /api/session-state`。所有者和获授权的访客都通过 `POST /api/extensions/grok/plan` 读取目标会话计划。
+- 跨运行时的 Host 状态统一使用 `POST /api/session-state`。所有者和获授权的访客都通过标准的 `POST /api/session/plan` 读取目标会话计划（由 `sessionPlan` 能力授权）。
 - `!` 命令通过 `POST /api/prompt` 发送带 `_meta.bash_command` 的文本块，运行中的命令可调用 `POST /api/terminal/background` 转入后台。
 - 模型目录和选择分别使用 `POST /api/runtime-models`、`POST /api/set-model`。`POST /api/subagent/message` 按 `subagentMessage` 能力向当前父会话的运行中子代理投递（受 `subagentMessageTextOnly` 约束时仅允许 32 KiB 内纯文本），参数及回执见[活动协议](activity.md)。
 - 历史回放使用 `POST /api/session-updates`。账号额度由 Host 经 Magpie 查询。
@@ -233,6 +237,8 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 直连 SSE 和 Hub 的同一事件使用相同 `seq`。客户端按设备和当前连接纪元处理序号，按 `sessionId` 过滤会话内容。`seq` 用于投递，历史的 `msgSeq` 用于会话内定位。`trimmed` 表示正文需要从历史重建。队列、终态和请求的投递策略由 `wire/events/events.json` 统一定义。
 
+Host 在能识别回合时给 `done`、`turn_completed`、`cancelled` 和回合错误补充顶层 `promptId`。客户端优先使用顶层 ID，兼容 `meta.promptId` 和 `update.prompt_id`。当前回合已有 ID 时，只有匹配的终态才能结束该回合。`cancelTrigger: "send_now"` 表示取消后立即发送，跳过取消提示。
+
 | 驱动产生的信号 | Host 动作 |
 | --- | --- |
 | `Text`、`Thought` | 推送 `chunk`、`thought`，合并同类连续文本后持久化 |
@@ -245,7 +251,7 @@ Host 每 5 分钟和正常退出时将这段时间的 API 执行次数写入本�
 
 #### 交互协商与时序
 
-运行时显式声明 `clientResponse:true` 后，客户端才允许应答。握手未完成、设备或目录过期、运行时不可用、会话未锚定和访客视图都隐藏交互入口。`permissions` 表示该运行时提供工具审批策略，`interactiveQuestions` 描述原生提问能力。Pi 未安装审批扩展时，普通 `ctx.ui.confirm` 仍可应答。
+运行时显式声明 `clientResponse:true` 后，客户端才允许应答。握手未完成、设备或目录过期、运行时不可用、会话未锚定和访客视图都隐藏交互入口。`permissions` 表示该运行时提供工具审批策略，提问与审阅卡统一由 `clientResponse` 与 `PendingReq.interactionKind` 驱动。Pi 未安装审批扩展时，普通 `ctx.ui.confirm` 仍可应答。
 
 1. 驱动通过 `Sink.Ask(Interaction, reply)` 给出选项、文本限制和原连接回调。可提供在该连接内唯一的 `NativeID`，重复投递在连接换代前只处理一次。原生后端直接关联其 JSON-RPC ID、会话和原进程的写端。浏览器只使用 Host 分配的不透明 `requestId`。
 2. Host 在待答表登记后发布 `client_request`。实时事件和 `pendingRequests` 快照共用 `PendingReq`，包含 `sessionId`、`requestId`、`interactionKind`、`receivedAt`、可选 `deadlineAt`和 `params`。按 `interactionKind` 展示卡片，原生请求还可携带 `method` 和 `permissionMeta`。时间均为 Unix 毫秒，重连保留原起点和截止时间。审批默认 15 分钟。托管提问和输入卡片读取当前回合的 `meta.questionTimeoutSecs`，默认 1800 秒，最大 86400 秒，0 关闭 Host 计时。驱动显式指定的更短期限仍然生效。Grok Build 的原生提问从通用设置同步到 `[toolset.ask_user_question]`。

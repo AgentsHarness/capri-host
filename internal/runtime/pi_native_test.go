@@ -164,7 +164,7 @@ func TestPiPermanentDeletion(t *testing.T) {
 	host := newTestManager(dir, driver)
 	t.Cleanup(host.Shutdown)
 	id := createForTest(t, host, "pi", dir)
-	request := capri.ArchiveChange{Target: capri.Target{SessionID: id, Cwd: dir}, RuntimeID: "pi", Action: capri.DeleteVisibleSession}
+	request := capri.ArchiveChange{SessionID: id, Cwd: dir, RuntimeID: "pi", Action: capri.DeleteVisibleSession}
 	remove := func() error {
 		_, err := host.ChangeArchive(t.Context(), request)
 		return err

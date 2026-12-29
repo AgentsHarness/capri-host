@@ -259,6 +259,9 @@ func TestNormalizeLocalPathWindows(t *testing.T) {
 		// UNC 保留。
 		{`\\server\share\dir`, `\\server\share\dir`},
 		{"//server/share/dir", `\\server\share\dir`},
+		{`\\?\D:\aiwork`, `D:\aiwork`},
+		{`\\?\d:\aiwork\`, `D:\aiwork`},
+		{`\\?\UNC\server\share\dir`, `\\server\share\dir`},
 	}
 	for _, tc := range cases {
 		if got := normalizeLocalPath(tc.in, home, true); got != tc.want {

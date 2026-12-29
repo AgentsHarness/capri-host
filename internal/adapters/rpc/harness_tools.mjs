@@ -22,19 +22,21 @@ export function runTool(ctx, agent, name, args, signal, id = randomUUID()) {
 export async function runShell(ctx, agent, command, active, send) {
   if (typeof command !== 'string' || !command.trim()) throw new Error('缺少命令')
   if (active.has(agent.id) || agent.status !== 'idle') throw new Error('请先停止当前回合')
+  const tools = ctx.get('agentPresets')?.serviceFor(agent, 'tools') ?? ctx.get('tools')
+  const shellTool = tools?.get('bash', agent) ? 'bash' : tools?.get('pwsh', agent) ? 'pwsh' : 'bash'
   const controller = new AbortController()
   const id = 'capri-shell-' + randomUUID()
   const args = { description: '执行用户输入的命令', command }
   const emit = update => send({ method: 'session/update', params: { sessionId: agent.id,
-    update: { toolCallId: id, title: 'bash', kind: 'execute', ...update } } })
+    update: { toolCallId: id, title: shellTool, kind: 'execute', ...update } } })
   // DSH maintenance tools don't create a model turn. Use the native log-only
   // command lifecycle so reopening the session can recover the user's shell.
-  agent.session.append('command/run', { commandId: id, name: 'bash', args: command, source: { kind: 'user' } })
+  agent.session.append('command/run', { commandId: id, name: shellTool, args: command, source: { kind: 'user' } })
   active.set(agent.id, { agent, controller })
   let outcome
   try {
     await emit({ sessionUpdate: 'tool_call', rawInput: args, status: 'in_progress' })
-    const result = await runTool(ctx, agent, 'bash', args, controller.signal, id)
+    const result = await runTool(ctx, agent, shellTool, args, controller.signal, id)
     const value = result.value
     const content = result.content.map(content => ({ type: 'content', content }))
     outcome = { kind: result.isError ? 'error' : 'success',

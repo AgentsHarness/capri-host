@@ -196,9 +196,17 @@ func (b *Bridge) WorkspaceSummaries(ctx context.Context, limit *int) (any, error
 		return items, nil
 	}
 	groups := map[string]any{}
+	groupKeys := map[string]string{}
 	for _, s := range rows {
-		group, _ := groups[s.cwd].([]any)
-		groups[s.cwd] = append(group, s.display())
+		norm := protocol.NormalizePath(s.cwd)
+		key := protocol.WorkspaceKey(norm)
+		target, ok := groupKeys[key]
+		if !ok {
+			target = norm
+			groupKeys[key] = target
+		}
+		group, _ := groups[target].([]any)
+		groups[target] = append(group, s.display())
 	}
 	return map[string]any{"all_sessions": groups}, nil
 }

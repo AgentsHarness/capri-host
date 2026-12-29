@@ -2,12 +2,42 @@ package stdio
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
+	"github.com/AgentsHarness/capri-host/internal/procattr"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
-func systemPath(context.Context) string {
+func systemLookup(ctx context.Context, name string) (string, string) {
+	path := registryPath()
+	if name == "" {
+		return path, ""
+	}
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return path, ""
+	}
+	// Restrict where.exe to PATH so a workspace-local file cannot win.
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, "where.exe"), "$PATH:"+name)
+	cmd.Env = append(os.Environ(), "PATH="+mergedPath(path))
+	procattr.HideConsole(cmd)
+	output, err := cmd.Output()
+	if err != nil {
+		return path, ""
+	}
+	for line := range strings.SplitSeq(string(output), "\n") {
+		if bin := executablePath(strings.TrimSuffix(line, "\r")); bin != "" {
+			return path, bin
+		}
+	}
+	return path, ""
+}
+
+func registryPath() string {
 	var paths []string
 	for _, source := range []struct {
 		root registry.Key

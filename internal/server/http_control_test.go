@@ -395,6 +395,9 @@ func TestHostConfigGetAndPost(t *testing.T) {
 func TestDetectRuntimeEndpoint(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
+	// Exercise the known-directory fallback independently of the developer's CLI.
+	t.Setenv("SHELL", filepath.Join(tmpHome, "missing-shell"))
+	t.Setenv("PATH", tmpHome)
 	grok := filepath.Join(tmpHome, ".local", "bin", "grok")
 	if err := os.MkdirAll(filepath.Dir(grok), 0o755); err != nil {
 		t.Fatal(err)

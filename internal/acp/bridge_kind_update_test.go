@@ -18,16 +18,15 @@ func TestSessionUpdateKindTypedOnly(t *testing.T) {
 	kinds := []string{
 		"diff_review", "retry_state", "auto_compact_started",
 		"auto_compact_completed", "auto_compact_failed", "auto_compact_cancelled",
-		"auto_continue_completed", "memory_flush_started", "memory_flush_completed",
-		"memory_dream_completed", "memory_session_saved", "memory_files",
-		"feedback_request", "relay_sync_status", "auto_recovery_started",
+		"auto_continue_completed", "memory_files",
+		"feedback_request", "auto_recovery_started",
 		"auto_recovery_exhausted", "hook_annotation", "hook_execution",
 		"hook_run_started", "hooks_changed", "plugins_changed", "plugin_updates_installed",
 		"session_status", "session_summary_generated", "session_recap", "session_recap_unavailable",
 		"last_turn_summary", "subagent_spawned", "subagent_progress", "subagent_finished",
 		"scheduled_task_fired", "tool_call_delta_chunk", "image_compressed",
 		"image_dropped", "workflow_updated", "goal_updated",
-		"pending_interaction", "interaction_resolved", "response_started", "reasoning_completed",
+		"response_started", "reasoning_completed",
 	}
 	for _, kind := range kinds {
 		t.Run(kind, func(t *testing.T) {
@@ -51,6 +50,35 @@ func TestSessionUpdateKindTypedOnly(t *testing.T) {
 			}
 			if _, ok := ev["meta"]; ok {
 				t.Errorf("typed event must not carry meta without params._meta: %v", ev)
+			}
+		})
+	}
+}
+
+// 仅宿主内部或后台维护消费的 SessionUpdate 直接在分发层消化，不再广播到浏览器。
+func TestHostOnlySessionUpdatesDoNotBroadcast(t *testing.T) {
+	dropped := []string{
+		"pending_interaction",
+		"interaction_resolved",
+		"relay_sync_status",
+		"memory_flush_started",
+		"memory_flush_completed",
+		"memory_dream_completed",
+		"memory_session_saved",
+	}
+	for _, kind := range dropped {
+		t.Run(kind, func(t *testing.T) {
+			b := NewBridge(GrokConfig{Bin: "/nonexistent/grok"})
+			ch, unsub := b.Subscribe()
+			defer unsub()
+			b.handleSessionUpdate(map[string]any{
+				"sessionId": "s1",
+				"update":    map[string]any{"sessionUpdate": kind, "some": "payload"},
+			})
+			select {
+			case ev := <-ch:
+				t.Fatalf("unexpected broadcast for host-only kind %s: %v", kind, ev)
+			case <-time.After(40 * time.Millisecond):
 			}
 		})
 	}

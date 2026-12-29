@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -100,12 +99,6 @@ func (c *Client) logEvent(ev capri.Event) error {
 	}
 	if c.shouldTrim(ev) {
 		return c.out.appendEvent(seq, trimmedActivity(ev, seq))
-	}
-	// Local SSE subscribers share the event map. Copy only when stripping
-	// a legacy fullUpdate, and never mutate a shared event in place.
-	if _, found := ev["fullUpdate"]; found {
-		ev = maps.Clone(ev)
-		delete(ev, "fullUpdate")
 	}
 	raw, err := json.Marshal(ev)
 	if err != nil {

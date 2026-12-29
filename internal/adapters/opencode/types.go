@@ -534,6 +534,8 @@ func buildTool(id, name, status string, input object, content []ocToolContent, m
 	}
 	if kind == "execute" {
 		extra["toolFormat"] = "command.v1"
+	} else if kind == "edit" && (status == "pending" || status == "in_progress") {
+		extra["toolFormat"] = "patch.v1"
 	}
 	if p := firstString(input, "path", "filePath", "file_path"); p != "" {
 		extra["locations"] = []object{{"path": p}}

@@ -178,6 +178,7 @@ func (b *Bridge) SessionStateOf(sessionID string) *session.SessionState {
 		return nil
 	}
 	cp := s.public()
+	cp.RuntimeMode = b.sessionModeLocked(s)
 	return &cp
 }
 

@@ -24,6 +24,7 @@ type Config struct {
 	PiSessionsDir       string
 	PiApprovalExtension string
 	DefaultRuntime      string
+	RuntimeEnabled      map[string]bool
 	WorkspaceReadOnly   bool
 	WorkspaceOffline    bool
 	AGYBin              string
@@ -124,24 +125,13 @@ func merge(file File) Config {
 			port = n
 		}
 	}
-	bin := strings.TrimSpace(file.GrokBin)
-	if v := os.Getenv("GROK_BIN"); v != "" {
-		bin = v
-	}
 	return Config{
 		Port:                port,
 		BindAddr:            bindAddr(file.Bind),
-		GrokBin:             resolveGrokBin(bin),
-		PiBin:               envOr("PI_BIN", strOr(strings.TrimSpace(file.PiBin), "pi")),
 		PiSessionsDir:       envOr("CAPRI_PI_SESSIONS_DIR", strings.TrimSpace(file.PiSessionsDir)),
 		PiApprovalExtension: envOr("CAPRI_PI_APPROVAL_EXTENSION", strings.TrimSpace(file.PiApprovalExtension)),
 		WorkspaceReadOnly:   envFlag("CAPRI_WORKSPACE_READ_ONLY", false),
 		WorkspaceOffline:    envFlag("CAPRI_WORKSPACE_OFFLINE", false),
-		DefaultRuntime:      envOr("CAPRI_DEFAULT_RUNTIME", strings.TrimSpace(file.DefaultRuntime)),
-		AGYBin:              envOr("CAPRI_AGY_BIN", strOr(strings.TrimSpace(file.AGYBin), "agy")),
-		CodexBin:            envOr("CAPRI_CODEX_BIN", strOr(strings.TrimSpace(file.CodexBin), "codex")),
-		DSHBin:              envOr("CAPRI_DSH_BIN", strOr(strings.TrimSpace(file.DSHBin), "dsh")),
-		OpenCodeBin:         envOr("CAPRI_OPENCODE_BIN", strOr(strings.TrimSpace(file.OpenCodeBin), "opencode")),
 		HubURL:              envOr("HUB_URL", strings.TrimSpace(file.HubURL)),
 		HubPairCode:         envOr("HUB_PAIR_CODE", strings.TrimSpace(file.HubPairCode)),
 		HostToken:           os.Getenv("HOST_TOKEN"),
@@ -160,7 +150,25 @@ func merge(file File) Config {
 		HubProxy:            boolPtr(envFlag("HUB_PROXY", file.ShouldHubProxy())),
 
 		GrokProcessIdleTimeout: grokProcessIdleTimeout(),
+	}.WithRuntimeCommands(file)
+}
+
+// WithRuntimeCommands applies only the settings used to select and launch
+// agents. Other process settings retain their startup values.
+func (c Config) WithRuntimeCommands(file File) Config {
+	bin := strings.TrimSpace(file.GrokBin)
+	if v := os.Getenv("GROK_BIN"); v != "" {
+		bin = v
 	}
+	c.GrokBin = resolveGrokBin(bin)
+	c.PiBin = envOr("PI_BIN", strOr(strings.TrimSpace(file.PiBin), "pi"))
+	c.RuntimeEnabled = file.RuntimeEnabled
+	c.DefaultRuntime = envOr("CAPRI_DEFAULT_RUNTIME", strings.TrimSpace(file.DefaultRuntime))
+	c.AGYBin = envOr("CAPRI_AGY_BIN", strOr(strings.TrimSpace(file.AGYBin), "agy"))
+	c.CodexBin = envOr("CAPRI_CODEX_BIN", strOr(strings.TrimSpace(file.CodexBin), "codex"))
+	c.DSHBin = envOr("CAPRI_DSH_BIN", strOr(strings.TrimSpace(file.DSHBin), "dsh"))
+	c.OpenCodeBin = envOr("CAPRI_OPENCODE_BIN", strOr(strings.TrimSpace(file.OpenCodeBin), "opencode"))
+	return c
 }
 
 // proxyURL 归一化代理地址：文件里可以只写 host:port，这里补上 http://
@@ -203,21 +211,12 @@ func envResidentCap() int {
 }
 
 // resolveHubQUIC determines whether QUIC should be attempted before WebSocket.
-// Default is false (WebSocket only). Legacy HUB_QUIC_DISABLE=1 always wins.
+// Default is false (WebSocket only).
 func resolveHubQUIC(file File) bool {
-	if disabled, ok := parseEnvBool("HUB_QUIC_DISABLE"); ok {
-		if disabled {
-			return false
-		}
-		if enabled, ok := parseEnvBool("HUB_QUIC"); ok {
-			return enabled
-		}
-		return file.HubQUIC
-	}
 	if enabled, ok := parseEnvBool("HUB_QUIC"); ok {
 		return enabled
 	}
-	return file.HubQUIC && !file.HubQUICDisable
+	return file.HubQUIC
 }
 
 func parseEnvBool(k string) (bool, bool) {
