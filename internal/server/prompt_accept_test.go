@@ -1,7 +1,11 @@
 package server
 
 import (
+	"context"
+	"encoding/base64"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +71,51 @@ func TestPromptRequiresExplicitSession(t *testing.T) {
 	} {
 		if rec := postJSON(t, s, "/api/prompt", body); rec.Code != status {
 			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestPromptLargeImage(t *testing.T) {
+	// A 4 MiB image already exceeds 5 MiB once encoded as base64.
+	data := base64.StdEncoding.EncodeToString(make([]byte, 4<<20))
+	for _, key := range []string{"", "image-prompt"} {
+		t.Run("key="+key, func(t *testing.T) {
+			s, _ := newFakeAgentServer(t)
+			sid := createActiveSession(t, s)
+			received := make(chan []acp.ContentBlock, 1)
+			s.promptFn = func(_ context.Context, _ string, blocks []acp.ContentBlock) (string, error) {
+				received <- blocks
+				return "completed", nil
+			}
+			body := fmt.Sprintf(`{"sessionId":%q,"blocks":[{"type":"text","text":"check"},{"type":"image","mimeType":"image/png","data":"%s"}]}`, sid, data)
+			req := idemRequest("POST", "http://127.0.0.1:8765/api/prompt", body, key, "")
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, body=%s", w.Code, w.Body)
+			}
+			select {
+			case blocks := <-received:
+				if len(blocks) != 2 || blocks[0]["text"] != "check" || blocks[1]["data"] != data {
+					t.Fatal("runtime did not receive the full prompt")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("prompt never started")
+			}
+		})
+	}
+}
+
+func TestPromptTooLarge(t *testing.T) {
+	s, _ := newFakeAgentServer(t)
+	body := strings.Repeat(" ", maxRequestBody+1)
+	for _, key := range []string{"", "oversize"} {
+		req := idemRequest("POST", "http://127.0.0.1:8765/api/prompt", body, key, "")
+		req.ContentLength = -1
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge || idemCodeOf(t, w) != idemCodeRequestTooLarge {
+			t.Fatalf("key=%q: status = %d, body=%s", key, w.Code, w.Body)
 		}
 	}
 }

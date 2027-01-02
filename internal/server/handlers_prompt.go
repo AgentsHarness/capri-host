@@ -18,7 +18,11 @@ func requireTarget(w http.ResponseWriter, id string) bool {
 
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	var body capri.PromptRequest
-	if err := readJSON(r, &body); err != nil {
+	if err := readJSONLimit(r, &body, maxRequestBody); err != nil {
+		if _, ok := err.(*http.MaxBytesError); ok {
+			writeRequestTooLarge(w)
+			return
+		}
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

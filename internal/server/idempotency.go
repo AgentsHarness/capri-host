@@ -28,9 +28,8 @@ const (
 	idemHeaderReplay = "Idempotent-Replayed"
 	idemScopeDirect  = "direct"
 
-	idemKeyMaxLen      = 128
-	idemScopeMaxLen    = 64
-	idemMaxRequestBody = 32 << 20
+	idemKeyMaxLen   = 128
+	idemScopeMaxLen = 64
 
 	idemCodeInvalidKey         = "invalid_idempotency_key"
 	idemCodeConflict           = "idempotency_key_conflict"
@@ -75,14 +74,14 @@ func (s *Server) withIdempotency(next http.Handler) http.Handler {
 		var body []byte
 		if r.Body != nil {
 			var err error
-			body, err = io.ReadAll(io.LimitReader(r.Body, idemMaxRequestBody+1))
+			body, err = io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
 			_ = r.Body.Close()
 			if err != nil {
 				idemWriteError(w, http.StatusBadRequest, idemCodeInvalidRequestBody, "读取请求体失败："+err.Error())
 				return
 			}
-			if len(body) > idemMaxRequestBody {
-				idemWriteError(w, http.StatusRequestEntityTooLarge, idemCodeRequestTooLarge, "请求体过大")
+			if len(body) > maxRequestBody {
+				writeRequestTooLarge(w)
 				return
 			}
 		}

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -113,18 +114,33 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// Prompts carry inline base64 images. Use the same ceiling before and after
+// idempotency buffering, including when the client sends no key.
+const maxRequestBody = 32 << 20
+
+func writeRequestTooLarge(w http.ResponseWriter) {
+	idemWriteError(w, http.StatusRequestEntityTooLarge, idemCodeRequestTooLarge,
+		fmt.Sprintf("请求体过大（上限 %d MiB）", maxRequestBody>>20))
+}
+
 func readJSON(r *http.Request, dst any) error {
+	return readJSONLimit(r, dst, 5<<20)
+}
+
+func readJSONLimit(r *http.Request, dst any, limit int) error {
 	defer r.Body.Close()
-	const limit = 5 << 20
 	var body []byte
 	if cached, ok := r.Body.(*bufferedBody); ok {
-		body = cached.Next(limit)
+		body = cached.Next(limit + 1)
 	} else {
 		var err error
-		body, err = io.ReadAll(io.LimitReader(r.Body, limit))
+		body, err = io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 		if err != nil {
 			return err
 		}
+	}
+	if len(body) > limit {
+		return &http.MaxBytesError{Limit: int64(limit)}
 	}
 	if len(body) == 0 {
 		return nil
