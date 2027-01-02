@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/AgentsHarness/capri-host/internal/adapters/stdio"
@@ -51,7 +52,7 @@ func (driver *Driver) archiveHome() (string, error) {
 	if dir != "" {
 		return filepath.Join(home, dir), nil
 	}
-	if override := driver.env("HOME"); filepath.IsAbs(override) {
+	if override := driver.env("HOME"); filepath.IsAbs(override) && runtime.GOOS != "windows" {
 		home = override
 	}
 	return filepath.Join(home, "."+driver.Kind), nil
