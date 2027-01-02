@@ -83,9 +83,15 @@ type SessionState struct {
 	// mid-turn turns in its own pending_inputs — so several turns can be in
 	// flight at once; only the last resolver may end the host's claim on
 	// the session. Not serialized.
-	busyCount      int
-	activePromptID string // First in-flight prompt until a native queue snapshot takes over.
-	lastTurnAt     int64
+	busyCount       int
+	activePromptID  string // First in-flight prompt until a native queue snapshot takes over.
+	turnPrompts     map[string]string
+	turnPromptOrder []string
+	turnPromptRPC   map[string]bool
+	lastPromptText  string
+	lastPromptKey   string
+	chunkPromptOpen bool
+	lastTurnAt      int64
 	lastTurnFailed bool
 	lastPromptID   string
 	lastAction     string

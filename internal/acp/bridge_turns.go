@@ -1,9 +1,11 @@
 package acp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -399,6 +401,144 @@ func (b *Bridge) setSessionAwaiting(request *clientRequest, awaiting bool) {
 	}
 }
 
+const (
+	turnPromptCap    = 64
+	turnPromptMaxLen = 240
+)
+
+func normalizePromptSummary(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		return ""
+	}
+	return protocol.PromptPreview(text, turnPromptMaxLen)
+}
+
+func blocksPromptSummary(blocks []ContentBlock) string {
+	var parts []string
+	hasImage := false
+	for _, block := range blocks {
+		typ, _ := block["type"].(string)
+		switch typ {
+		case "", "text":
+			if text, _ := block["text"].(string); strings.TrimSpace(text) != "" {
+				parts = append(parts, text)
+			}
+		case "image":
+			hasImage = true
+		}
+	}
+	if len(parts) > 0 {
+		return normalizePromptSummary(strings.Join(parts, " "))
+	}
+	if hasImage {
+		return "[图片]"
+	}
+	return ""
+}
+
+func (s *SessionState) putTurnPromptLocked(promptID, text string, fromRPC bool) {
+	if s == nil || text == "" {
+		return
+	}
+	s.lastPromptText = text
+	s.lastPromptKey = promptID
+	if promptID == "" {
+		return
+	}
+	if s.turnPrompts == nil {
+		s.turnPrompts = make(map[string]string, 8)
+		s.turnPromptRPC = make(map[string]bool, 8)
+	}
+	if _, exists := s.turnPrompts[promptID]; !exists {
+		if len(s.turnPromptOrder) >= turnPromptCap {
+			old := s.turnPromptOrder[0]
+			s.turnPromptOrder = s.turnPromptOrder[1:]
+			delete(s.turnPrompts, old)
+			delete(s.turnPromptRPC, old)
+		}
+		s.turnPromptOrder = append(s.turnPromptOrder, promptID)
+	}
+	s.turnPrompts[promptID] = text
+	if fromRPC {
+		s.turnPromptRPC[promptID] = true
+	}
+}
+
+func (b *Bridge) recordChunkPrompt(sid, promptID, text string, isImage bool) {
+	if sid == "" {
+		return
+	}
+	trimmed := normalizePromptSummary(text)
+	if trimmed == "" && isImage {
+		trimmed = "[图片]"
+	}
+	if trimmed == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[sid]
+	if s == nil {
+		return
+	}
+	if promptID != "" {
+		if s.turnPromptRPC[promptID] {
+			return
+		}
+		if cur := s.turnPrompts[promptID]; cur != "" && cur != "[图片]" {
+			if trimmed == "[图片]" {
+				return
+			}
+			trimmed = normalizePromptSummary(cur + " " + trimmed)
+		}
+		s.putTurnPromptLocked(promptID, trimmed, false)
+		s.chunkPromptOpen = true
+		return
+	}
+	if s.chunkPromptOpen && s.lastPromptKey == "" && s.lastPromptText != "" && s.lastPromptText != "[图片]" {
+		if trimmed == "[图片]" {
+			return
+		}
+		trimmed = normalizePromptSummary(s.lastPromptText + " " + trimmed)
+	}
+	s.putTurnPromptLocked("", trimmed, false)
+	s.chunkPromptOpen = true
+}
+
+func (b *Bridge) closeChunkPrompt(sid string) {
+	if sid == "" {
+		return
+	}
+	b.mu.Lock()
+	if s := b.sessions[sid]; s != nil {
+		s.chunkPromptOpen = false
+	}
+	b.mu.Unlock()
+}
+
+func (b *Bridge) resolveTurnPrompt(sid, promptID string) string {
+	if sid == "" {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[sid]
+	if s == nil {
+		return ""
+	}
+	if promptID != "" {
+		if text := s.turnPrompts[promptID]; text != "" {
+			return text
+		}
+		if s.lastPromptKey == "" || s.lastPromptKey == promptID {
+			return s.lastPromptText
+		}
+		return ""
+	}
+	return s.lastPromptText
+}
+
 // promptIDOf returns the FE-minted per-turn id used for retry idempotency
 // (wire: meta.promptId), falling back to messageId when a client sends that
 // instead. Both are client-generated and stable across a retry.
@@ -558,6 +698,9 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 		s.activePromptID = promptID
 		s.lastAction = ""
 	}
+	promptSummary := blocksPromptSummary(blocks)
+	s.putTurnPromptLocked(promptID, promptSummary, true)
+	s.chunkPromptOpen = false
 	if s.Title == "" && s.promptPreview == "" {
 		for _, block := range blocks {
 			if text, ok := block["text"].(string); ok && block["type"] == "text" {
@@ -756,7 +899,13 @@ func (b *Bridge) PromptWithOpts(ctx context.Context, sessionID string, blocks []
 	} else {
 		resolvedPromptID = fieldText(meta, "requestId", "request_id")
 	}
-	done := session.DoneEventPayload{SessionID: sessionID, StopReason: sr, PromptID: fieldText(meta, "promptId", "prompt_id")}
+	donePromptID := fieldText(meta, "promptId", "prompt_id")
+	done := session.DoneEventPayload{
+		SessionID:  sessionID,
+		StopReason: sr,
+		PromptID:   donePromptID,
+		PromptText: cmp.Or(b.resolveTurnPrompt(sessionID, donePromptID), promptSummary),
+	}
 	if len(meta) > 0 {
 		done.Meta = meta
 	}

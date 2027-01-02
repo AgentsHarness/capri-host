@@ -436,3 +436,44 @@ func TestDialogOwnershipAndQueue(test *testing.T) {
 		test.Fatal("lost queued prompt")
 	}
 }
+
+func TestTurnCompletedCarriesPerTurnPromptText(t *testing.T) {
+	dir := t.TempDir()
+	driver := &testDriver{kind: "pi"}
+	manager := newTestManager(dir, driver)
+	defer manager.Shutdown()
+	ch, unsub := manager.Subscribe()
+	defer unsub()
+
+	id := createForTest(t, manager, "pi", dir)
+	for _, tc := range []struct {
+		pid  string
+		text string
+	}{
+		{"p1", "第一轮：排查登录超时"},
+		{"p2", "第二轮：加上浏览器通知"},
+	} {
+		if _, _, err := manager.PromptWithOpts(t.Context(), id, []capri.ContentBlock{{"type": "text", "text": tc.text}}, capri.PromptOpts{Meta: map[string]any{"promptId": tc.pid}}); err != nil {
+			t.Fatal(err)
+		}
+		driver.get(id).emit(protocol.Event{Type: protocol.Done})
+		var gotCompleted, gotDone string
+		deadline := time.After(2 * time.Second)
+		for gotCompleted == "" || gotDone == "" {
+			select {
+			case ev := <-ch:
+				switch ev["type"] {
+				case "turn_completed":
+					gotCompleted, _ = ev["promptText"].(string)
+				case "done":
+					gotDone, _ = ev["promptText"].(string)
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for turn %s events: completed=%q done=%q", tc.pid, gotCompleted, gotDone)
+			}
+		}
+		if gotCompleted != tc.text || gotDone != tc.text {
+			t.Fatalf("turn %s promptText mismatch: completed=%q done=%q want=%q", tc.pid, gotCompleted, gotDone, tc.text)
+		}
+	}
+}

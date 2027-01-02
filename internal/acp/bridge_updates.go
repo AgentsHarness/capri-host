@@ -87,7 +87,12 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 			if running != "" && running != id {
 				// A delayed completion must not retire the new turn's requests,
 				// clear its open tools or mark the session idle.
-				completed := session.TurnCompletedEventPayload{PromptID: id, Update: update, Meta: params[kMeta]}
+				completed := session.TurnCompletedEventPayload{
+					PromptID:   id,
+					PromptText: b.resolveTurnPrompt(sid, id),
+					Update:     update,
+					Meta:       params[kMeta],
+				}
 				b.Broadcast(tag(completed.Event()))
 				return true
 			}
@@ -134,6 +139,9 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 			ev[kReplayInternal] = true
 			return inner(ev)
 		}
+	}
+	if !replay && kind != "user_message_chunk" {
+		b.closeChunkPrompt(sid)
 	}
 	switch kind {
 	case "agent_message_chunk":
@@ -191,7 +199,27 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		// 用户输入打断生成段：静默复位速率估算器（不发任何事件，
 		// 客户端显示值在下一段 live 更新前保留）。
 		b.genRate.reset(sid)
-		if text := contentText(update[kContent]); text != "" {
+		var hideFromScrollback, hostTurn bool
+		if meta, ok := update[kMeta].(map[string]any); ok {
+			hideFromScrollback, _ = meta["hideFromScrollback"].(bool)
+			hostTurn, _ = meta["hostTurn"].(bool)
+		}
+		var displayText string
+		if content, ok := update[kContent].(map[string]any); ok {
+			if meta, ok := content[kMeta].(map[string]any); ok {
+				displayText, _ = meta["displayText"].(string)
+			}
+		}
+		text := contentText(update[kContent])
+		images := contentImages(update[kContent])
+		if !replay && !hideFromScrollback && !hostTurn {
+			promptChunkText := text
+			if strings.TrimSpace(displayText) != "" {
+				promptChunkText = displayText
+			}
+			b.recordChunkPrompt(sid, id, promptChunkText, len(images) > 0)
+		}
+		if text != "" {
 			ev := attachStreamMeta(Event{kType: "user_chunk", kText: text}, params)
 			if id != "" {
 				ev["promptId"] = id
@@ -219,7 +247,7 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 			// 同 agent_message_chunk：不携带 fullUpdate（typed 字段即 wire 契约）。
 			b.Broadcast(tag(ev))
 		}
-		for _, img := range contentImages(update[kContent]) {
+		for _, img := range images {
 			b.broadcastImage(sid, img, replay)
 		}
 		return true
@@ -420,7 +448,13 @@ func (b *Bridge) dispatchSessionUpdateKind(sid string, params map[string]any, ta
 		// typed 事件是 FE 回合封口语义（update 原样含 stop_reason /
 		// prompt_id / usage 等字段）；usage 提取保留在两个载体
 		// （handleSessionUpdate / handleXaiNotification）。
-		completed := session.TurnCompletedEventPayload{PromptID: updatePromptID(update, params), Update: update, Meta: kindMeta}
+		pid := updatePromptID(update, params)
+		completed := session.TurnCompletedEventPayload{
+			PromptID:   pid,
+			PromptText: b.resolveTurnPrompt(sid, pid),
+			Update:     update,
+			Meta:       kindMeta,
+		}
 		b.Broadcast(tag(completed.Event()))
 		return true
 	default:
@@ -651,7 +685,11 @@ func (b *Bridge) handleXaiNotification(method string, params map[string]any) {
 		if ar, _ := pick([]map[string]any{params}, "agentResult", "agent_result").(string); ar != "" {
 			update["agent_result"] = ar
 		}
-		completed := session.TurnCompletedEventPayload{PromptID: pid, Update: update}
+		completed := session.TurnCompletedEventPayload{
+			PromptID:   pid,
+			PromptText: b.resolveTurnPrompt(sid, pid),
+			Update:     update,
+		}
 		if len(params) > 0 {
 			completed.Meta = params
 		}

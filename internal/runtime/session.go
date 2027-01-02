@@ -310,6 +310,18 @@ func promptText(prompt protocol.Prompt) string {
 	return strings.Join(parts, "\n")
 }
 
+func promptSummary(prompt protocol.Prompt) string {
+	if text := strings.Join(strings.Fields(promptText(prompt)), " "); text != "" {
+		return protocol.PromptPreview(text, 240)
+	}
+	for _, block := range prompt.Blocks {
+		if block["type"] == "image" {
+			return "[图片]"
+		}
+	}
+	return ""
+}
+
 func (current *session) queueChanged() {
 	if !current.hosted && len(current.queue) > 0 {
 		// The native queue owns the next input until it reports delivery.
@@ -423,13 +435,14 @@ func (current *session) completeTurn(event protocol.Event) {
 		current.publish(failure)
 	}
 	current.appendUpdate(update, now.UnixMilli())
-	completed := capri.TurnCompletedEventPayload{PromptID: id, Update: update, Meta: meta, StopReason: reason}
+	summary := promptSummary(*current.active)
+	completed := capri.TurnCompletedEventPayload{PromptID: id, PromptText: summary, Update: update, Meta: meta, StopReason: reason}
 	if event.Type == protocol.Done && event.PredictionTurnID != "" {
 		current.predictionTurn = event.PredictionTurnID
 		completed.PredictionTurnID = event.PredictionTurnID
 	}
 	current.publish(completed.Event())
-	current.publish(capri.DoneEventPayload{PromptID: id, StopReason: reason, Meta: meta}.Event())
+	current.publish(capri.DoneEventPayload{PromptID: id, PromptText: summary, StopReason: reason, Meta: meta}.Event())
 	current.active = nil
 	current.drainedInputs = nil
 	current.endReplay()
