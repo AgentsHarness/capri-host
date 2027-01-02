@@ -153,8 +153,8 @@ func (current *session) compactionLocked(event protocol.Event) {
 		}
 		current.compactAt = now
 		current.predictionTurn = ""
-		if window := current.record.Context; window != nil && window.Size > 0 && window.Used != nil {
-			update["percentage"] = *window.Used * 100 / window.Size
+		if window := current.record.Context; window != nil && window.Size > 0 && window.Used != nil && *window.Used >= 0 {
+			update["percentage"] = min(100, (*window.Used*100+window.Size/2)/window.Size)
 		}
 	} else {
 		if !current.compactAt.IsZero() {
@@ -165,7 +165,11 @@ func (current *session) compactionLocked(event protocol.Event) {
 			update["error"] = event.Text
 		}
 		if event.Type == protocol.CompactCompleted {
-			update["tokens_before"], update["tokens_after"] = data.TokensBefore, data.TokensAfter
+			before := data.TokensBefore
+			if before <= 0 && current.record.Context != nil && current.record.Context.Used != nil && *current.record.Context.Used > 0 {
+				before = *current.record.Context.Used
+			}
+			update["tokens_before"], update["tokens_after"] = before, data.TokensAfter
 			current.record.Updated = now.UnixMilli()
 			current.refreshNativeSize()
 			if event.Context == nil {

@@ -34,10 +34,28 @@ func serveAGYPrompt(scanner *bufio.Scanner, out *json.Encoder, frame object, nat
 		return stdio.Text(stdio.Map(blocks[0])["text"])
 	}
 	if text(frame) == "/compact" {
-		usage := object{"sessionUpdate": "usage_update", "used": 100, "size": 10000}
+		usage := object{
+			"sessionUpdate": "usage_update",
+			"used":          497054,
+			"size":          1048576,
+			"_meta": object{
+				"antigravity": object{
+					"turnUsage": object{
+						"inputTokens":      3621,
+						"cachedReadTokens": 489033,
+						"outputTokens":     4400,
+						"totalTokens":      497054,
+					},
+				},
+			},
+		}
 		out.Encode(object{"method": "session/update", "params": object{"sessionId": native, "update": usage}})
 		reply(frame["id"], "end_turn")
 		return
+	}
+	if text(frame) == "start" {
+		usage := object{"sessionUpdate": "usage_update", "used": 491594, "size": 1048576}
+		out.Encode(object{"method": "session/update", "params": object{"sessionId": native, "update": usage}})
 	}
 	pending := frame["id"]
 	for scanner.Scan() {
@@ -136,7 +154,37 @@ loop:
 	if _, err := host.CompactSession(ctx, id, ""); err != nil {
 		t.Fatal(err)
 	}
-	if info := host.SessionInfo(id); info.ContextUsed != 100 || info.ContextSize != 10000 {
+	var startedPct, beforeTok, afterTok int64
+	var sawCompactDone, sawClearedUsage bool
+compactEvents:
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case e := <-events:
+			switch e["type"] {
+			case "auto_compact_started":
+				upd := e["update"].(map[string]any)
+				startedPct, _ = upd["percentage"].(int64)
+			case "usage":
+				if e["used"] == (*int64)(nil) && e["size"] == int64(1048576) {
+					if delta, ok := e["usage"].(*protocol.UsageDelta); ok && delta.TotalTokens == 497054 {
+						sawClearedUsage = true
+					}
+				}
+			case "auto_compact_completed":
+				upd := e["update"].(map[string]any)
+				beforeTok, _ = upd["tokens_before"].(int64)
+				afterTok, _ = upd["tokens_after"].(int64)
+				sawCompactDone = true
+				break compactEvents
+			}
+		}
+	}
+	if !sawCompactDone || !sawClearedUsage || startedPct != 47 || beforeTok != 491594 || afterTok != 0 {
+		t.Fatalf("unexpected compact events: done=%v cleared=%v pct=%d before=%d after=%d", sawCompactDone, sawClearedUsage, startedPct, beforeTok, afterTok)
+	}
+	if info := host.SessionInfo(id); info.ContextUsed != 0 || info.ContextSize != 1048576 {
 		t.Fatal(info)
 	}
 	page, err := host.SessionUpdates(ctx, id, cwd)

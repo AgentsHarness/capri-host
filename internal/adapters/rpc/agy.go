@@ -308,6 +308,33 @@ func (p *peer) readAGYCommands(ctx context.Context) ([]protocol.Command, error) 
 	return slices.Clone(entry.items), ctx.Err()
 }
 
+type agyCompaction struct {
+	budget dshTurnBudget
+	size   int64
+	usage  *protocol.UsageDelta
+}
+
+func addUsageDelta(dst **protocol.UsageDelta, add *protocol.UsageDelta) {
+	if add == nil {
+		return
+	}
+	if *dst == nil {
+		copied := *add
+		*dst = &copied
+		return
+	}
+	cur := *dst
+	cur.InputTokens += add.InputTokens
+	cur.OutputTokens += add.OutputTokens
+	cur.TotalTokens += add.TotalTokens
+	cur.CachedReadTokens += add.CachedReadTokens
+	cur.CacheCreationTokens += add.CacheCreationTokens
+	cur.ReasoningTokens += add.ReasoningTokens
+	cur.ModelCalls += add.ModelCalls
+	cur.APIDurationMs += add.APIDurationMs
+	cur.GenDurationMs += add.GenDurationMs
+}
+
 // Compact the attached context through the advertised ACP command. The
 // separate conversations compact CLI manages on-disk files instead.
 func (p *peer) compactAGY(ctx context.Context, instructions string) (object, error) {
@@ -321,9 +348,18 @@ func (p *peer) compactAGY(ctx context.Context, instructions string) (object, err
 	if !slices.ContainsFunc(commands, func(c protocol.Command) bool { return c.Name == "compact" }) {
 		return nil, protocol.ErrUnsupported
 	}
+	job := &agyCompaction{}
 	p.mu.Lock()
 	before := p.agyContext
+	p.agyCompact = job
 	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		if p.agyCompact == job {
+			p.agyCompact = nil
+		}
+		p.mu.Unlock()
+	}()
 	result, err := call(p.client, ctx, "session/prompt", object{
 		"sessionId": p.id, "prompt": []object{{"type": "text", "text": "/compact"}},
 	})
@@ -341,15 +377,30 @@ func (p *peer) compactAGY(ctx context.Context, instructions string) (object, err
 		return nil, errors.New("agy 未确认上下文压缩完成")
 	}
 	p.mu.Lock()
-	after := p.agyContext
+	if p.agyCompact == job {
+		p.agyCompact = nil
+	}
+	var size int64
+	if job.size > 0 {
+		size = job.size
+	} else if before != nil {
+		size = before.Size
+	}
+	// agy's /compact executes a CHECKPOINT summarization call whose usage_update
+	// reports the pre-compaction context + summary output, not the compacted
+	// window. Leave Used nil until the next assistant response measures it.
+	after := &capri.ContextUsage{Size: size}
+	p.agyContext = after
+	usage := job.usage
 	p.mu.Unlock()
-	event := protocol.Event{Type: protocol.CompactCompleted, Compaction: &protocol.Compaction{Reason: "manual"}}
+	event := protocol.Event{
+		Type:       protocol.CompactCompleted,
+		Compaction: &protocol.Compaction{Reason: "manual"},
+		Context:    after,
+		Usage:      usage,
+	}
 	if before != nil && before.Used != nil {
 		event.Compaction.TokensBefore = *before.Used
-	}
-	if after != nil && after != before && after.Used != nil {
-		event.Context = after
-		event.Compaction.TokensAfter = *after.Used
 	}
 	p.sink.Emit(event)
 	return object{}, nil

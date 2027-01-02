@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -78,14 +79,28 @@ func (a agyTranscript) StatsRevision() string {
 }
 
 type agyStep struct {
-	Index                int `json:"step_index"`
-	Type, Model, Content string
-	Created              string     `json:"created_at"`
-	Input                *int64     `json:"input_tokens"`
-	Cached               int64      `json:"cache_read_tokens"`
-	Written              int64      `json:"cache_write_tokens"`
-	Output               *int64     `json:"output_tokens"`
-	Tools                []struct{} `json:"tool_calls"`
+	Index                        int `json:"step_index"`
+	Type, Status, Model, Content string
+	Created                      string     `json:"created_at"`
+	Input                        *int64     `json:"input_tokens"`
+	Cached                       int64      `json:"cache_read_tokens"`
+	Written                      int64      `json:"cache_write_tokens"`
+	Output                       *int64     `json:"output_tokens"`
+	Tools                        []struct{} `json:"tool_calls"`
+}
+
+func isAGYCompactUserInput(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "/compact" {
+		return true
+	}
+	const openTag, closeTag = "<USER_REQUEST>", "</USER_REQUEST>"
+	rest, ok := strings.CutPrefix(trimmed, openTag)
+	if !ok {
+		return false
+	}
+	body, _, ok := strings.Cut(rest, closeTag)
+	return ok && strings.TrimSpace(body) == "/compact"
 }
 
 func (a agyTranscript) Statistics(ctx context.Context, src protocol.HistorySource, from, to int64) (protocol.Metrics, error) {
@@ -110,6 +125,9 @@ func (a agyTranscript) Statistics(ctx context.Context, src protocol.HistorySourc
 		return true
 	})
 	var generatedMs, timedOutput, apiOutput int64
+	var compactions int64
+	var lastModel string
+	var lastContextUsed *int64
 	next := 0
 	firstInTurn := false
 	err = scanLog(ctx, io.LimitReader(file, src.Limit), func(line []byte) error {
@@ -127,19 +145,26 @@ func (a agyTranscript) Statistics(ctx context.Context, src protocol.HistorySourc
 		next = step.Index + 1
 		switch step.Type {
 		case "USER_INPUT":
-			m.Stats.Turns++
-			firstInTurn = true
+			if !isAGYCompactUserInput(step.Content) {
+				m.Stats.Turns++
+				firstInTurn = true
+			}
 		case "PLANNER_RESPONSE":
+			if step.Model != "" {
+				lastModel = step.Model
+			}
 			m.Stats.Steps += int64(len(step.Tools))
 			if step.Input == nil || step.Output == nil || *step.Input < 0 || *step.Output < 0 || step.Cached < 0 || step.Written < 0 {
 				m.Incomplete = true
 				return nil
 			}
+			tokens := agyTokens(*step.Input, step.Cached, step.Written, *step.Output, 0)
+			u := tokens.TotalTokens
+			lastContextUsed = &u
 			created, _ := time.Parse(time.RFC3339, step.Created)
 			if (from != 0 || to != 0) && (created.Unix() < m.Report.From || created.Unix() > m.Report.To) {
 				return nil
 			}
-			tokens := agyTokens(*step.Input, step.Cached, step.Written, *step.Output, 0)
 			tokens.ModelCalls = 1
 			usage := protocol.UsageDelta{Tokens: tokens}
 			// The transcript rounds created_at to seconds. Check it as well
@@ -154,12 +179,31 @@ func (a agyTranscript) Statistics(ctx context.Context, src protocol.HistorySourc
 			}
 			m.Add(step.Model, usage, max(0, created.Unix()), firstInTurn)
 			firstInTurn = false
+		case "CHECKPOINT":
+			created, _ := time.Parse(time.RFC3339, step.Created)
+			inRange := (from == 0 && to == 0) || (created.Unix() >= m.Report.From && created.Unix() <= m.Report.To)
+			if step.Status == "" || step.Status == "DONE" {
+				lastContextUsed = nil
+				if inRange {
+					compactions++
+				}
+			}
+			if !inRange || step.Input == nil || step.Output == nil || *step.Input < 0 || *step.Output < 0 || step.Cached < 0 || step.Written < 0 {
+				return nil
+			}
+			tokens := agyTokens(*step.Input, step.Cached, step.Written, *step.Output, 0)
+			tokens.ModelCalls = 1
+			m.Add(cmp.Or(step.Model, lastModel), protocol.UsageDelta{Tokens: tokens}, max(0, created.Unix()), false)
 		case "GENERIC":
 			m.Stats.ToolDurationMs += agyToolDuration(step.Content)
 		}
 		return nil
 	})
 	m.SetTotals(m.Report.Total)
+	m.Compactions = &compactions
+	if from == 0 && to == 0 && lastContextUsed != nil {
+		m.Stats.Context = &capri.ContextUsage{Used: lastContextUsed}
+	}
 	if generatedMs > 0 {
 		m.Stats.TokensPerSec = float64(timedOutput) * 1000 / float64(generatedMs)
 	} else if m.Stats.LLMDurationMs > 0 {

@@ -128,6 +128,80 @@ func TestAGYSessionStatsAndUsage(t *testing.T) {
 	}
 }
 
+func TestAGYCompactStatsAndContext(t *testing.T) {
+	ctx := t.Context()
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	d := &Driver{Kind: "agy", Bin: "must-not-launch", Env: []string{"HOME=" + home}}
+	const native = "48519240-81d6-47ca-8af6-8ea5c97dbcf9"
+	id := d.ArchiveID(native)
+	base := filepath.Join(home, ".gemini", "antigravity-cli")
+	uri := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(cwd), "/")}
+	raw, _ := json.Marshal([]string{uri.String()})
+	run := fixtureDB(t, filepath.Join(base, "conversation_summaries.db"))
+	run(`CREATE TABLE conversation_summaries(conversation_id,workspace_uris,title,preview,last_modified_time,step_count,parent_conversation_id,nesting_depth,app_data_dir)`)
+	run(`INSERT INTO conversation_summaries VALUES(?,?,'Compact','example','',4,'',0,'antigravity-cli')`, native, string(raw))
+	path := filepath.Join(base, "brain", native, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const compacted = `{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\nhello\n</USER_REQUEST>"}
+{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2027-01-01T20:52:09Z","model":"gemini-4-neon-xhigh","input_tokens":4267,"cache_read_tokens":486813,"output_tokens":514}
+{"step_index":2,"type":"USER_INPUT","content":"<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>"}
+{"step_index":3,"type":"CHECKPOINT","status":"DONE","created_at":"2027-01-01T21:05:21Z","input_tokens":3621,"cache_read_tokens":489033,"output_tokens":4400}
+`
+	write(compacted)
+	host := runtime.New(runtime.Config{Dir: t.TempDir()}, d)
+	defer host.Shutdown()
+	if _, _, _, err := host.ListSessions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := host.SessionStats(ctx, cwd, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// /compact must not count as a user turn; CHECKPOINT tokens are billed, and
+	// context occupancy is unknown until the next PLANNER_RESPONSE.
+	if stats.Turns != 1 || stats.ModelCalls != 2 || stats.TotalTokens != 491594+497054 || stats.Context != nil {
+		t.Fatalf("unexpected post-compact stats: %+v", stats)
+	}
+	usageRaw, err := host.SessionUsage(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := usageRaw.(capri.Usage)
+	if usage.Turns != 1 || usage.ModelUsage["gemini-4-neon-xhigh"].TotalTokens != 491594+497054 {
+		t.Fatalf("unexpected post-compact usage: %+v", usage)
+	}
+	// After the next reply, context reflects the new compacted occupancy and
+	// SessionDetails exposes CompactionCount == 1.
+	const afterReply = compacted + `{"step_index":4,"type":"USER_INPUT","content":"<USER_REQUEST>\ncheck\n</USER_REQUEST>"}
+{"step_index":5,"type":"PLANNER_RESPONSE","created_at":"2027-01-01T21:06:27Z","model":"gemini-4-neon-xhigh","input_tokens":19168,"cache_read_tokens":0,"output_tokens":307}
+`
+	write(afterReply)
+	stats, err = host.SessionStats(ctx, cwd, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Turns != 2 || stats.Context == nil || stats.Context.Used == nil || *stats.Context.Used != 19475 {
+		t.Fatalf("unexpected stats after reply: %+v", stats)
+	}
+	detailsRaw, err := host.SessionDetails(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details := detailsRaw.(capri.Details)
+	if details.Context == nil || details.Context.CompactionCount == nil || *details.Context.CompactionCount != 1 {
+		t.Fatalf("expected CompactionCount=1, got %+v", details.Context)
+	}
+}
+
 func TestAGYThoughtTiming(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("USERPROFILE", home)

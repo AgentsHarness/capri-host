@@ -22,6 +22,7 @@ import (
 const (
 	agyStepUserInput       = 14
 	agyStepPlannerResponse = 15
+	agyStepCheckpoint      = 23
 	agyStepGenericTool     = 132
 
 	agyStatusPending   = 1
@@ -186,6 +187,31 @@ func (d *Driver) replayAGYLocal(ctx context.Context, source protocol.HistorySour
 
 	stepCount := 0
 	lastInProgress := false
+	type agyPendingCompact struct {
+		created, completed int64
+		text               string
+	}
+	var pendingCompact *agyPendingCompact
+	flushPendingCompact := func() {
+		if pendingCompact == nil {
+			return
+		}
+		pc := pendingCompact
+		pendingCompact = nil
+		turn++
+		prompt = fmt.Sprintf("agy-%d", turn)
+		turnStart = pc.created
+		lastTurnEnd = pc.completed
+		add(pc.created, protocol.ThoughtSpan{}, object{
+			"sessionUpdate": "user_message_chunk",
+			"content":       object{"type": "text", "text": pc.text},
+		})
+		finish()
+		prompt = ""
+		answered = false
+		turnStart = 0
+		lastTurnEnd = 0
+	}
 	for qrows.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, true, err
@@ -206,18 +232,14 @@ func (d *Driver) replayAGYLocal(ctx context.Context, source protocol.HistorySour
 
 		switch stepType {
 		case agyStepUserInput:
+			flushPendingCompact()
 			if answered {
 				finish()
 				prompt = ""
 				answered = false
 			}
-			turn++
-			prompt = fmt.Sprintf("agy-%d", turn)
-			turnStart = created
-			lastTurnEnd = completed
 			userInput := agyField(payload, 19)
 			text := string(agyField(userInput, 2))
-			answered = text == "/compact"
 			var uploaded []agyUploadedImage
 			if uploadDir != "" {
 				agyForEachBytes(userInput, 9, func(media []byte) {
@@ -237,6 +259,20 @@ func (d *Driver) replayAGYLocal(ctx context.Context, source protocol.HistorySour
 			if len(imageBlocks) > 0 {
 				sawAnyUserImage = true
 			}
+			// Manual /compact stores a USER_INPUT immediately before CHECKPOINT.
+			// Defer emitting it so a following CHECKPOINT replays as a compaction
+			// event instead of a raw "/compact" user bubble.
+			if strings.TrimSpace(text) == "/compact" && len(imageBlocks) == 0 {
+				prompt = ""
+				turnStart = 0
+				lastTurnEnd = 0
+				pendingCompact = &agyPendingCompact{created: created, completed: completed, text: text}
+				continue
+			}
+			turn++
+			prompt = fmt.Sprintf("agy-%d", turn)
+			turnStart = created
+			lastTurnEnd = completed
 			if text != "" || len(imageBlocks) == 0 {
 				add(created, protocol.ThoughtSpan{}, object{
 					"sessionUpdate": "user_message_chunk",
@@ -250,7 +286,49 @@ func (d *Driver) replayAGYLocal(ctx context.Context, source protocol.HistorySour
 				})
 			}
 
+		case agyStepCheckpoint:
+			reason := "auto"
+			if pendingCompact != nil {
+				reason = "manual"
+				pendingCompact = nil
+			}
+			stamp := cmp.Or(completed, created)
+			switch status {
+			case agyStatusPending, agyStatusRunning:
+				add(created, protocol.ThoughtSpan{}, object{
+					"sessionUpdate": string(protocol.CompactStarted),
+					"reason":        reason,
+				})
+			case agyStatusCancelled:
+				add(stamp, protocol.ThoughtSpan{}, object{
+					"sessionUpdate": string(protocol.CompactCancelled),
+					"reason":        reason,
+				})
+			case agyStatusError:
+				upd := object{
+					"sessionUpdate": string(protocol.CompactFailed),
+					"reason":        reason,
+				}
+				if msg := cmp.Or(string(agyField(errBytes, 2)), string(agyField(errBytes, 3))); msg != "" {
+					upd["error"] = msg
+				}
+				add(stamp, protocol.ThoughtSpan{}, upd)
+			default:
+				upd := object{
+					"sessionUpdate": string(protocol.CompactCompleted),
+					"reason":        reason,
+				}
+				if created > 0 && completed >= created {
+					upd["elapsed_ms"] = completed - created
+				}
+				add(stamp, protocol.ThoughtSpan{}, upd)
+			}
+			if reason == "auto" && completed > lastTurnEnd {
+				lastTurnEnd = completed
+			}
+
 		case agyStepPlannerResponse:
+			flushPendingCompact()
 			resp := agyField(payload, 20)
 			if len(resp) == 0 {
 				continue
@@ -292,6 +370,7 @@ func (d *Driver) replayAGYLocal(ctx context.Context, source protocol.HistorySour
 			}
 
 		case agyStepGenericTool:
+			flushPendingCompact()
 			update := agyLocalToolUpdate(source.Cwd, status, metaBytes, errBytes, payload)
 			if update == nil {
 				continue
@@ -317,6 +396,7 @@ func (d *Driver) replayAGYLocal(ctx context.Context, source protocol.HistorySour
 	if stepCount == 0 {
 		return nil, false, nil
 	}
+	flushPendingCompact()
 	if answered && !lastInProgress {
 		finish()
 	}

@@ -411,3 +411,85 @@ func TestAGYMultiFilePatchCountsChangedPaths(t *testing.T) {
 		t.Fatalf("multi-file AGY patch: %v %v", out, update)
 	}
 }
+
+func TestAGYLocalReplayCompaction(t *testing.T) {
+	home := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
+	cwd := t.TempDir()
+	const native = "2c83525b-a0ba-49ed-b916-72f7d2574f09"
+	base := filepath.Join(home, ".gemini", "antigravity-cli")
+	uri := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(cwd), "/")}
+	uris, _ := json.Marshal([]string{uri.String()})
+	runSummary := fixtureDB(t, filepath.Join(base, "conversation_summaries.db"))
+	runSummary(`CREATE TABLE conversation_summaries(conversation_id,workspace_uris,title,preview,last_modified_time,step_count,parent_conversation_id,nesting_depth,app_data_dir,status,not_fully_idle,killed,agent_name)`)
+	runSummary(`INSERT INTO conversation_summaries VALUES(?,?,'compact replay','preview',datetime('now'),7,'',0,'antigravity-cli','CASCADE_RUN_STATUS_IDLE',0,0,'')`, native, string(uris))
+
+	t0 := time.Date(2027, 1, 1, 21, 5, 0, 0, time.UTC)
+	runSteps := fixtureDB(t, filepath.Join(base, "conversations", native+".db"))
+	runSteps(`CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, error_details BLOB, step_payload BLOB)`)
+
+	// Turn 1
+	runSteps(`INSERT INTO steps VALUES(0, 14, 3, ?, NULL, ?)`, pbTimestamp(1, t0), pbBytes(19, pbString(2, "first")))
+	runSteps(`INSERT INTO steps VALUES(1, 15, 3, ?, NULL, ?)`,
+		pbConcat(pbTimestamp(1, t0.Add(time.Second)), pbTimestamp(8, t0.Add(2*time.Second))),
+		pbBytes(20, pbString(8, "reply-1")))
+
+	// Manual /compact + CHECKPOINT (37s)
+	runSteps(`INSERT INTO steps VALUES(2, 14, 3, ?, NULL, ?)`, pbTimestamp(1, t0.Add(10*time.Second)), pbBytes(19, pbString(2, "/compact")))
+	runSteps(`INSERT INTO steps VALUES(3, 23, 3, ?, NULL, ?)`,
+		pbConcat(pbTimestamp(1, t0.Add(10*time.Second)), pbTimestamp(8, t0.Add(47*time.Second))),
+		pbVarint(1, 23))
+
+	// Turn 2 with mid-turn auto-compaction CHECKPOINT
+	runSteps(`INSERT INTO steps VALUES(4, 14, 3, ?, NULL, ?)`, pbTimestamp(1, t0.Add(60*time.Second)), pbBytes(19, pbString(2, "second")))
+	runSteps(`INSERT INTO steps VALUES(5, 23, 3, ?, NULL, ?)`,
+		pbConcat(pbTimestamp(1, t0.Add(61*time.Second)), pbTimestamp(8, t0.Add(66*time.Second))),
+		pbVarint(1, 23))
+	runSteps(`INSERT INTO steps VALUES(6, 15, 3, ?, NULL, ?)`,
+		pbConcat(pbTimestamp(1, t0.Add(67*time.Second)), pbTimestamp(8, t0.Add(70*time.Second))),
+		pbBytes(20, pbString(8, "reply-2")))
+
+	driver := &Driver{Kind: "agy", Bin: "never-launch", Env: []string{"HOME=" + home}}
+	src := protocol.HistorySource{ID: driver.ArchiveID(native), NativeID: native, Cwd: cwd}
+	rows, err := driver.Replay(t.Context(), src)
+	if err != nil {
+		t.Fatalf("replay failed: %v", err)
+	}
+	var kinds []string
+	var manualCompact, autoCompact object
+	for _, row := range rows {
+		upd := stdio.Map(stdio.Map(row["params"])["update"])
+		su := stdio.Text(upd["sessionUpdate"])
+		kinds = append(kinds, su)
+		if su == "user_message_chunk" && stdio.Text(stdio.Map(upd["content"])["text"]) == "/compact" {
+			t.Fatalf("manual /compact must not replay as a user message: %+v", row)
+		}
+		if su == string(protocol.CompactCompleted) {
+			if upd["reason"] == "manual" {
+				manualCompact = upd
+			} else if upd["reason"] == "auto" {
+				autoCompact = upd
+			}
+		}
+	}
+	want := []string{
+		"user_message_chunk", "agent_message_chunk", "turn_completed",
+		string(protocol.CompactCompleted),
+		"user_message_chunk", string(protocol.CompactCompleted), "agent_message_chunk", "turn_completed",
+	}
+	if len(kinds) != len(want) {
+		t.Fatalf("got kinds %v, want %v", kinds, want)
+	}
+	for i := range want {
+		if kinds[i] != want[i] {
+			t.Fatalf("got kinds %v, want %v", kinds, want)
+		}
+	}
+	if manualCompact["elapsed_ms"] != int64(37000) || autoCompact["elapsed_ms"] != int64(5000) {
+		t.Fatalf("unexpected compaction elapsed_ms: manual=%+v auto=%+v", manualCompact, autoCompact)
+	}
+}

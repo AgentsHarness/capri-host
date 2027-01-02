@@ -62,6 +62,7 @@ type peer struct {
 	options       []any
 	agyEfforts    map[string]agyModelEfforts
 	agyContext    *capri.ContextUsage
+	agyCompact    *agyCompaction
 	agyWake       chan struct{}
 	agyCancel     context.CancelFunc
 	agyDone       chan struct{}

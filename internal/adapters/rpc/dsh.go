@@ -596,6 +596,14 @@ func (connection *peer) acpEvent(method string, params object, id any) bool {
 				event := protocol.Event{Type: protocol.Usage, Context: window}
 				if connection.driver.Kind == "agy" {
 					connection.mu.Lock()
+					if job := connection.agyCompact; job != nil {
+						if window.Size > 0 {
+							job.size = window.Size
+						}
+						addUsageDelta(&job.usage, job.budget.agyUsageDelta(update))
+						connection.mu.Unlock()
+						return true
+					}
 					connection.agyContext = window
 					event.Usage = connection.dshBudget.agyUsageDelta(update)
 					connection.mu.Unlock()
